@@ -52,7 +52,7 @@ use std::{
 };
 
 pub use extension::Extension;
-pub use gk_ring_contracts::builder::{GkRingBuilder, TaskRun};
+pub use gk_ring_contracts::builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun};
 use gk_ring_contracts::{
     errors::RingError,
     work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
@@ -71,6 +71,8 @@ struct Pending {
     line: Line,
     /// The setting of that name.
     full_queue_submits: u32,
+    /// The setting `sq_poll` is on: a thread of the kernel takes the entries, some time after they were submitted.
+    sq_poll: bool,
 }
 
 impl WorkQueue for Pending {
@@ -80,6 +82,9 @@ impl WorkQueue for Pending {
     }
 
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
+        if self.sq_poll && self.full_queue_submits > 0 {
+            return wait_for_room(ring, entries);
+        }
         for _ in 0..self.full_queue_submits {
             submit_all(ring)?;
             if ring.room() >= entries {
@@ -133,6 +138,20 @@ fn submit_all(ring: &(impl Steps + ?Sized)) -> io::Result<()> {
     }
 }
 
+/// Wait until the thread of the kernel took so much off the queue that `entries` more fit. It takes all that is there, so this ends; if
+/// there is no thread any more, the submit fails.
+fn wait_for_room(ring: &dyn Steps, entries: usize) -> io::Result<()> {
+    loop {
+        submit_all(ring)?;
+        match ring.room() {
+            room if room >= entries => return Ok(()),
+            0 => unless_signal(ring.wait_for_room())?,
+            // The kernel tells only when a full queue has room again. This one is just being worked on.
+            _ => std::thread::yield_now(),
+        }
+    }
+}
+
 /// A signal is no error: what the kernel did not take stays queued, for the next time.
 fn unless_signal(result: io::Result<()>) -> io::Result<()> {
     match result {
@@ -175,6 +194,7 @@ impl<X: Extension> Scheduler<X> {
             early: Cell::new(false),
             line: Line::default(),
             full_queue_submits: settings.full_queue_submits,
+            sq_poll: settings.sq_poll != SqPoll::Off,
         });
         let this = Self { ring: Ring::build(settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
@@ -218,8 +238,9 @@ impl<X: Extension> Scheduler<X> {
             return self.submit_queued();
         }
         let wait = self.extension.wait(self.ring.settings().wait);
-        // Starting something in these hooks can have reaped completions.
-        if !self.pending.is_empty() {
+        // Starting something in these hooks can have reaped completions. And with a thread of the kernel, what is waited for can be
+        // there without a system call.
+        if !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize) {
             return self.submit_queued();
         }
         let mut result = unless_signal(self.ring.submit_and_wait(wait, timeout));
@@ -365,6 +386,10 @@ mod tests {
             answer.map_err(io::Error::from)
         }
 
+        fn wait_for_room(&self) -> io::Result<()> {
+            panic!("nothing takes the entries by itself");
+        }
+
         fn reap(&self) -> usize {
             let Some(count) = self.reaps.borrow_mut().pop_front() else { panic!("one reap too many") };
             count
@@ -376,7 +401,7 @@ mod tests {
     }
 
     fn pending(full_queue_submits: u32) -> Pending {
-        Pending { work: RefCell::default(), early: Cell::new(false), line: Line::default(), full_queue_submits }
+        Pending { work: RefCell::default(), early: Cell::new(false), line: Line::default(), full_queue_submits, sq_poll: false }
     }
 
     impl Script {

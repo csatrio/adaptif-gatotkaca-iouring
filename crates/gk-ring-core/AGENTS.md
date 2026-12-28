@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31 and Q33. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 and Q34. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -24,11 +24,12 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
 `gk-ring-contracts`, `io-uring`, `libc`. Another is the user's decision (Q8).
 
 ## Layout
-- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `slots.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
+- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `slots.rs`, `uring.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
 - `src/advanced/`: the hooks for advanced features. `build.rs`: which of them exist.
 - A new operation goes in `fs` or `net` if it is basic (Q3, Q4); an advanced feature gets a crate of its own on the hooks.
 - A new hook in `advanced` has `#[cfg(kernel = "<version>")]` (Q33), with a version of the list in `build.rs`, a line in the table of its
   module, and a test in `tests/advanced.rs` with the same `cfg`. It is plumbing: an entry or a registration, and no state.
+  What the kernel takes only when the ring is made is a setting of `GkRingBuilder`, and `advanced` re-exports its type (Q34).
 - `fs`, `net` and `advanced` use only what another crate could: the public trait, never the inside of `ring`.
 
 ## Invariants
@@ -43,6 +44,8 @@ In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
 - Between the start of an operation and the note in its `Op` that it started runs no code of a caller or of the scheduler.
 - A slot is filled right after its entries are queued (`Core::queue`), with nothing in between that can fail or run other code.
 - The bit `UNUSED` in the id of a slot is what keeps late completions out: a slot not in use always has it.
+- `Uring` is borrowed only shared, as its `Submitter` refers to it, and takes a registered descriptor back before it closes.
+- With `SqPoll` the kernel reads an entry at any time after it is queued: nothing may count on `submit` for that.
 - An `Op` keeps its operation in place until the kernel is done: polling never moves it out before, as a waker can panic.
 - Two `Option`s are a must (Q25): `Core::uring`, gone once the ring is closed, and what `Slots::get` finds for an old id.
 

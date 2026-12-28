@@ -13,6 +13,8 @@ use std::{
 };
 
 use common::{Hour, Nop, Read, Test, Tracked, errno, pipe, poll_once};
+#[cfg(kernel = "5.13")]
+use gk_ring_core::advanced::{IoPoll, SqPoll};
 use gk_ring_core::ring::{GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
 
 /// Keeps the work in a list.
@@ -230,5 +232,49 @@ fn a_full_queue_asks_for_room_once() -> Test {
     ring.submit()?;
     ring.reap();
     assert!(nops.iter_mut().all(|nop| matches!(poll_once(nop), Poll::Ready(Ok(0)))));
+    Ok(())
+}
+
+#[test]
+#[cfg(kernel = "5.13")]
+fn waiting_for_room_ends_when_the_thread_of_the_kernel_took_entries() -> Test {
+    let idle = Duration::from_millis(50);
+    let ring = Ring::build(&GkRingBuilder::new().entries(4).sq_poll(SqPoll::On { idle }), Rc::new(List::default()))?;
+    for round in 0..2000 {
+        let nops = [(); 4].map(|()| ring.start(Nop));
+        ring.submit()?;
+        ring.wait_for_room()?;
+        assert!(ring.room() > 0, "round {round}");
+        // For the next round: all were taken and answered.
+        let mut done = 0;
+        while done < nops.len() {
+            ring.submit_and_wait(Wait::default(), Duration::MAX)?;
+            done += ring.reap();
+        }
+    }
+    // Without such a thread there is nothing to wait for.
+    let ring = Ring::build(&GkRingBuilder::new().entries(1), Rc::new(List::default()))?;
+    let _nop = ring.start(Nop);
+    ring.wait_for_room()?;
+    assert_eq!(ring.room(), 0);
+    Ok(())
+}
+
+#[test]
+#[cfg(kernel = "5.13")]
+fn a_ring_that_asks_the_device_always_has_a_reason_to_enter_the_kernel() -> Test {
+    let sq_poll = SqPoll::On { idle: Duration::from_millis(1) };
+    for (settings, expected) in [
+        (GkRingBuilder::new(), false),
+        (GkRingBuilder::new().io_poll(IoPoll::Spin), true),
+        (GkRingBuilder::new().io_poll(IoPoll::Hybrid), true),
+        // Its thread asks the device.
+        (GkRingBuilder::new().io_poll(IoPoll::Spin).sq_poll(sq_poll), false),
+    ] {
+        let ring = Ring::build(&settings, Rc::new(List::default()))?;
+        assert_eq!(ring.needs_submit(), expected, "{settings:?}");
+        ring.close();
+        assert!(!ring.needs_submit());
+    }
     Ok(())
 }

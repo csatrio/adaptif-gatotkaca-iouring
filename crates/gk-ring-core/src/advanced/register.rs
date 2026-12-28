@@ -6,6 +6,22 @@ use io_uring::types::{BufRingEntry, IOU_PBUF_RING_INC, IOU_PBUF_RING_MMAP};
 
 use crate::ring::Handle;
 
+/// Register the descriptor of the ring itself: from then on the ring enters the kernel by its place in a table of this thread, which
+/// spares the kernel to look up the file each time: about 40 ns of each system call (Linux 7.0).
+///
+/// A thread has 16 such places, for all its rings together: with none left this fails with `EBUSY`, and the ring goes on as before.
+/// `EEXIST` means that it is registered already. Closing the ring gives the place back.
+#[cfg(kernel = "5.18")]
+pub fn register_ring_fd(ring: &Handle) -> io::Result<()> {
+    ring.with_submitter(|submitter| submitter.register_ring_fd())?
+}
+
+/// Undo `register_ring_fd`, and give the place back. `EINVAL` means that there is nothing to undo.
+#[cfg(kernel = "5.18")]
+pub fn unregister_ring_fd(ring: &Handle) -> io::Result<()> {
+    ring.with_submitter(|submitter| submitter.unregister_ring_fd())?
+}
+
 /// Limit how many worker threads the kernel starts for this thread: for files that have an end, such as those on a disk, and for all
 /// others. Zero leaves a limit as it is. Returns the limits there were.
 #[cfg(kernel = "5.15")]

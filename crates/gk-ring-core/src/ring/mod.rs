@@ -12,6 +12,7 @@
 mod fd;
 mod op;
 mod slots;
+mod uring;
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,6 +23,7 @@ use std::{
     time::Duration,
 };
 
+use gk_ring_contracts::builder::{IoPoll, SqPoll};
 pub use gk_ring_contracts::{
     builder::{GkRingBuilder, TaskRun},
     completion::{Completion, Completions, Ends},
@@ -37,11 +39,14 @@ use io_uring::{
 
 #[cfg(any(feature = "fs", feature = "net"))]
 pub(crate) use self::fd::opened;
-use self::slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, entry_user_data};
 pub use self::{
     fd::{Close, SharedFd},
     op::{Op, Operation},
     slots::Token,
+};
+use self::{
+    slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, entry_user_data},
+    uring::Uring,
 };
 
 // The contracts know the numbers of Linux without `libc`.
@@ -62,20 +67,20 @@ struct Shared {
 
 struct Core {
     // OPTION: closing the ring takes it away, while handles that outlive the ring still share this state.
-    uring: Option<IoUring>,
+    uring: Option<Uring>,
     /// The ring is shut down: nothing new is started.
     closing: bool,
     slots: Slots,
 }
 
 impl Core {
-    fn uring(&mut self) -> Result<&mut IoUring, RingError> {
+    fn uring(&mut self) -> Result<&mut Uring, RingError> {
         self.uring.as_mut().ok_or(RingError::Closed)
     }
 
     /// The submission queue, if it has room for `entries` more.
     #[inline]
-    fn room(uring: &mut IoUring, entries: usize) -> Result<SubmissionQueue<'_>, RingError> {
+    fn room(uring: &mut Uring, entries: usize) -> Result<SubmissionQueue<'_>, RingError> {
         let queue = uring.submission();
         if entries <= queue.capacity() - queue.len() {
             Ok(queue)
@@ -239,6 +244,12 @@ impl Shared {
     }
 }
 
+/// As the kernel takes the time of [`SqPoll`]. Zero would be its own default, a whole second.
+fn idle_millis(idle: Duration) -> u32 {
+    // UNWRAP: does not panic. More than the kernel can be told (49 days) becomes the most it can.
+    u32::try_from(idle.as_micros().div_ceil(1000)).unwrap_or(u32::MAX).max(1)
+}
+
 impl Steps for Shared {
     fn room(&self) -> usize {
         let mut core = self.core.borrow_mut();
@@ -248,7 +259,13 @@ impl Steps for Shared {
     }
 
     fn submit(&self) -> io::Result<()> {
-        self.core.borrow_mut().uring()?.submit().map(drop)
+        self.core.borrow_mut().uring()?.submitter().submit().map(drop)
+    }
+
+    fn wait_for_room(&self) -> io::Result<()> {
+        let mut core = self.core.borrow_mut();
+        let uring = core.uring()?;
+        if uring.params().is_setup_sqpoll() { uring.submitter().squeue_wait().map(drop) } else { Ok(()) }
     }
 
     fn reap(&self) -> usize {
@@ -330,14 +347,14 @@ impl Handle {
         self.shared.core.borrow_mut().slots.is_inbox(token)
     }
 
-    /// Call the kernel interface of the ring, to register buffers, files or buffer rings.
+    /// Call the kernel interface of the ring, to register buffers, files or buffer rings. It is always the same `Submitter`, so what
+    /// that notes, such as a registered descriptor of the ring, lasts.
     ///
     /// # Panics
     /// If `f` uses the ring in any other way than through its argument.
-    pub fn with_submitter<R>(&self, f: impl FnOnce(&Submitter<'_>) -> R) -> io::Result<R> {
-        let core = self.shared.core.borrow();
-        let uring = core.uring.as_ref().ok_or(RingError::Closed)?;
-        Ok(f(&uring.submitter()))
+    pub fn with_submitter<R>(&self, f: impl FnOnce(&mut Submitter<'_>) -> R) -> io::Result<R> {
+        let mut core = self.shared.core.borrow_mut();
+        Ok(f(core.uring()?.submitter()))
     }
 }
 
@@ -377,20 +394,36 @@ impl Ring {
         // Nor this: entries are always submitted in order, so the kernel need not look up which is next.
         builder.setup_no_sqarray();
         // `needs_submit` reads the flag that `setup_taskrun_flag` asks for.
-        match settings.task_run {
-            TaskRun::Deferred => {
+        match (settings.sq_poll, settings.task_run) {
+            (SqPoll::Off, TaskRun::Deferred) => {
                 builder.setup_defer_taskrun().setup_taskrun_flag();
             }
-            TaskRun::Cooperative => {
+            (SqPoll::Off, TaskRun::Cooperative) => {
                 builder.setup_coop_taskrun().setup_taskrun_flag();
             }
-            TaskRun::Immediate => {}
+            (SqPoll::Off, TaskRun::Immediate) => {}
+            // The work is done on the thread of the kernel: it refuses to be told when this one should.
+            (SqPoll::On { idle }, _) => {
+                builder.setup_sqpoll(idle_millis(idle));
+            }
+            (SqPoll::Pinned { idle, cpu }, _) => {
+                builder.setup_sqpoll(idle_millis(idle)).setup_sqpoll_cpu(cpu);
+            }
+        }
+        match settings.io_poll {
+            IoPoll::Off => {}
+            IoPoll::Spin => {
+                builder.setup_iopoll();
+            }
+            IoPoll::Hybrid => {
+                builder.setup_iopoll().setup_hybrid_iopoll();
+            }
         }
         if settings.submit_all {
             builder.setup_submit_all();
         }
         builder.setup_cqsize(settings.completions);
-        let uring = builder.build(settings.entries)?;
+        let uring = Uring::new(builder.build(settings.entries)?);
         let params = uring.params();
         let needed = [
             params.is_feature_nodrop(),
@@ -415,22 +448,31 @@ impl Ring {
         self.handle.shared.core.borrow().slots.free(at_most)
     }
 
-    /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back.
+    /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back. With [`IoPoll`] there always
+    /// is, unless the thread of [`SqPoll`] does it: the kernel looks whether an operation is done only when it is entered.
     pub fn needs_submit(&self) -> bool {
         let mut core = self.handle.shared.core.borrow_mut();
         let Ok(uring) = core.uring() else { return false };
+        if uring.params().is_setup_iopoll() && !uring.params().is_setup_sqpoll() {
+            return true;
+        }
         let queue = uring.submission();
         !queue.is_empty() || queue.taskrun() || queue.cq_overflow()
     }
 
     /// Hand the queued entries to the kernel, once and without waiting. On an error those it did not take stay queued: after
     /// `EBUSY` or `EAGAIN` there can be room for them once completions were reaped, and after `EINTR` at once.
+    ///
+    /// With [`SqPoll`] the thread of the kernel takes them, a little later: this only wakes it if it sleeps.
     pub fn submit(&self) -> io::Result<()> {
         self.handle.shared.submit()
     }
 
     /// Hand the queued entries to the kernel and sleep: until the completions `wait` asks for are there, or `timeout` is
     /// over, which is no error. `Duration::MAX` is no limit. A signal is the error `EINTR`; otherwise as [`submit`](Self::submit).
+    ///
+    /// With [`IoPoll`] and without [`SqPoll`] the kernel does not sleep but looks for completions, and does not look at `timeout`: it
+    /// can return with none, at once if nothing is in flight, or later than that.
     pub fn submit_and_wait(&self, wait: Wait, timeout: Duration) -> io::Result<()> {
         self.handle.shared.core.borrow_mut().sleep(wait, timeout)
     }
@@ -494,6 +536,10 @@ impl Steps for Ring {
 
     fn submit(&self) -> io::Result<()> {
         self.handle.shared.submit()
+    }
+
+    fn wait_for_room(&self) -> io::Result<()> {
+        self.handle.shared.wait_for_room()
     }
 
     fn reap(&self) -> usize {

@@ -35,13 +35,20 @@ pub struct GkRingBuilder {
     /// some hundred KiB on, building a ring can fail with `ENOMEM` while much memory is free in smaller pieces. Such rings are best
     /// built when the program starts.
     pub completions: u32,
-    /// When the kernel finishes the work of completions. Default: [`TaskRun::Deferred`].
+    /// When the kernel finishes the work of completions. Not used with [`sq_poll`](Self::sq_poll): its thread does that work then.
+    /// Default: [`TaskRun::Deferred`].
     pub task_run: TaskRun,
+    /// Whether a thread of the kernel takes the entries off the submission queue by itself. Default: [`SqPoll::Off`].
+    pub sq_poll: SqPoll,
+    /// Whether the kernel asks the device for completions instead of waiting for its interrupt. Only for rings that do nothing but read
+    /// and write such files. Default: [`IoPoll::Off`].
+    pub io_poll: IoPoll,
     /// Whether the kernel goes on with the entries behind one that it refuses. If not, they go with the next submit.
     /// Default: true.
     pub submit_all: bool,
     /// How often a scheduler submits a full submission queue to make room for an operation, before that ends with `EBUSY`. Zero:
-    /// starting an operation never enters the kernel. Default: 8.
+    /// starting an operation never enters the kernel. With [`sq_poll`](Self::sq_poll) any other number is the same: the scheduler
+    /// waits until the thread of the kernel has made room, which it always does. Default: 8.
     pub full_queue_submits: u32,
     /// Whether `fs::open` always adds `O_CLOEXEC`. If not, a program this process starts inherits the file, unless the options ask
     /// for the flag. Default: true, the safe choice.
@@ -70,6 +77,8 @@ impl Default for GkRingBuilder {
             entries: 1024,
             completions: 2048,
             task_run: TaskRun::Deferred,
+            sq_poll: SqPoll::Off,
+            io_poll: IoPoll::Off,
             submit_all: true,
             full_queue_submits: 8,
             open_close_on_exec: true,
@@ -112,6 +121,8 @@ impl GkRingBuilder {
     setters! {
         completions: u32,
         task_run: TaskRun,
+        sq_poll: SqPoll,
+        io_poll: IoPoll,
         submit_all: bool,
         full_queue_submits: u32,
         open_close_on_exec: bool,
@@ -133,4 +144,50 @@ pub enum TaskRun {
     Cooperative,
     /// At once: the kernel interrupts the thread. Completions are there without a system call, at the cost of the rest.
     Immediate,
+}
+
+/// Whether a thread of the kernel looks for entries in the submission queue (`IORING_SETUP_SQPOLL`), so that starting operations takes
+/// no system call.
+///
+/// The thread uses a whole core while it looks, so it needs one that the thread of the ring does not run on. It can run where the thread
+/// that builds the ring can: if that is pinned to one core, both share it and get almost nothing done, unless this pins it to another.
+///
+/// It is no gain by itself: the entries go to another core and the completions come back. Operations that cost the kernel next to
+/// nothing take longer this way. Measure it with yours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqPoll {
+    /// There is none: entries are handed over by a system call, many at a time.
+    Off,
+    /// There is one.
+    On {
+        /// After this long without entries it sleeps, and the next entries wake it with a system call. In milliseconds, rounded up, and
+        /// at least one.
+        idle: Duration,
+    },
+    /// There is one that runs only on one core.
+    Pinned {
+        /// As for [`On`](Self::On).
+        idle: Duration,
+        /// The number of the core. The kernel refuses to build the ring if there is none, or if it is not for this process.
+        cpu: u32,
+    },
+}
+
+/// Whether the kernel asks the device for completions (`IORING_SETUP_IOPOLL`), instead of waiting for its interrupt. A little less
+/// latency for a whole core.
+///
+/// Such a ring can only read and write files opened with `O_DIRECT`, on a device with queues for it: for the driver `nvme` the
+/// parameter `poll_queues` makes them. Another file ends with `EOPNOTSUPP`. Messages to other rings work too. Everything else, such as
+/// to open a file, a timer or a socket, ends with `EINVAL`, and nothing can be cancelled.
+///
+/// Waiting for completions does not sleep, and does not look at a time limit: it returns when one is there, or earlier without one. With
+/// [`SqPoll`] the thread of the kernel asks the device, and waiting is as usual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoPoll {
+    /// It waits for the interrupt.
+    Off,
+    /// It asks all the time.
+    Spin,
+    /// It sleeps for a part of the time that such operations took lately, and then asks (`IORING_SETUP_HYBRID_IOPOLL`).
+    Hybrid,
 }

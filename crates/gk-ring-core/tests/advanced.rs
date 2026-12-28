@@ -29,7 +29,7 @@ use gk_ring_core::{
     },
     ring::{Ends, Handle, Target},
 };
-use gk_ring_scheduler::Scheduler;
+use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 
 fn file(file: &impl AsRawFd) -> Target {
     Target::Fd(file.as_raw_fd())
@@ -484,3 +484,182 @@ fn the_limits_of_the_workers_are_set_and_told() -> Test {
         Ok(())
     })
 }
+
+#[test]
+#[cfg(kernel = "5.18")]
+fn a_registered_ring_works_as_before_and_gives_its_place_back() -> Test {
+    /// How many a thread can have.
+    const PLACES: usize = 16;
+    // On a thread of its own, as the places are.
+    join(std::thread::spawn(|| {
+        for round in 0..2 {
+            let rings: Vec<_> = (0..=PLACES).map(|_| Scheduler::new(4)).collect::<Result<_, _>>()?;
+            let registered: Vec<_> = rings.iter().map(|ring| errno(register_ring_fd(ring))).collect();
+            // Were those of the first round still taken, none would be left for the second.
+            assert_eq!((&registered[..PLACES], registered[PLACES]), (&[None; PLACES][..], Some(libc::EBUSY)), "round {round}");
+            for ring in &rings {
+                assert_eq!(block_on(ring, ring.start(Nop))?, 0);
+                // Registering goes through the same place.
+                register_files(ring, 1)?;
+            }
+            let (first, last) = (&rings[0], &rings[PLACES]);
+            assert_eq!(errno(register_ring_fd(first)), Some(libc::EEXIST));
+            unregister_ring_fd(first)?;
+            assert_eq!(errno(unregister_ring_fd(first)), Some(libc::EINVAL));
+            register_ring_fd(last)?;
+            for ring in [first, last] {
+                assert_eq!(block_on(ring, ring.start(Nop))?, 0);
+            }
+        }
+        Ok(())
+    }))?
+}
+
+#[test]
+#[cfg(kernel = "5.18")]
+fn closing_a_registered_ring_closes_it_in_the_kernel() -> Test {
+    // A pipe that only the table of the ring holds open ends when the kernel let go of the ring.
+    let (mut reader, writer) = pipe()?;
+    let ring = Scheduler::new(4)?;
+    register_ring_fd(&ring)?;
+    register_files(&ring, 1)?;
+    set_files(&ring, 0, &[writer.as_raw_fd()])?;
+    drop((writer, ring));
+    let ended = std::thread::spawn(move || reader.read(&mut [0]));
+    for _ in 0..500 {
+        if ended.is_finished() {
+            assert_eq!(join(ended)??, 0);
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(Failure::missing("the end of the pipe"))
+}
+
+/// A thread of the kernel that sleeps soon, and one that does not while a test runs.
+#[cfg(kernel = "5.13")]
+const IDLE: [Duration; 2] = [Duration::from_millis(1), Duration::from_secs(1)];
+
+#[test]
+#[cfg(kernel = "5.19")]
+fn a_thread_of_the_kernel_takes_the_entries() -> Test {
+    for idle in IDLE {
+        let ring = Scheduler::build(&GkRingBuilder::new().entries(4).sq_poll(SqPoll::On { idle }), ())?;
+        register_ring_fd(&ring)?;
+        for round in 0..3 {
+            // Many more than the queue holds: starting them waits for the thread.
+            let nops: Vec<_> = (0..500).map(|_| ring.start(Nop)).collect();
+            block_on(&ring, async {
+                for nop in nops {
+                    assert_eq!(nop.await?, 0, "round {round}");
+                }
+                Test::Ok(())
+            })?;
+            // So long that the thread with the short time sleeps.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // What the ring is asked for from this thread, and a wait with a limit.
+        register_files(&ring, 1)?;
+        let start = std::time::Instant::now();
+        ring.park_timeout(Duration::from_millis(20))?;
+        assert!(start.elapsed() >= Duration::from_millis(20));
+        // An operation in flight is cancelled and ended when the ring goes.
+        let mut hour = ring.start(Hour::new());
+        assert!(poll_once(&mut hour).is_pending());
+        drop(ring);
+        let std::task::Poll::Ready(ended) = poll_once(&mut hour) else { panic!("not ended") };
+        assert_eq!(errno(ended), Some(libc::ECANCELED));
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(kernel = "5.17")]
+fn groups_find_room_while_a_thread_of_the_kernel_works() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(4096).sq_poll(SqPoll::On { idle: IDLE[1] }), ())?;
+    // Groups of three in a queue of four: there is often room for one or two, which is not enough.
+    let owner = Log::new(());
+    for _ in 0..1000 {
+        // SAFETY: no pointers and no files; each entry completes.
+        unsafe { ring.start_entries(chain([nop(), nop(), nop()]), Ends::Each, owner.clone()) }?;
+    }
+    owner.wait(&ring, 3000)?;
+    // The links of several chains are worked on side by side, but none broke.
+    let count = |number| owner.seen().iter().filter(|&&(entry, res, _)| (entry, res) == (number, 0)).count();
+    assert_eq!([count(0), count(1), count(2)], [1000; 3], "{:?}", owner.seen().iter().find(|seen| seen.1 != 0));
+    Ok(())
+}
+
+#[test]
+#[cfg(kernel = "5.13")]
+fn starting_takes_no_system_call_while_the_thread_of_the_kernel_is_awake() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().sq_poll(SqPoll::On { idle: Duration::from_secs(5) }), ())?;
+    let mut nop = ring.start(Nop);
+    // Nothing here enters the kernel for the ring: the completion comes all the same.
+    for _ in 0..1000 {
+        if ring.with_submitter(|_| ()).is_ok() && poll_once(&mut nop).is_ready() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        // Only takes what is there: the queue is empty as soon as the thread took the entry.
+        ring.submit()?;
+    }
+    Err(Failure::missing("the completion"))
+}
+
+#[test]
+#[cfg(kernel = "5.13")]
+fn the_thread_of_the_kernel_stays_on_its_core() -> Test {
+    // One that this thread may use.
+    // SAFETY: only asks for a number.
+    let cpu = unsafe { libc::sched_getcpu() } as u32;
+    let pinned = |cpu| Scheduler::build(&GkRingBuilder::new().sq_poll(SqPoll::Pinned { idle: IDLE[0], cpu }), ());
+    let ring = pinned(cpu)?;
+    assert_eq!(block_on(&ring, ring.start(Nop))?, 0);
+    assert_eq!(errno(pinned(1 << 20)), Some(libc::EINVAL));
+    Ok(())
+}
+
+/// Memory that begins at a page, as `O_DIRECT` wants it.
+#[repr(align(4096))]
+struct Page([u8; 4096]);
+
+#[test]
+#[cfg(kernel = "6.13")]
+fn a_ring_that_asks_the_device_reads_files_and_refuses_the_rest() -> Test {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("io_poll-{}", std::process::id()));
+    std::fs::write(&path, [7; 4096])?;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECT).open(&path);
+    std::fs::remove_file(&path)?;
+    let file = Rc::new(file?);
+    for (io_poll, sq_poll) in [(IoPoll::Spin, SqPoll::Off), (IoPoll::Hybrid, SqPoll::Off), (IoPoll::Spin, SqPoll::On { idle: IDLE[0] })] {
+        let ring = Scheduler::build(&GkRingBuilder::new().io_poll(io_poll).sq_poll(sq_poll), ())?;
+        assert_eq!(block_on(&ring, ring.start(Nop))?, 0);
+        // `submit` alone has to look for the completion too: a loop that is busy never parks.
+        for park in [true, false] {
+            let mut page = Box::new(Page([0; 4096]));
+            let read = opcode::Read::new(Fd(file.as_raw_fd()), page.0.as_mut_ptr(), 4096).build();
+            let owner = Log::new((page, file.clone()));
+            // SAFETY: the owner holds the page and the file.
+            unsafe { ring.start_entries([read], Ends::Each, owner.clone()) }?;
+            let start = std::time::Instant::now();
+            while owner.seen().is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(10), "{io_poll:?} {sq_poll:?}: no answer");
+                if park { ring.park()? } else { ring.submit()? }
+            }
+            // Without queues for it, the device refuses.
+            assert!(matches!(owner.seen()[..], [(0, 4096, true)] | [(0, RES_NOT_SUPPORTED, true)]), "{:?}", owner.seen());
+        }
+        assert_eq!(errno(block_on(&ring, ring.start(Hour::new()))), Some(libc::EINVAL));
+        // A close that the ring cannot do happens all the same.
+        let (mut reader, writer) = pipe()?;
+        let Ok(close) = gk_ring_core::ring::SharedFd::new(writer).close(&ring) else { panic!("it has one handle") };
+        block_on(&ring, close)?;
+        assert_eq!(reader.read(&mut [0])?, 0);
+    }
+    Ok(())
+}
+
+/// What a read ends with on a device that cannot be asked.
+const RES_NOT_SUPPORTED: i32 = -libc::EOPNOTSUPP;

@@ -1,6 +1,6 @@
 //! The hooks for the advanced features of io_uring. A hook exists only if the kernel has its feature.
 //!
-//! They are the plumbing: ready-made entries and registrations. What is built with them, such as a pool of buffers or a stream of
+//! They are the plumbing: ready-made entries and registrations, and two settings of the ring. What is built with them, such as a pool of buffers or a stream of
 //! connections, is for crates on top. An entry goes to [`Handle::start_entries`], which says what its caller promises, or is what an
 //! [`Operation`](crate::ring::Operation) returns.
 //!
@@ -20,6 +20,9 @@
 //!
 //! | Feature | Hooks | Linux |
 //! |---|---|---|
+//! | a thread of the kernel takes the entries: no system call to submit | `SqPoll`, for the setting `sq_poll` | 5.13 |
+//! | asking the device for completions instead of waiting for its interrupt | `IoPoll`, for the setting `io_poll` | 5.1 |
+//! | entering the kernel without looking up the ring's descriptor | `register_ring_fd` | 5.18 |
 //! | chains | `chain`, `quiet_chain` | 5.3, 5.17 |
 //! | a time limit for one entry | `with_timeout` | 5.5 |
 //! | multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi` | 5.13, 5.19, 6.0 |
@@ -36,6 +39,25 @@
 //! | cancelling all that runs on a file | `cancel_file` | 5.19 |
 //! | limits for the workers of the kernel | `max_workers` | 5.15 |
 
+//!
+//! # Polling
+//!
+//! `SqPoll` and `IoPoll` have to be known when the ring is built, so they are settings of
+//! [`GkRingBuilder`](crate::ring::GkRingBuilder):
+//!
+//! ```
+//! # #[cfg(kernel = "5.13")] {
+//! use std::time::Duration;
+//! use gk_ring_core::{advanced::SqPoll, ring::GkRingBuilder};
+//!
+//! let settings = GkRingBuilder::new().sq_poll(SqPoll::Pinned { idle: Duration::from_millis(50), cpu: 3 });
+//! # assert_eq!(settings.entries, 1024);
+//! # }
+//! ```
+//!
+//! With `SqPoll` nothing says when the kernel has read an entry. What a hook says is read "when the entry is submitted" then has to stay
+//! in place until its completion.
+
 #![cfg_attr(not(kernel = "6.17"), allow(unused_imports, reason = "an older kernel has fewer hooks, which need less"))]
 
 #[cfg(kernel = "5.18")]
@@ -47,6 +69,10 @@ mod register;
 pub use self::address::InboxAddress;
 #[cfg(kernel = "5.15")]
 pub use self::register::*;
+#[cfg(kernel = "5.1")]
+pub use gk_ring_contracts::builder::IoPoll;
+#[cfg(kernel = "5.13")]
+pub use gk_ring_contracts::builder::SqPoll;
 
 use io_uring::{
     cqueue, opcode,

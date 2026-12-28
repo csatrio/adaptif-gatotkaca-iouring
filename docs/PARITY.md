@@ -62,7 +62,8 @@ for it (Q33).
 | P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it, unless set otherwise. | not set | change | ported | `crates/gk-ring-scheduler/tests/settings.rs` |
 | P21 | Completion queue size: 2048, and at least twice what `entries` is set to, unless set (Q25). | `builder.rs` (a larger minimum) | change | ported | by reading, `Ring::build` |
 | P22 | A kernel without the needed features is refused with `Unsupported`. | `check_min_kernel` | same | ported | by reading: no older kernel at hand |
-| P23 | Registered ring fd, bounded drain, batching wait, submit batch, `SQPOLL`, `IOPOLL`, counters. | `EnterConfig`, `DriverStats` | drop: R8 | dropped | |
+| P23 | Bounded drain, batching wait, submit batch, counters. | `EnterConfig`, `DriverStats` | drop: R8 | dropped | |
+| P25 | Registered ring fd, `SQPOLL`, `IOPOLL`. | `EnterConfig`, `builder.rs` | change: off unless asked for, and an error instead of a warning or a silent fallback (Q34) | ported | `tests/advanced.rs`, `tests/by_hand.rs` |
 | P24 | A stale handle to a finished operation reaches nothing. | none: slot numbers are reused | change: the number carries a generation | ported | unit tests of `src/ring/slots.rs` |
 
 ## Shared fd, `fs`, `net`

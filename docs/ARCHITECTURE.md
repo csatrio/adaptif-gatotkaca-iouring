@@ -20,10 +20,11 @@ there is no executor and no global state.
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
 | `gk-ring-contracts/src/errors.rs` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
-| `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun` |
+| `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
+| `gk-ring-core/src/ring/uring.rs` | the ring of `io-uring` with its one `Submitter`, which knows the registered descriptor |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
 | `gk-ring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `mod.rs` the entries, `register.rs` what is registered, `address.rs` messages to an inbox |
 | `gk-ring-core/build.rs` | sets `cfg(kernel = "...")` for each version that brought a feature, up to that of the kernel |
@@ -112,9 +113,23 @@ its own, because the number of a closed one is soon another file.
 ## Settings
 
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
-`task_run` and `submit_all`, and keeps the whole for `Handle::settings`. There
+`task_run`, `sq_poll`, `io_poll` and `submit_all`, and keeps the whole for `Handle::settings`. There
 `fs` and `net` find the safety flags (Q22), and the `Scheduler` its `full_queue_submits`, `wait` and `shutdown_*` times. An `Extension` is
 given the configured `wait` and may answer another.
+
+## Polling, and the descriptor of the ring
+
+QA.md Q34. All three are off unless asked for, and need nothing of the tasks.
+
+- `SqPoll`: a thread of the kernel takes the entries off the queue. `submit` then only wakes it if it sleeps, and does not say that the
+  entries were taken. So a full queue is not empty after a submit: `Pending::make_room` waits for the thread, in the kernel
+  (`Steps::wait_for_room`) while the queue is full, and by yielding while it has some room but not enough, of which the kernel does not
+  tell. `park` does not enter the kernel if what it would wait for is there. The kernel refuses `task_run` beside it, so that is not used.
+- `IoPoll`: the kernel looks for completions only when it is entered, so `Ring::needs_submit` always says yes. It does not look at the
+  time limit of a wait, and returns at once if nothing is in flight. With `SqPoll` too, its thread looks, and both are as usual. The
+  kernel refuses all but reads, writes, NOPs and messages: `SharedFd::close` is a `close(2)` there, and a cancel does nothing.
+- `advanced::register_ring_fd`: `io-uring` notes the registration in the `Submitter`, so the ring keeps one for its whole life
+  (`Uring`). Closing the ring takes the registration back first: the kernel would keep the ring open for it until the thread ends.
 
 ## Speed
 
@@ -154,6 +169,11 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   instructions against 321, with 1000 in flight 112 against 119, an owner 108 against 113, one at a time 366 against 372 (medians of
   seven, for the last of five, alternating runs of 9 rounds of 320,000). Dropped at once 639 against 643, where the ranges overlap. A
   raw array of a fixed size without any check in place of the `VecDeque` took 292 instructions, but no less time than before.
+- The descriptor of the ring registered: one NOP at a time took 385 ns against 420, in groups of 32 the same 123, with one thread in
+  the process or two. Keeping the `Submitter` for that costs nothing: 123 ns and 420 against 123 and 428 before (medians of five
+  alternating runs of 9 rounds of 320,000, and of 100,000 one at a time).
+- `SqPoll`, with its thread on another core: a NOP took 220 ns against 123 in groups of 32, and 730 against 420 one at a time. NOPs are
+  the worst case, as there is no work to move to the other core. With both threads on one core the same did not end within 20 s.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 

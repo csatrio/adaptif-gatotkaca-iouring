@@ -8,7 +8,11 @@ use std::{
     rc::Rc,
 };
 
-use gk_ring_contracts::target::{AsTarget, Target};
+use gk_ring_contracts::{
+    builder::IoPoll,
+    errors::RingError,
+    target::{AsTarget, Target},
+};
 use io_uring::{opcode, squeue::Entry, types};
 
 use super::{Handle, Op, Operation};
@@ -55,9 +59,17 @@ impl SharedFd {
     /// Close the file through the ring. This handle comes back if it is not the only one: another holder, or an operation
     /// in flight, still needs the file.
     ///
-    /// The close happens also if the future is dropped.
+    /// The close happens also if the future is dropped. A ring with [`IoPoll`] can close nothing: there it is a
+    /// `close(2)`, when the future is polled or dropped.
     pub fn close(self, ring: &Handle) -> Result<Op<Close>, Self> {
-        self.try_into_owned().map(|fd| ring.start(Close { fd }))
+        self.try_into_owned().map(|fd| {
+            let close = Close { fd };
+            match ring.settings().io_poll {
+                IoPoll::Off => ring.start(close),
+                // Such a ring refuses every close with an error that looks like that of the file: `rejected` calls `close(2)`.
+                IoPoll::Spin | IoPoll::Hybrid => ring.reject(close, RingError::InvalidArgument.into()),
+            }
+        })
     }
 }
 

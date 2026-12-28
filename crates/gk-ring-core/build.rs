@@ -6,8 +6,9 @@
 use std::{env, fs, num::ParseIntError};
 
 /// The versions that brought a feature there is a hook for.
-const VERSIONS: [&str; 17] =
-    ["5.3", "5.5", "5.13", "5.15", "5.17", "5.18", "5.19", "6.0", "6.1", "6.2", "6.4", "6.7", "6.10", "6.12", "6.13", "6.15", "6.17"];
+const VERSIONS: [&str; 18] = [
+    "5.1", "5.3", "5.5", "5.13", "5.15", "5.17", "5.18", "5.19", "6.0", "6.1", "6.2", "6.4", "6.7", "6.10", "6.12", "6.13", "6.15", "6.17",
+];
 
 /// Major and minor of a version or a release, such as `6.17.0-12-generic`.
 fn parse(release: &str) -> Result<[u32; 2], String> {

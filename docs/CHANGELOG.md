@@ -25,6 +25,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `gk_ring_core::advanced`: hooks for multishot, provided buffers, zero-copy and vectored sends, registered buffers and files, chains,
   messages to a ring from any thread, futexes and socket options. Each exists only if the kernel has the feature, or that of
   `GK_RING_KERNEL` (Q33).
+- `SqPoll` and `IoPoll`, settings of the ring, and `advanced::register_ring_fd`, which saves about 40 ns of each system call (Q34).
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

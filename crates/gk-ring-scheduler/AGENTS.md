@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31 and Q32.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32 and Q34.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
@@ -19,7 +19,8 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - After a panic the rest of the completions goes to that queue (`Rest`). Left in the ring, `park` could sleep over them, if the
   setting `wait` asks for more than there are.
 - Every retry is in `submit_all` and `Pending::make_room`, and each ends: the first when reaping brings nothing, the second after
-  `full_queue_submits` tries.
+  `full_queue_submits` tries. With the setting `sq_poll` it is `wait_for_room`, which ends because the
+  thread of the kernel takes all that is queued, or the submit fails when there is no thread any more.
 - Work is done in the order it came, and one call does only what was there when it began.
 - Who waits for a slot is woken when one is free, at the start of `park` and after each round of work. A woken one leaves the line, so
   one that never comes holds nobody up.

@@ -56,6 +56,10 @@ pub trait Steps {
     fn room(&self) -> usize;
     /// Hand the queued entries to the kernel, without waiting. On an error those it did not take stay queued.
     fn submit(&self) -> io::Result<()>;
+    /// Sleep until the submission queue has room for one entry, if a thread of the kernel takes the entries off it
+    /// ([`SqPoll`](crate::builder::SqPoll)). Without one there is nothing to wait for, and this does nothing. A signal is the error
+    /// `EINTR`.
+    fn wait_for_room(&self) -> io::Result<()>;
     /// Take every completion off the queue, and [`push`](WorkQueue::push) what it leaves to do. Returns how many there were.
     fn reap(&self) -> usize;
 }
