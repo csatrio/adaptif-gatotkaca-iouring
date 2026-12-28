@@ -10,6 +10,8 @@
 
 #[path = "../../gk-ring-core/tests/common/mod.rs"]
 mod common;
+#[path = "../../gk-ring-core/tests/common/faults.rs"]
+mod faults;
 
 use std::{
     cell::{Cell, RefCell},
@@ -139,6 +141,8 @@ struct World {
 thread_local! {
     /// For wakers, which cannot hold it: they are `Send`.
     static WORLD: RefCell<Option<Rc<World>>> = const { RefCell::new(None) };
+    /// The ring, for those that drive it from inside a completion. Gone before it is dropped.
+    static RING: RefCell<Option<Rc<Scheduler<Meddler>>>> = const { RefCell::new(None) };
 }
 
 struct Nosy(Arc<Flag>);
@@ -148,6 +152,7 @@ impl Wake for Nosy {
         self.0.0.store(true, SeqCst);
         if let Some(world) = WORLD.with_borrow(Clone::clone) {
             world.meddle();
+            world.drive();
             world.panic();
         }
     }
@@ -167,6 +172,7 @@ impl Completions for Owner {
             self.world.owners.set((ended - 1, dropped));
         }
         self.world.meddle();
+        self.world.drive();
         self.world.panic();
     }
 }
@@ -178,6 +184,9 @@ impl Meddler {
     fn meddle(&self) {
         if let Some(world) = WORLD.with_borrow(Clone::clone) {
             world.meddle();
+            if world.dice.roll(8) == 0 {
+                world.panic();
+            }
         }
     }
 }
@@ -218,6 +227,11 @@ impl Extension for Meddler {
     fn shutdown(&self, _ring: &Handle) {
         self.meddle();
     }
+
+    fn hold_shutdown(&self, _ring: &Handle, waited: Duration) -> bool {
+        self.meddle();
+        waited < Duration::from_micros(300)
+    }
 }
 
 impl Drop for Owner {
@@ -244,6 +258,25 @@ impl World {
             self.depth.set(self.depth.get() + 1);
             self.step();
             self.depth.set(self.depth.get() - 1);
+        }
+    }
+
+    /// Drive the ring from inside a completion.
+    fn drive(&self) {
+        let ring = RING.with_borrow(Clone::clone);
+        if let Some(ring) = ring
+            && self.depth.get() < 2
+            && self.dice.roll(4) == 0
+        {
+            self.depth.set(self.depth.get() + 1);
+            // It can panic, and is as deep as before then too.
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                let _ = if self.dice.roll(2) == 0 { ring.submit() } else { ring.park_timeout(Duration::from_micros(50)) };
+            }));
+            self.depth.set(self.depth.get() - 1);
+            if let Err(panic) = ended {
+                resume_unwind(panic);
+            }
         }
     }
 
@@ -417,7 +450,9 @@ fn settings(dice: &Dice) -> GkRingBuilder {
 fn storm(seed: u64) -> Test {
     let dice = Dice(Cell::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1));
     let settings = settings(&dice);
-    let ring = Scheduler::build(&settings, Meddler)?;
+    let ring = Rc::new(Scheduler::build(&settings, Meddler)?);
+    RING.set((dice.roll(2) == 0).then(|| ring.clone()));
+    faults::plant([0, 0, 2, 5][dice.roll(4)], seed);
     let mut pipes = Vec::new();
     for _ in 0..3 {
         let (reader, writer) = pipe()?;
@@ -428,7 +463,7 @@ fn storm(seed: u64) -> Test {
     let address = SocketAddr::from_abstract_name(format!("gk-ring-storm-{}-{seed}", std::process::id()))?;
     let listener = UnixListener::bind_addr(&address)?;
     let world = Rc::new(World {
-        ring: (*ring).clone(),
+        ring: (**ring).clone(),
         dice,
         tasks: RefCell::default(),
         tokens: RefCell::default(),
@@ -458,7 +493,9 @@ fn storm(seed: u64) -> Test {
         finish(&ring, &world)?;
     }
     world.depth.set(9);
+    RING.set(None);
     let start = Instant::now();
+    assert_eq!(Rc::strong_count(&ring), 1);
     drop(ring);
     assert!(start.elapsed() < Duration::from_secs(1), "the shutdown took {:?}", start.elapsed());
     assert_eq!(world.owners.get(), (0, 0), "owners that did not hear the end, or were not let go");
@@ -467,6 +504,7 @@ fn storm(seed: u64) -> Test {
         world.poll(task);
     }
     assert_eq!(world.tasks.borrow().len(), 0, "still pending after the ring is gone");
+    faults::plant(0, 0);
     WORLD.set(None);
     world.check_the_freed();
     assert_eq!(Rc::strong_count(&world), 1, "somebody still holds the world");
@@ -491,7 +529,8 @@ fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>) -> Test {
         for (index, (_, writer)) in world.pipes.iter().enumerate() {
             let _ = std::io::Write::write(&mut &*writer, &[index as u8 + 1; ROOM]);
         }
-        let _ = if idle { ring.park_timeout(Duration::from_millis(5)) } else { ring.submit() };
+        // Something always comes, as all is cancelled and written to above: to sleep for longer than the whole time is to sleep over it.
+        let _ = if idle { ring.park_timeout(Duration::from_secs(4)) } else { ring.submit() };
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "{} tasks were never woken, owners {:?}, {:?}",
@@ -510,7 +549,8 @@ fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>) -> Test {
             return Ok(());
         }
         assert!(start.elapsed() < Duration::from_secs(5), "{count} of {slots} slots came back, {:?}", ring.settings());
-        ring.park_timeout(Duration::from_millis(1))?;
+        // The kernel can refuse for a moment.
+        let _ = ring.park_timeout(Duration::from_millis(1));
     }
 }
 
@@ -529,6 +569,7 @@ fn whatever_happens_nothing_is_lost_or_used_after_it_was_freed() -> Test {
         println!("seed {seed}");
         storm(seed)?;
     }
+    println!("{} faults", faults::hits());
     assert_eq!(open_files()?, before, "files that were not closed");
     Ok(())
 }

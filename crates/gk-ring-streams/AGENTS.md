@@ -18,7 +18,8 @@ both is the task. There is no executor.
 - What `take` hands out is given back exactly once, also if its bytes were kept (`Receiver::lent`). An ordinary read is not of the pool.
 - The group is freed only after it was unregistered, or when the ring is closed. Each stream in flight keeps it, through the ring.
 - A stream never waits for a buffer of the pool: without one it does an ordinary read. So streams that hold chunks block nobody.
-- No multishot on a ring with `SqPoll`: the kernel can lose the end of a stream (`docs/GOTCHAS.md`).
+- No multishot on a ring with `SqPoll`: the kernel can lose the end of a stream (`docs/GOTCHAS.md`). On any ring it can after 33 receives in a
+  row, so an entry is renewed before (`RENEW_AFTER`). Nobody else cancels an entry of a stream that lives, but the shutdown.
 - A dropped stream cancels with `Handle::cancel_or_later`: nobody else knows of its entry.
 - Nothing is borrowed while code of the executor runs (cloning, waking and dropping a waker). After a waker was stored, the state is looked
   at again.
@@ -27,6 +28,7 @@ both is the task. There is no executor.
 ### `net`
 - The standard library is the measure: a method has its name, result and error. What differs is in the list at the top of `src/net/mod.rs`.
 - What cannot wait is the method of the standard library, not one of our own.
+- A time limit is a `Deadline` from the start of the call, never a time that is left: what waits for a slot would begin it anew.
 - A time limit cancels with `Op::cancel` and takes the result; dropping the operation would lose what just came.
 - A socket for messages sends only through `send_message`: the kernel empties a message that waits.
 - What the kernel notes for the open socket is in `Modes`, which `try_clone` shares.
@@ -36,4 +38,5 @@ A method of `net` gets a step in `tests/as_std/scenarios.rs`, which runs on the 
 what each step saw). What only the ring can do wrong is in `tests/net.rs`.
 `tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
 run it longer after a change to `pool.rs` or `buffers.rs`: `STREAM_SEEDS=12000 cargo test --release -p gk-ring-streams --test storm`
-(about 50 s). The unit tests of `src/buffers.rs` run under miri.
+(about 50 s). `tests/net_storm.rs` is the same for `net` and for streams of many full buffers, with tasks that are polled only when they are
+woken and a kernel that refuses at times: `NET_SEEDS=5000 cargo test --release -p gk-ring-streams --test net_storm` (about 40 s). The unit tests of `src/buffers.rs` run under miri.

@@ -560,8 +560,10 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
 - **One thread for each ring.** Handles, files and futures stay on it. Run one ring on each core, and send messages between them.
 - **Do not wait for the last before you poll the first.** An operation keeps its slot until its result was taken. A task that starts more
   operations than there are slots and waits for one of the last hangs.
-- **`SqPoll` and multishot receives.** With `SqPoll` the kernel can miss the end of a socket's stream, about once in 100,000 streams (Linux
-  7.0, also with the bare `io-uring` crate). `Pool` uses ordinary receives there. With `recv_multi` of `advanced` you are on your own.
+- **Multishot receives can miss the end of a Unix stream**, if the peer sends much and closes right behind it (a bug of Linux 7.0,
+  [GOTCHAS](docs/GOTCHAS.md)). `Pool` avoids it: it starts a new entry in time, and uses ordinary receives with `SqPoll`. With `recv_multi` of
+  `advanced` do what its documentation says.
+- **A time limit needs a slot too**, for its timer. If operations that never end hold every slot, no limit ends either: raise `completions`.
 - **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `gk_ring_core::net` a message that finds the peer full arrives
   empty ([a bug of Linux 7.0](docs/KERNEL_BUG.md)). `UnixDatagram` of `gk-ring-streams` avoids it.
 - **No `IO_DRAIN`.** While such an entry waits, the kernel can cancel nothing, and a shutdown takes its whole time.

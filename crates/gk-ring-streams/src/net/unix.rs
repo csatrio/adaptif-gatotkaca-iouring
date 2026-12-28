@@ -32,7 +32,7 @@ fn unix(address: Address) -> io::Result<SocketAddr> {
 /// A task can read while another writes, each with a handle of its own ([`Clone`]).
 pub struct UnixStream(Socket<std_net::UnixStream>);
 
-socket!(UnixStream, std::os::unix::net::UnixStream, SocketAddr, Self::adopt);
+socket!(UnixStream, std::os::unix::net::UnixStream, SocketAddr);
 limited!(UnixStream, std::os::unix::net::UnixStream, SocketAddr);
 stream!(UnixStream);
 
@@ -61,7 +61,7 @@ impl UnixStream {
 /// A Unix socket that waits for connections: [`std::os::unix::net::UnixListener`] on a ring.
 pub struct UnixListener(Socket<std_net::UnixListener>);
 
-socket!(UnixListener, std::os::unix::net::UnixListener, SocketAddr, Socket::adopt);
+socket!(UnixListener, std::os::unix::net::UnixListener, SocketAddr);
 
 impl UnixListener {
     /// Listen at `path`, where the socket is created. If something is there, it is the error `AddrInUse`, and nobody removes the path
@@ -83,7 +83,7 @@ impl UnixListener {
             return Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), peer));
         }
         let (stream, peer) = self.0.accept().await?;
-        Ok((UnixStream(stream), unix(peer)?))
+        Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), unix(peer)?))
     }
 
     /// The connections that come, one after the other and without an end.
@@ -111,7 +111,7 @@ impl UnixIncoming<'_> {
 /// longer than the room of the buffer is cut.
 pub struct UnixDatagram(Socket<std_net::UnixDatagram>);
 
-socket!(UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr, Self::adopt);
+socket!(UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr);
 limited!(UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr);
 
 impl UnixDatagram {

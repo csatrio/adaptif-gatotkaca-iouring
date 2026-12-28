@@ -77,7 +77,7 @@ impl Pool {
     }
 
     fn stream<F: AsTarget + Clone>(&self, file: &F, kind: Kind) -> Receiver<F> {
-        let state = RefCell::new(State { ready: VecDeque::new(), stage: Stage::Idle, waker: Waker::noop().clone() });
+        let state = RefCell::new(State { ready: VecDeque::new(), stage: Stage::Idle, more_behind: 0, waker: Waker::noop().clone() });
         let feed = Feed { group: self.shared.clone(), file: file.clone(), kind, state, gone: Cell::new(false) };
         Receiver { feed: Rc::new(feed), once: Once::None, chunk: BytesMut::new(), spare: BytesMut::new(), lent: false }
     }
@@ -126,12 +126,25 @@ struct Feed<F> {
     gone: Cell<bool>,
 }
 
+/// After how many completions with more behind them an entry is renewed. The kernel receives so often in a row (`MULTISHOT_MAX_RETRY`), and
+/// queues the entry again then: if what is left comes together with the end of a Unix stream, it takes the last bytes and never looks for the
+/// end (Linux 7.0, `docs/GOTCHAS.md`). A new entry does. More than the kernel's number would be too late.
+const RENEW_AFTER: u32 = 32;
+
 struct State {
     /// What came and was not taken, in order.
     ready: VecDeque<BytesMut>,
     stage: Stage,
+    /// How many completions of the entry said that more is there. The kernel counts the same, also over many bursts.
+    more_behind: u32,
     /// The task that waits, or one that does nothing.
     waker: Waker,
+}
+
+/// Whether an entry is to be cancelled, for a new one to take its place.
+enum Renew {
+    No,
+    Entry(Token),
 }
 
 /// How a stream goes on once `ready` is empty.
@@ -161,8 +174,12 @@ impl<F: AsTarget> Completions for Feed<F> {
                 self.state.borrow_mut().ready.push_back(chunk);
             }
         }
-        let waker = {
+        let (waker, renew) = {
             let mut state = self.state.borrow_mut();
+            let mut renew = Renew::No;
+            if cqueue::sock_nonempty(completion.flags) {
+                state.more_behind = state.more_behind.saturating_add(1);
+            }
             if completion.last {
                 state.stage = match result {
                     Ok(0) => Stage::Ended,
@@ -172,11 +189,21 @@ impl<F: AsTarget> Completions for Feed<F> {
                         self.group.buffers.borrow_mut().ran_dry();
                         Stage::NoBuffer
                     }
+                    // To be renewed. Or the ring closes, which the next start tells.
+                    Err(error) if error.raw_os_error() == Some(libc::ECANCELED) => Stage::Idle,
                     Err(error) => Stage::Failed(error),
                 };
+            } else if state.more_behind >= RENEW_AFTER
+                && !cqueue::sock_nonempty(completion.flags)
+                && let Stage::Armed(token) = state.stage
+            {
+                renew = Renew::Entry(token);
             }
-            mem::replace(&mut state.waker, Waker::noop().clone())
+            (mem::replace(&mut state.waker, Waker::noop().clone()), renew)
         };
+        if let Renew::Entry(token) = renew {
+            self.group.ring.cancel_or_later(token);
+        }
         waker.wake();
     }
 }
@@ -301,7 +328,8 @@ impl<F: AsTarget + Clone> Receiver<F> {
         // SAFETY: the owner keeps the file open and the group registered. A multishot entry has one last completion.
         let token = unsafe { ring.start_entries([entry], Ends::Each, feed.clone()) }?;
         // Nothing completed yet: only the scheduler tells of it, later.
-        feed.state.borrow_mut().stage = Stage::Armed(token);
+        let mut state = feed.state.borrow_mut();
+        (state.stage, state.more_behind) = (Stage::Armed(token), 0);
         Ok(())
     }
 

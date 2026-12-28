@@ -15,7 +15,7 @@ use std::{
 
 use common::*;
 use gk_ring_core::ring::SharedFd;
-use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll};
+use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{Pool, Receiver};
 
 fn settings(buffers: u16, size: u32) -> GkRingBuilder {
@@ -330,6 +330,71 @@ fn with_a_thread_of_the_kernel_each_chunk_is_a_read_of_its_own() -> Test {
         assert_eq!(places.len(), 1, "the same memory each time");
         drop(writer);
         assert_eq!(block_on(&ring, text(&mut chunks))?, None);
+    }
+    Ok(())
+}
+
+/// Write `parts` to a stream, one before each time that the ring is driven, the end right behind the last. True if the end is seen.
+fn ends_after(buffers: u16, parts: &[usize], task_run: TaskRun, closes: bool) -> Test<bool> {
+    let ring = build(&settings(buffers, 100).pool_ready(buffers).task_run(task_run))?;
+    let pool = Pool::new(&ring, 1)?;
+    let (here, mut there) = sockets()?;
+    let (mut chunks, mut came, mut quiet) = (pool.recv(&here), 0, Instant::now());
+    // Take what is there. True at the end.
+    let mut take = |came: &mut usize| -> io::Result<bool> {
+        while let Poll::Ready(chunk) = poll_once(&mut pin!(chunks.next())) {
+            match chunk? {
+                Some(chunk) => *came += chunk.len(),
+                None => return Ok(true),
+            }
+        }
+        Ok(false)
+    };
+    let (last, before) = parts.split_last().ok_or_else(|| Failure::missing("a part"))?;
+    for part in before {
+        there.write_all(&vec![1; *part])?;
+        ring.submit()?;
+        assert!(!take(&mut came)?);
+    }
+    there.write_all(&vec![1; *last])?;
+    let _open = if closes {
+        drop(there);
+        None
+    } else {
+        there.shutdown(std::net::Shutdown::Write)?;
+        Some(there)
+    };
+    while quiet.elapsed() < Duration::from_millis(500) {
+        let before = came;
+        if take(&mut came)? {
+            assert_eq!(came, parts.iter().sum::<usize>());
+            return Ok(true);
+        }
+        ring.park_timeout(Duration::from_millis(100))?;
+        if came > before {
+            quiet = Instant::now();
+        }
+    }
+    Ok(false)
+}
+
+/// The kernel counts how often it received in a row, also over many bursts, and after 32 times it can pass over the end.
+#[test]
+fn the_end_right_behind_much_data_is_seen() -> Test {
+    for task_run in [TaskRun::Deferred, TaskRun::Cooperative, TaskRun::Immediate] {
+        for closes in [false, true] {
+            // At once, before the receive is started, and the numbers around the one where it goes wrong.
+            for much in [3_201, 3_300, 3_301, 3_399, 3_401, 6_601, 10_000] {
+                assert!(ends_after(128, &[much], task_run, closes)?, "{much} at once, {task_run:?}, closes: {closes}");
+            }
+            // In bursts, with few buffers.
+            for bursts in (8..14).chain(19..27) {
+                for tail in [1, 150, 450, 750] {
+                    let parts = [vec![400; bursts], vec![tail]].concat();
+                    assert!(ends_after(8, &parts, task_run, closes)?, "{bursts} bursts and {tail}, {task_run:?}, closes: {closes}");
+                }
+            }
+        }
     }
     Ok(())
 }

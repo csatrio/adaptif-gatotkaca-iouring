@@ -170,8 +170,10 @@ pub fn close_direct(slot: u32) -> Entry {
 /// Receive until the stream ends, it is cancelled or no buffer is left (`ENOBUFS`), each time into a buffer that the kernel picks from
 /// `group`: [`cqueue::buffer_select`] of the flags names it. `flags` are `MSG_*` flags.
 ///
-/// With `SqPoll` the kernel can miss the end of the stream, if it comes right behind the last bytes: then nothing more is told, although a
-/// receive would return 0 (seen on Linux 7.0, about once in 100,000 streams). Without it that was never seen.
+/// On a Unix stream the kernel can miss the end, if it comes right behind the last bytes: then nothing more is told, although a receive would
+/// return 0 (Linux 7.0, `docs/GOTCHAS.md`). It happens after 33 completions of the entry that said there is more
+/// ([`cqueue::sock_nonempty`]), over its whole life. So count those, and after 32 cancel the entry at the next completion that does not say it,
+/// and start another: `Pool` of `gk-ring-streams` does. With `SqPoll` the end was missed too, and whether this helps there is not known.
 #[cfg(kernel = "6.0")]
 pub fn recv_multi(socket: Target, group: u16, flags: i32) -> Entry {
     with_target!(socket, |fd| opcode::RecvMulti::new(fd, group).flags(flags).build())

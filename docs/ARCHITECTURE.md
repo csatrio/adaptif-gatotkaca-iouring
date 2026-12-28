@@ -138,6 +138,8 @@ memory is then used again; what the caller took out of it (`split`, `take`) stay
   scheduler does its work, and queues it. The task takes chunks from there.
 - Only a few buffers wait in the kernel (`pool_ready`), and one more each time it ran dry. The others are on a stack, so that the one used
   last comes back first; the kernel itself always takes the one that waited longest (QA.md Q41).
+- An entry whose completions said 32 times that more is there is cancelled at the next one that does not, and another takes its place: the
+  kernel could miss the end of a Unix stream otherwise (QA.md Q44).
 - Without a free buffer (`ENOBUFS`) or a free slot, and always with `SqPoll`, a chunk is an ordinary read into memory of the stream. So a
   stream never waits for a chunk that another task holds.
 
@@ -149,7 +151,10 @@ socket of the standard library and what the kernel notes for it but does not loo
 
 - What cannot wait is called on the socket of the standard library. What can is an operation of `gk_ring_core::net`.
 - A time limit is a timer beside the operation (`within`). When it ends first, the operation is cancelled (`Op::cancel`) but still awaited:
-  its own result counts, so a receive that was just done is not lost and a partial send tells its count.
+  its own result counts, so a receive that was just done is not lost and a partial send tells its count. The timer ends at a point in time that
+  is fixed at the call (`Deadline`), as it can wait for a slot of the ring before it begins.
+- What is taken over from the standard library brings its limits and its mode (`Socket::adopt`), a listener too: they hold for `accept`, and TCP
+  hands them on to its connections.
 - A write carries `MSG_WAITALL`: `write(2)` waits until all is taken, and a send of io_uring would not.
 - In non-blocking mode a transfer carries `MSG_DONTWAIT`, and an accept is that of the standard library.
 - A message is sent with `MSG_DONTWAIT` always. After `EAGAIN` the socket is polled for room and the send starts anew (QA.md Q43). For a

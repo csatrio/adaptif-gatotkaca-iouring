@@ -18,7 +18,7 @@ use super::{Socket, as_std, limited, socket};
 /// A message that is longer than the room of the buffer is cut, and the rest is lost.
 pub struct UdpSocket(Socket<std::net::UdpSocket>);
 
-socket!(UdpSocket, std::net::UdpSocket, SocketAddr, Self::adopt);
+socket!(UdpSocket, std::net::UdpSocket, SocketAddr);
 limited!(UdpSocket, std::net::UdpSocket, SocketAddr);
 
 impl UdpSocket {

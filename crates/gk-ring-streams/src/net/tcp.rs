@@ -16,14 +16,14 @@ use gk_ring_core::{
     ring::Handle,
 };
 
-use super::{Socket, as_std, limited, no_address, open, socket, stream, within};
+use super::{Deadline, Modes, Socket, as_std, limited, no_address, open, socket, stream, within};
 
 /// A TCP connection: [`std::net::TcpStream`] on a ring.
 ///
 /// A task can read while another writes, each with a handle of its own ([`Clone`]).
 pub struct TcpStream(Socket<std::net::TcpStream>);
 
-socket!(TcpStream, std::net::TcpStream, SocketAddr, Self::adopt);
+socket!(TcpStream, std::net::TcpStream, SocketAddr);
 limited!(TcpStream, std::net::TcpStream, SocketAddr);
 stream!(TcpStream);
 
@@ -59,7 +59,8 @@ impl TcpStream {
             // The same error as there: an option of the socket refuses it too, before it asks the kernel.
             stream.0.0.std.set_read_timeout(Some(limit))?;
         }
-        let (result, stopped) = within(ring, limit, RingError::TimedOut, |ring| net::connect(ring, &stream.0, *address)).await;
+        let (result, stopped) =
+            within(ring, Deadline::after(limit), RingError::TimedOut, |ring| net::connect(ring, &stream.0, *address)).await;
         stopped.tell(result).map(|()| stream)
     }
 
@@ -95,7 +96,7 @@ impl TcpStream {
 /// A TCP socket that waits for connections: [`std::net::TcpListener`] on a ring.
 pub struct TcpListener(Socket<std::net::TcpListener>);
 
-socket!(TcpListener, std::net::TcpListener, SocketAddr, Socket::adopt);
+socket!(TcpListener, std::net::TcpListener, SocketAddr);
 
 impl TcpListener {
     /// Listen on the first of the addresses that can be bound, as in the standard library: with `SO_REUSEADDR`, and with port 0 for any
@@ -109,12 +110,18 @@ impl TcpListener {
         if self.0.non_blocking() {
             // The kernel would wait all the same. This cannot.
             let (stream, peer) = self.0.0.std.accept()?;
-            return Ok((TcpStream(Socket::new(&self.0.0.ring, stream)), peer));
+            return Ok((self.connection(stream), peer));
         }
         match self.0.accept().await? {
-            (stream, Address::Ip(peer)) => Ok((TcpStream(stream), peer)),
+            (stream, Address::Ip(peer)) => Ok((self.connection(stream), peer)),
             _ => Err(RingError::InvalidArgument.into()),
         }
+    }
+
+    /// It has the time limits of the listener, as Linux hands them on for TCP.
+    fn connection(&self, stream: std::net::TcpStream) -> TcpStream {
+        let (ring, modes) = (&self.0.0.ring, &self.0.0.modes);
+        TcpStream(Socket::with(ring, stream, Modes::limited(modes.read_limit.get(), modes.write_limit.get())))
     }
 
     /// The connections that come, one after the other and without an end.

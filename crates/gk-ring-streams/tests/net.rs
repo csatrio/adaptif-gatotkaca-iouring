@@ -8,6 +8,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     net::{Shutdown, SocketAddr},
     os::{
+        fd::AsRawFd as _,
         linux::net::SocketAddrExt as _,
         unix::net::{SocketAddr as UnixAddress, UnixDatagram as StdDatagram},
     },
@@ -397,5 +398,76 @@ fn a_closed_ring_refuses_and_hands_the_buffer_back() -> Test {
         assert_eq!((kind(result), buf), (Some(ErrorKind::NotConnected), b"mine".to_vec()));
         assert_eq!(kind(TcpStream::connect(&handle, to).await), Some(ErrorKind::NotConnected));
         Test::Ok(())
+    })
+}
+
+/// Run `future`, which waits for good if a limit is not kept.
+fn in_time<F: Future>(ring: &Scheduler, future: F) -> Test<F::Output> {
+    let (start, mut future) = (Instant::now(), pin!(future));
+    while start.elapsed() < ms(5_000) {
+        if let Poll::Ready(output) = poll_once(&mut future.as_mut()) {
+            return Ok(output);
+        }
+        ring.park_timeout(ms(5))?;
+    }
+    Err(Failure::missing("the end"))
+}
+
+#[test]
+fn a_limit_counts_from_the_call_also_while_there_is_no_slot() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(4), ())?;
+    let (here, _there) = UnixStream::pair(&ring)?;
+    here.set_read_timeout(Some(ms(200)))?;
+    let mut all_slots: Vec<_> = (0..4).map(|_| ring.start(Hour::new())).collect();
+    for hour in &mut all_slots {
+        assert!(poll_once(hour).is_pending());
+    }
+    let (start, mut read) = (Instant::now(), Box::pin(here.read(vec![0; 4])));
+    assert!(poll_once(&mut read).is_pending());
+    while start.elapsed() < ms(150) {
+        ring.park_timeout(ms(10))?;
+        assert!(poll_once(&mut read).is_pending());
+    }
+    all_slots.clear();
+    assert_eq!(kind(in_time(&ring, read)?.0), Some(ErrorKind::WouldBlock));
+    // From when there was a slot it would be 350.
+    assert!((ms(195)..ms(320)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    Ok(())
+}
+
+/// Linux hands the limits of a TCP listener on to its connections, and `accept` of the standard library keeps to them.
+#[test]
+fn the_limits_of_a_listener_hold_for_it_and_its_connections() -> Test {
+    on_ring(|ring| {
+        let place = UnixAddress::from_abstract_name(format!("gk-net-{}-limits", std::process::id()))?;
+        let (tcp, unix) = (std::net::TcpListener::bind("127.0.0.1:0")?, std::os::unix::net::UnixListener::bind_addr(&place)?);
+        for fd in [tcp.as_raw_fd(), unix.as_raw_fd()] {
+            for (option, millis) in [(libc::SO_RCVTIMEO, 40), (libc::SO_SNDTIMEO, 80)] {
+                let time = libc::timeval { tv_sec: 0, tv_usec: millis * 1_000 };
+                // SAFETY: an open socket, and a time with its size.
+                let set = unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, option, (&raw const time).cast(), size_of_val(&time) as u32) };
+                assert_eq!(set, 0);
+            }
+        }
+        let (tcp, unix) = (TcpListener::from_std(ring, tcp)?, UnixListener::from_std(ring, unix)?);
+        in_time(ring, async {
+            let start = Instant::now();
+            assert_eq!(kind(tcp.accept().await.map(drop)), Some(ErrorKind::WouldBlock));
+            assert_eq!(kind(unix.accept().await.map(drop)), Some(ErrorKind::WouldBlock));
+            assert!((ms(75)..ms(2_000)).contains(&start.elapsed()), "{:?}", start.elapsed());
+            for waits in [true, false] {
+                // The other way to accept, which the standard library does.
+                tcp.set_nonblocking(!waits)?;
+                let client = TcpStream::connect(ring, tcp.local_addr()?).await?;
+                let (server, _) = tcp.accept().await?;
+                assert_eq!((server.read_timeout()?, client.read_timeout()?), (Some(ms(40)), None));
+                let start = Instant::now();
+                assert_eq!(kind(server.read(vec![0; 1]).await.0), Some(ErrorKind::WouldBlock));
+                assert!((ms(35)..ms(2_000)).contains(&start.elapsed()), "{:?}", start.elapsed());
+                // Nobody reads: the limit for a send.
+                assert!(server.write(vec![0; 30_000_000]).await.0? < 30_000_000);
+            }
+            Test::Ok(())
+        })?
     })
 }

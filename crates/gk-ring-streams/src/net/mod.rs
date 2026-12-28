@@ -39,6 +39,8 @@
 //!   ring is next driven.
 //! - A future that is dropped before it ended is cancelled. What it had received or accepted by then is lost, and nobody knows how much of
 //!   a write was sent. For a limit of time use `set_read_timeout` and `set_write_timeout`, which lose nothing.
+//! - A limit of time needs a slot of the ring for its timer. If operations without a limit hold every slot for good, nothing on the ring goes on,
+//!   and no limit ends either: have enough of them (the setting `completions`).
 //! - A read of zero bytes on a TCP stream that finds nothing before the time limit is over ends with `WouldBlock`, not with 0.
 //! - An address given as a name is looked up as there, and that blocks the thread of the ring. Look names up elsewhere.
 //! - A time limit and the non-blocking mode are noted here when they are set, as the kernel does not look at them for io_uring. So set them
@@ -57,12 +59,13 @@ use std::{
     cell::Cell,
     fmt,
     future::poll_fn,
-    io, mem,
+    io,
+    mem::{self, ManuallyDrop},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     pin::Pin,
     rc::Rc,
     task::Poll,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gk_ring_contracts::{
@@ -70,7 +73,11 @@ use gk_ring_contracts::{
     errors::RingError,
 };
 use gk_ring_core::{
-    io_uring::{opcode, squeue::Entry, types::Timespec},
+    io_uring::{
+        opcode,
+        squeue::Entry,
+        types::{TimeoutFlags, Timespec},
+    },
     net::{self, Address},
     ring::{AsTarget, Handle, Op, Operation, Target},
     with_target,
@@ -102,7 +109,11 @@ struct Modes {
 impl Modes {
     /// Those of a new socket.
     fn new() -> Rc<Self> {
-        Rc::new(Self { read_limit: Cell::new(Duration::MAX), write_limit: Cell::new(Duration::MAX), non_blocking: Cell::new(false) })
+        Self::limited(Duration::MAX, Duration::MAX)
+    }
+
+    fn limited(read: Duration, write: Duration) -> Rc<Self> {
+        Rc::new(Self { read_limit: Cell::new(read), write_limit: Cell::new(write), non_blocking: Cell::new(false) })
     }
 }
 
@@ -145,9 +156,11 @@ impl<S> Socket<S> {
         if flags < 0 {
             return Err(io::Error::last_os_error());
         }
-        let socket = Self::new(ring, std);
-        socket.0.modes.non_blocking.set(flags & libc::O_NONBLOCK != 0);
-        Ok(socket)
+        // SAFETY: it is open, and stays so: what is made here never closes it. Of every socket these methods ask the same.
+        let any = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(std.as_raw_fd()) });
+        let modes = Modes::limited(limit(any.read_timeout()?), limit(any.write_timeout()?));
+        modes.non_blocking.set(flags & libc::O_NONBLOCK != 0);
+        Ok(Self::with(ring, std, modes))
     }
 
     fn into_std(self) -> Result<S, Self> {
@@ -172,7 +185,7 @@ impl<S: AsRawFd + 'static> Socket<S> {
         if self.non_blocking() {
             return start(ring, flags | libc::MSG_DONTWAIT).await;
         }
-        let ((result, buf), stopped) = within(ring, limit.get(), RingError::WouldBlock, |ring| start(ring, flags)).await;
+        let ((result, buf), stopped) = within(ring, Deadline::after(limit.get()), RingError::WouldBlock, |ring| start(ring, flags)).await;
         (stopped.tell(result), buf)
     }
 
@@ -185,8 +198,8 @@ impl<S: AsRawFd + 'static> Socket<S> {
         mut buf: B,
         start: impl Fn(&Handle, B, i32) -> Op<O>,
     ) -> BufResult<usize, B> {
-        let (ring, limit) = (&self.0.ring, self.0.modes.write_limit.get());
-        let (mut began, mut looked) = (None, false);
+        let (ring, end) = (&self.0.ring, Deadline::after(self.0.modes.write_limit.get()));
+        let mut looked = false;
         loop {
             let (result, back) = start(ring, buf, libc::MSG_DONTWAIT).await;
             buf = back;
@@ -194,16 +207,15 @@ impl<S: AsRawFd + 'static> Socket<S> {
                 Err(error) if error.raw_os_error() == Some(libc::EAGAIN) && !self.non_blocking() => {}
                 result => return (result, buf),
             }
-            let left = limit.saturating_sub(began.get_or_insert_with(Instant::now).elapsed());
-            if left.is_zero() {
+            if end.is_over() {
                 return (Err(RingError::WouldBlock.into()), buf);
             }
             let waited = if looked {
                 // The socket has room, and still it did not fit: a peer that this one is not connected to is full. Nothing tells of that.
-                let pause = left.min(ring.settings().send_retry);
+                let pause = Deadline::after(ring.settings().send_retry).min(end);
                 ring.start(Timer::new(pause)).await.map(drop).or_else(|error| if is(&error, libc::ETIME) { Ok(()) } else { Err(error) })
             } else {
-                let (result, stopped) = within(ring, left, RingError::WouldBlock, |ring| ring.start(Room(self.clone()))).await;
+                let (result, stopped) = within(ring, end, RingError::WouldBlock, |ring| ring.start(Room(self.clone()))).await;
                 stopped.tell(result)
             };
             if let Err(error) = waited {
@@ -241,14 +253,16 @@ impl<S: AsRawFd + 'static> Socket<S> {
         self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
     }
 
-    /// Accept a connection, as the type `T` of the standard library.
-    async fn accept<T: From<OwnedFd>>(&self) -> io::Result<(Socket<T>, Address)> {
+    /// Accept a connection, as the type `T` of the standard library, within the limit of time for receives.
+    async fn accept<T: From<OwnedFd>>(&self) -> io::Result<(T, Address)> {
         loop {
-            match net::accept(&self.0.ring, self, 0).await {
+            let end = Deadline::after(self.0.modes.read_limit.get());
+            let (result, stopped) = within(&self.0.ring, end, RingError::WouldBlock, |ring| net::accept(ring, self, 0)).await;
+            match stopped.tell(result) {
                 Ok((fd, peer)) => {
                     // The handle is new, and so the only one.
                     let fd = fd.try_into_owned().map_err(|_| RingError::InvalidArgument)?;
-                    return Ok((Socket::new(&self.0.ring, fd.into()), peer));
+                    return Ok((fd.into(), peer));
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
@@ -377,12 +391,40 @@ unsafe impl<S: AsRawFd + 'static> Operation for Room<S> {
     }
 }
 
-/// Ends with `ETIME` when the time is over.
+/// A point in time, as what `CLOCK_MONOTONIC` shows then. A limit is one from the start, so that it counts from there: a timer can wait for a
+/// slot of the ring before it begins.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Deadline(Duration);
+
+impl Deadline {
+    /// `limit` from now. The longest time is none.
+    fn after(limit: Duration) -> Self {
+        if limit == Duration::MAX { Self(limit) } else { Self(Self::now().saturating_add(limit)) }
+    }
+
+    fn now() -> Duration {
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a place for the answer. Linux always has this clock.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+
+    fn is_over(self) -> bool {
+        self.0 != Duration::MAX && self.0 <= Self::now()
+    }
+
+    /// The kernel counts the seconds with a sign. Longer than that never comes.
+    fn is_never(self) -> bool {
+        i64::try_from(self.0.as_secs()).is_err()
+    }
+}
+
+/// Ends with `ETIME` when the time has come.
 struct Timer(Box<Timespec>);
 
 impl Timer {
-    fn new(time: Duration) -> Self {
-        Self(Box::new(Timespec::from(time)))
+    fn new(end: Deadline) -> Self {
+        Self(Box::new(Timespec::from(end.0)))
     }
 }
 
@@ -391,7 +433,7 @@ unsafe impl Operation for Timer {
     type Output = io::Result<u32>;
 
     fn entry(&mut self) -> Entry {
-        opcode::Timeout::new(&*self.0).build()
+        opcode::Timeout::new(&*self.0).flags(TimeoutFlags::ABS).build()
     }
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<u32> {
@@ -416,22 +458,16 @@ impl Stopped {
     }
 }
 
-/// Run an operation, and stop it when `limit` is over, because of `why`. It then still tells what it did: a receive can be done just before
+/// Run an operation, and stop it at `end`, because of `why`. It then still tells what it did: a receive can be done just before
 /// it is stopped, and a send can have sent a part.
 ///
 /// A timer and a cancel, not a linked timeout: that would need a chain, which cannot wait for a slot of the ring.
-async fn within<O: Operation>(
-    ring: &Handle,
-    limit: Duration,
-    why: RingError,
-    start: impl FnOnce(&Handle) -> Op<O>,
-) -> (O::Output, Stopped) {
-    // The kernel counts the seconds with a sign. Longer than that is no limit, as `Duration::MAX`.
-    if i64::try_from(limit.as_secs()).is_err() {
+async fn within<O: Operation>(ring: &Handle, end: Deadline, why: RingError, start: impl FnOnce(&Handle) -> Op<O>) -> (O::Output, Stopped) {
+    if end.is_never() {
         return (start(ring).await, Stopped::No);
     }
     // First, so that it runs also while the operation waits for a slot.
-    let mut timer = ring.start(Timer::new(limit));
+    let mut timer = ring.start(Timer::new(end));
     let mut operation = start(ring);
     let mut stopped = Stopped::No;
     poll_fn(|cx| {
@@ -470,13 +506,13 @@ macro_rules! as_std {
     )*};
 }
 
-/// What every type has: `$name` around the type `$std`, which `$adopt` takes over.
+/// What every type has: `$name` around the type `$std`.
 macro_rules! socket {
-    ($name:ident, $std:ty, $address:ty, $adopt:path) => {
+    ($name:ident, $std:ty, $address:ty) => {
         impl $name {
             /// Take over a socket of the standard library.
             pub fn from_std(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<Self> {
-                $adopt(ring, socket).map(Self)
+                $crate::net::Socket::adopt(ring, socket).map(Self)
             }
 
             /// The socket of the standard library, or this handle again if it is not the only one: another holder, or an operation in
@@ -555,14 +591,6 @@ macro_rules! limited {
                 self.0.0.std.set_write_timeout(limit)?;
                 self.0.0.modes.write_limit.set($crate::net::limit(self.0.0.std.write_timeout()?));
                 Ok(())
-            }
-
-            fn adopt(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<$crate::net::Socket<$std>> {
-                let (read, write) = (socket.read_timeout()?, socket.write_timeout()?);
-                let socket = $crate::net::Socket::adopt(ring, socket)?;
-                socket.0.modes.read_limit.set($crate::net::limit(read));
-                socket.0.modes.write_limit.set($crate::net::limit(write));
-                Ok(socket)
             }
 
             as_std! { $std:

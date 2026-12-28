@@ -7,6 +7,8 @@
 - Left out because nobody listed them: vectored reads and writes of files, control data of messages (`sendmsg`/`recvmsg`), and what the standard
   library has only unstable (`linger`, `keepalive`, the credentials of a Unix peer): waits on a caller that needs one.
 - Send the report of the empty Unix datagram (KERNEL_BUG.md) to the io_uring developers: waits on the user.
+- A report of the end of a Unix stream that multishot misses (GOTCHAS.md), for the io_uring developers: waits on the user.
+- Time limits that need no slot, kept by the scheduler and not the kernel (GOTCHAS.md): waits on the user, as `WorkQueue` would change.
 - `IoPoll` with a device that has queues for it: here only its refusal (`EOPNOTSUPP`) was seen, as the drive has none. Waits on the
   user: the parameter `nvme.poll_queues` of the kernel and a restart. `just test-watch asks_the_device` then checks the real read.
 - A shutdown while an entry with `IO_DRAIN` waits (GOTCHAS.md): `IORING_REGISTER_SYNC_CANCEL` cancels without an entry and would get

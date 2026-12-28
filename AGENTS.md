@@ -138,13 +138,15 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: no room in the queue | What is passed over when a cancel, a submit or a start finds none? |
 | Found: hooks of an extension | What changes in a hook after `park` has looked: work, free slots, the line, what is to be cancelled? |
 | Found: a shutdown that gives up or panics | What is freed although it is in flight, and what the slots do not know of, such as memory of the extension? |
-| Found: `SqPoll` | An entry taken before what it needs is published; completions that are there before there is room; the end of a stream that a multishot receive never tells of. |
+| Found: `SqPoll` | An entry taken before what it needs is published; completions that are there before there is room. |
+| Found: the end behind much data | Does a stream end if the peer sends many full buffers and closes at once, on every ring? What does the kernel count over the life of an entry? |
+| Found: time limits | From when does a limit count if there is no slot yet? Is one kept that the socket had before, or got from its listener? |
 | Found: the kernel tries again | What is left of a request that had to wait: its data, its place in the buffer? Compare the contents, not only the count. |
 
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
 - A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the
   fix as new code: the next round hunts it too.
-- `tests/storm.rs` of the scheduler runs at length (its `AGENTS.md` has the command), and learns to do what the hunt found missing in it.
+- `tests/storm.rs` of the scheduler and `tests/net_storm.rs` of the streams run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
 - Plant faults in the changed lines, to see that a test notices each. Rebuild for each one: a copy that keeps the old file times is not
   compiled again, and the results are those of the fault before.
 - Each bug gets a line in `docs/GOTCHAS.md`. The report says what was not looked at, and what was found and not fixed.
