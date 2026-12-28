@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::{Hour, Nop, Read, Test, Tracked, errno, pipe, poll_once};
-use gk_ring_core::ring::{GkRingBuilder, Place, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
+use gk_ring_core::ring::{GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
 
 /// Keeps the work in a list.
 #[derive(Default)]
@@ -50,6 +50,32 @@ fn one_round() -> Test {
     assert_eq!(ring.reap(), 0);
     // Nothing is in flight: the time ends the wait.
     ring.submit_and_wait(Wait::default(), Duration::from_millis(1))?;
+    Ok(())
+}
+
+#[test]
+fn one_completion_at_a_time() -> Test {
+    let (ring, list) = ring()?;
+    assert!(matches!(ring.reap_one(), Reaped::Empty));
+    // The second has no waker yet: its completion leaves nothing to do.
+    let (mut first, mut second) = (ring.start(Nop), ring.start(Nop));
+    assert!(poll_once(&mut first).is_pending());
+    ring.submit_and_wait(Wait { completions: 2, ..Wait::default() }, Duration::MAX)?;
+    assert_eq!(ring.completions(), 2);
+    assert!(matches!(ring.reap_one(), Reaped::Work(Work::Wake(_, 0))));
+    assert_eq!(ring.completions(), 1);
+    assert!(poll_once(&mut first).is_ready() && poll_once(&mut second).is_pending());
+    assert!(matches!(ring.reap_one(), Reaped::Work(Work::Wake(..))), "it has a waker since that poll");
+    assert!(poll_once(&mut second).is_ready());
+    let mut third = ring.start(Nop);
+    ring.submit_and_wait(Wait::default(), Duration::MAX)?;
+    assert!(matches!(ring.reap_one(), Reaped::Nothing));
+    assert!(poll_once(&mut third).is_ready());
+    assert_eq!((ring.completions(), list.run()), (0, 0), "nothing goes to the `WorkQueue`");
+    let _late = ring.start(Nop);
+    ring.submit_and_wait(Wait::default(), Duration::MAX)?;
+    ring.close();
+    assert!(ring.completions() == 0 && matches!(ring.reap_one(), Reaped::Empty));
     Ok(())
 }
 

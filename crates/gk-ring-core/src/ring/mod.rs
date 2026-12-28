@@ -26,7 +26,7 @@ pub use gk_ring_contracts::{
     completion::{Completion, Completions, Ends},
     errors::{self, RingError},
     target::{AsTarget, Target},
-    work::{Place, Steps, Wait, Work, WorkQueue},
+    work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
     IoUring, Submitter, opcode,
@@ -92,9 +92,21 @@ impl Core {
         let mut count = 0;
         for cqe in uring.completion() {
             count += 1;
-            self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags(), |work| queue.push(work));
+            if let Reaped::Work(work) = self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()) {
+                queue.push(work);
+            }
         }
         count
+    }
+
+    /// Take one completion off the queue.
+    #[inline]
+    fn reap_one(&mut self) -> Reaped {
+        let Some(uring) = &mut self.uring else { return Reaped::Empty };
+        match uring.completion().next() {
+            Some(cqe) => self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()),
+            None => Reaped::Empty,
+        }
     }
 
     /// Queue `entries` back to back, for the slot that is handed out: the caller fills it at once. All or none.
@@ -341,7 +353,8 @@ impl fmt::Debug for Handle {
 /// It is the bridge between the kernel and its user, and decides nothing: when to enter the kernel, whether to try again after an
 /// error, how long to sleep, when the work of completions is done and how long to wait at the end is for a scheduler, such as
 /// that of `gk-ring-scheduler`. One round is [`submit`](Self::submit) or
-/// [`submit_and_wait`](Self::submit_and_wait), then [`reap`](Self::reap), then the work in the [`WorkQueue`].
+/// [`submit_and_wait`](Self::submit_and_wait), then the completions: each with [`reap_one`](Self::reap_one) and its work at once, or
+/// all with [`reap`](Self::reap) and then the work in the [`WorkQueue`].
 ///
 /// Dropping it closes it at once. Memory the kernel might still use is leaked, and an operation in flight never ends: call
 /// [`shut_down`](Self::shut_down) first, until nothing is left.
@@ -419,6 +432,21 @@ impl Ring {
     /// Take every completion off the queue and put what it leaves to do in the [`WorkQueue`]. Returns how many there were.
     pub fn reap(&self) -> usize {
         self.handle.shared.reap()
+    }
+
+    /// How many completions are there to take.
+    #[inline]
+    pub fn completions(&self) -> usize {
+        let mut core = self.handle.shared.core.borrow_mut();
+        let Ok(uring) = core.uring() else { return 0 };
+        uring.completion().len()
+    }
+
+    /// Take the oldest completion off the queue and return what it leaves to do, which spares the way through the [`WorkQueue`].
+    /// Work that is still in there from a [`reap`](Self::reap) is older.
+    #[inline]
+    pub fn reap_one(&self) -> Reaped {
+        self.handle.shared.core.borrow_mut().reap_one()
     }
 
     /// Start nothing new from now on, and ask the kernel to cancel what is in flight. Returns how many operations and owners it

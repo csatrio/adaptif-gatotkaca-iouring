@@ -32,6 +32,17 @@ impl Work {
     }
 }
 
+/// What taking one completion off the queue brought.
+#[must_use = "a task can wait for the work"]
+pub enum Reaped {
+    /// There was no completion.
+    Empty,
+    /// One that leaves nothing to do.
+    Nothing,
+    /// One that leaves this to do.
+    Work(Work),
+}
+
 /// The data of an operation whose future was dropped, kept until the kernel is done with it.
 pub trait Abandoned {
     /// Release what the result carries, and the data itself.

@@ -11,7 +11,7 @@ use std::{mem::ManuallyDrop, ptr, ptr::NonNull, rc::Rc, task::Waker};
 use gk_ring_contracts::{
     completion::{Completion, Completions, Ends, F_MORE, more},
     errors::RingError,
-    work::{Abandoned, Work},
+    work::{Abandoned, Reaped, Work},
 };
 
 // An id is the number of the slot in its lowest bits, as many as the table needs, and the generation of the slot in the rest of
@@ -245,55 +245,54 @@ impl Slots {
         }
     }
 
-    /// A completion arrived. What it leaves to do, if anything, goes to `queue`.
+    /// A completion arrived. Returns what it leaves to do.
     #[inline]
-    pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32, queue: impl FnOnce(Work)) {
+    pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32) -> Reaped {
         let id = user_data & ID;
-        let Some(slot) = self.get(id) else { return };
+        let Some(slot) = self.get(id) else { return Reaped::Nothing };
         let more = more(flags);
         // First what is ordinary: the one completion of an operation a task waits for.
         if slot.state == State::Waiting && !more {
             let (res, _) = slot.first_result(res, flags);
             slot.state = State::Done;
             // SAFETY: the state was `Waiting`, and is not any more.
-            return queue(Work::Wake(unsafe { ManuallyDrop::take(&mut slot.held.waker) }, res));
+            return Reaped::Work(Work::Wake(unsafe { ManuallyDrop::take(&mut slot.held.waker) }, res));
         }
         match slot.state {
             State::Started | State::Waiting | State::Dropped => {
                 let (res, flags) = slot.first_result(res, flags);
                 if more {
-                    return;
+                    return Reaped::Nothing;
                 }
-                if slot.state == State::Dropped {
-                    // SAFETY: by the state the data is there, and the slot is freed next.
-                    let data = unsafe { ManuallyDrop::take(&mut slot.held.data) };
-                    self.release(id);
-                    queue(Work::Discard(data, res, flags));
-                } else {
+                if slot.state != State::Dropped {
                     slot.state = State::Done;
+                    return Reaped::Nothing;
                 }
+                // SAFETY: by the state the data is there, and the slot is freed next.
+                let data = unsafe { ManuallyDrop::take(&mut slot.held.data) };
+                self.release(id);
+                Reaped::Work(Work::Discard(data, res, flags))
             }
             State::Owned => {
                 slot.left -= u8::from(!more);
                 let last = slot.left == 0;
                 let completion = Completion { res, flags, entry: (user_data >> ENTRY_SHIFT) as u8, last };
-                if last {
-                    // SAFETY: by the state the owner is there, and the slot is freed next.
-                    let owner = unsafe { slot.take_owner() };
-                    self.release(id);
-                    queue(Work::Deliver(owner, completion));
-                } else {
+                if !last {
                     // SAFETY: by the state the owner is there.
-                    queue(Work::Deliver(unsafe { slot.share_owner() }, completion));
+                    return Reaped::Work(Work::Deliver(unsafe { slot.share_owner() }, completion));
                 }
+                // SAFETY: by the state the owner is there, and the slot is freed next.
+                let owner = unsafe { slot.take_owner() };
+                self.release(id);
+                Reaped::Work(Work::Deliver(owner, completion))
             }
             State::Inbox => {
                 // SAFETY: by the state the owner is there.
                 let owner = unsafe { slot.share_owner() };
-                queue(Work::Deliver(owner, Completion { res, flags, entry: 0, last: false }));
+                Reaped::Work(Work::Deliver(owner, Completion { res, flags, entry: 0, last: false }))
             }
             // The kernel posts nothing after the last completion.
-            State::Done | State::Free => {}
+            State::Done | State::Free => Reaped::Nothing,
         }
     }
 
@@ -568,9 +567,10 @@ mod tests {
 
     /// What a completion leaves to do: one piece of work or none.
     fn complete(slots: &mut Slots, user_data: u64, res: i32, flags: u32) -> Vec<Work> {
-        let mut work = Vec::new();
-        slots.complete(user_data, res, flags, |found| work.push(found));
-        work
+        match slots.complete(user_data, res, flags) {
+            Reaped::Work(work) => vec![work],
+            Reaped::Nothing | Reaped::Empty => vec![],
+        }
     }
 
     fn run(work: Vec<Work>) {

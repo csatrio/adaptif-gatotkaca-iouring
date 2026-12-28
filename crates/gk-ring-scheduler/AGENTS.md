@@ -1,19 +1,23 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26 and Q31.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31 and Q32.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
-room in a full queue, how long to sleep, the queue of what completions leave to do, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/extension.rs` is `Extension`,
+room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/extension.rs` is `Extension`,
 code at fixed points of it. It is no executor: it wakes tasks and never polls one.
 
 ## Dependencies
 `gk-ring-contracts` and `gk-ring-core`, without its features. `gk-ring-core` never depends on this crate.
 
 ## Invariants
-- Work is taken out of the queue before it runs, and the queue is not borrowed meanwhile: the work may use the ring, and a panic
-  in one piece leaves the others for the next call.
+- A completion is taken off the ring, or work out of the queue, before the work runs, and nothing is borrowed meanwhile: the work may
+  use the ring, also drive it, and a panic in one piece leaves the others for the next call.
+- What was reaped early (`Pending::work`) is older than what the ring still has, and is done first. The work itself can reap, so
+  `deliver` looks at `Pending::early` before each completion. While that flag is false, the queue is empty.
+- After a panic the rest of the completions goes to that queue (`Rest`). Left in the ring, `park` could sleep over them, if the
+  setting `wait` asks for more than there are.
 - Every retry is in `submit_all` and `Pending::make_room`, and each ends: the first when reaping brings nothing, the second after
   `full_queue_submits` tries.
 - Work is done in the order it came, and one call does only what was there when it began.

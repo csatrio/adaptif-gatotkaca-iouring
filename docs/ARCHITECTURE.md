@@ -18,7 +18,7 @@ there is no executor and no global state.
 | `gk-ring-contracts/src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
 | `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
-| `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Steps`, what makes room; `Wait` |
+| `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
 | `gk-ring-contracts/src/errors.rs` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun` |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
@@ -37,9 +37,13 @@ there is no executor and no global state.
    `user_data`, and then fills the slot, so nothing has to be taken back if the entry does not fit. If the queue is full, the
    core first asks `WorkQueue::make_room`, once; the scheduler submits and reaps, and the core queues the entry or refuses it.
 2. `Scheduler::submit` or `Scheduler::park` decides whether to enter the kernel and how long to sleep, and tells the `Ring`.
-3. `Ring::reap` takes every completion off the queue. Each one changes its slot and may leave `Work`: a waker to wake, an owner
-   to call, dropped data to discard. It goes to the `WorkQueue`.
-4. `Scheduler::deliver` does that work in order, one piece at a time.
+3. `Scheduler::deliver` takes the completions one at a time (`Ring::reap_one`), as many as were there when it began. Each one changes
+   its slot and may leave `Work`: a waker to wake, an owner to call, dropped data to discard.
+4. It does that work at once, before it takes the next. The queue of what is to be done is that of the kernel (QA.md Q32).
+
+   Only where work must not run, all completions are taken together (`Ring::reap`) and their work goes to the `WorkQueue`: when the
+   kernel refuses a submit for want of room or memory, which can be while an operation is started, and when a piece of work panicked.
+   What is in there is older than what the ring still has, so `deliver` does it first.
 5. The woken future takes the result out of the slot, which frees it.
 
 `fs` and `net` are operations like those of any other crate: they use only the public trait.
@@ -139,6 +143,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   alternating runs of 9 rounds of 320,000; `io-uring` alone 92). To refuse one costs a little more: 17 ns against 14 for a full queue,
   9 against 8 for a closed ring. 1000 operations at once on a ring of 64 took 333 ns each, against 418 when all of them had a slot (three
   runs).
+- Work done straight from the kernel's queue instead of through a `VecDeque` (QA.md Q32): a NOP took 116 ns against 123 and 270 user
+  instructions against 321, with 1000 in flight 112 against 119, an owner 108 against 113, one at a time 366 against 372 (medians of
+  seven, for the last of five, alternating runs of 9 rounds of 320,000). Dropped at once 639 against 643, where the ranges overlap. A
+  raw array of a fixed size without any check in place of the `VecDeque` took 292 instructions, but no less time than before.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 
@@ -150,7 +158,8 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - No foreign code runs while the state (`Shared::core`) is borrowed: not wakers (clone, wake, drop), owners, operations or
   dropped data. Two exceptions: `Handle::with_submitter`, and `WorkQueue::push`, which only keeps the work. Using the ring
   inside either panics.
-- The work of completions is done only by the scheduler, never by a `Handle`. So nothing nests, and the order is the kernel's.
+- The work of completions is done only by the scheduler, never by a `Handle`, and its order is the kernel's. What the `WorkQueue` has
+  is always older than what the ring still has.
 - An id is never used twice, so a late cancel, an old `Token` or a late message reaches nothing. The id is the slot and its
   generation, 56 bits together, and travels whole in `user_data`. A slot whose generations are used up is retired and not replaced:
   with 2048 slots that is after 2^45 uses of one.

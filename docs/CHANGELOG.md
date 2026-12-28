@@ -21,6 +21,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - The ring is built without the index array of the submission queue (`IORING_SETUP_NO_SQARRAY`).
 - The table of what is in flight is a raw array with a slot for each entry of the completion queue (Q30): a NOP takes 123 ns, and took
   147 with the first table.
+- The work of a completion is done straight from the kernel's queue, through `Ring::reap_one` (Q32): a NOP takes 116 ns against 123.
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

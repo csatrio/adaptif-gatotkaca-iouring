@@ -42,7 +42,7 @@ mod extension;
 mod line;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     fmt, io,
     ops::Deref,
@@ -55,15 +55,18 @@ pub use extension::Extension;
 pub use gk_ring_contracts::builder::{GkRingBuilder, TaskRun};
 use gk_ring_contracts::{
     errors::RingError,
-    work::{Place, Steps, Wait, Work, WorkQueue},
+    work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Handle, Ring};
 use line::Line;
 
 /// What the ring hands on.
 struct Pending {
-    /// What the reaped completions leave to do, in the order they came.
+    /// What completions leave to do that were reaped where it could not be done at once, in the order they came. Mostly empty: the
+    /// others stay in the queue of the ring until [`Scheduler::deliver`] takes them.
     work: RefCell<VecDeque<Work>>,
+    /// While false, `work` is empty: looked at for every completion, where borrowing the queue would show.
+    early: Cell<bool>,
     /// The operations for which the ring had no slot.
     line: Line,
     /// The setting of that name.
@@ -73,6 +76,7 @@ struct Pending {
 impl WorkQueue for Pending {
     fn push(&self, work: Work) {
         self.work.borrow_mut().push_back(work);
+        self.early.set(true);
     }
 
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
@@ -101,6 +105,16 @@ impl WorkQueue for Pending {
 impl Pending {
     fn is_empty(&self) -> bool {
         self.work.borrow().is_empty()
+    }
+}
+
+/// Dropped only when a piece of work panics: what the ring still has goes to the queue of work, where `park` sees that it must not
+/// sleep.
+struct Rest<'a>(&'a Ring);
+
+impl Drop for Rest<'_> {
+    fn drop(&mut self) {
+        self.0.reap();
     }
 }
 
@@ -156,7 +170,12 @@ impl Scheduler {
 impl<X: Extension> Scheduler<X> {
     /// Build a ring and drive it with an extension; `()` is none.
     pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
-        let pending = Rc::new(Pending { work: RefCell::default(), line: Line::default(), full_queue_submits: settings.full_queue_submits });
+        let pending = Rc::new(Pending {
+            work: RefCell::default(),
+            early: Cell::new(false),
+            line: Line::default(),
+            full_queue_submits: settings.full_queue_submits,
+        });
         let this = Self { ring: Ring::build(settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
         Ok(this)
@@ -176,7 +195,6 @@ impl<X: Extension> Scheduler<X> {
 
     fn submit_queued(&self) -> io::Result<()> {
         let result = if self.ring.needs_submit() { submit_all(&self.ring) } else { Ok(()) };
-        self.ring.reap();
         self.deliver();
         self.admit();
         self.extension.after_reap(&self.ring);
@@ -206,9 +224,8 @@ impl<X: Extension> Scheduler<X> {
         }
         let mut result = unless_signal(self.ring.submit_and_wait(wait, timeout));
         self.extension.after_wait(&self.ring);
-        let reaped = self.ring.reap();
-        if reaped > 0 && matches!(&result, Err(error) if is_out_of_room(error)) {
-            // There is room again: the next call submits the rest.
+        if self.ring.completions() > 0 && matches!(&result, Err(error) if is_out_of_room(error)) {
+            // There is room once they are taken: the next call submits the rest.
             result = Ok(());
         }
         self.deliver();
@@ -217,15 +234,42 @@ impl<X: Extension> Scheduler<X> {
         result
     }
 
-    /// Do what the reaped completions left to do. Each piece is taken out before it runs, so what it starts is free to use
-    /// the ring, and a panic in one leaves the others for the next call.
+    /// Take the completions that are there and do what they leave to do, in the order they came. Each piece is taken out before it
+    /// runs, so what it starts is free to use the ring, and a panic in one leaves the others for the next call.
     fn deliver(&self) {
         // Only what is there now, so that work which makes more work cannot keep the loop here.
-        let count = self.pending.work.borrow().len();
+        let count = self.pending.work.borrow().len() + self.ring.completions();
+        let rest = Rest(&self.ring);
         for _ in 0..count {
-            let Some(work) = self.pending.work.borrow_mut().pop_front() else { return };
-            work.run(|waker, res| self.extension.wake(waker, res));
+            // What was reaped before is older than what the ring still has. The work itself can reap, so this is looked at each time.
+            if self.pending.early.get() && self.deliver_early() {
+                continue;
+            }
+            match self.ring.reap_one() {
+                Reaped::Work(work) => self.run(work),
+                Reaped::Nothing => {}
+                Reaped::Empty => break,
+            }
         }
+        std::mem::forget(rest);
+    }
+
+    /// Do the oldest piece of work that was reaped before, if there is one. Apart, so that the ordinary way stays short.
+    #[cold]
+    #[inline(never)]
+    fn deliver_early(&self) -> bool {
+        let first = self.pending.work.borrow_mut().pop_front();
+        let Some(work) = first else {
+            self.pending.early.set(false);
+            return false;
+        };
+        self.run(work);
+        true
+    }
+
+    #[inline]
+    fn run(&self, work: Work) {
+        work.run(|waker, res| self.extension.wake(waker, res));
     }
 
     /// Wake as many operations that wait for a slot as there are free slots. Whether there was one to wake.
@@ -256,7 +300,6 @@ impl<X: Extension> Scheduler<X> {
                 // Not to spin on an error that stays.
                 std::thread::sleep(shutdown_error_pause.min(time_left));
             }
-            self.ring.reap();
             self.deliver();
             if finished {
                 return;
@@ -333,7 +376,7 @@ mod tests {
     }
 
     fn pending(full_queue_submits: u32) -> Pending {
-        Pending { work: RefCell::default(), line: Line::default(), full_queue_submits }
+        Pending { work: RefCell::default(), early: Cell::new(false), line: Line::default(), full_queue_submits }
     }
 
     impl Script {

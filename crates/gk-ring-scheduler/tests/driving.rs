@@ -5,7 +5,7 @@
 mod common;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     os::fd::{AsRawFd, OwnedFd},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -18,8 +18,11 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::ring::{Handle, Op, SharedFd};
-use gk_ring_scheduler::Scheduler;
+use gk_ring_core::{
+    io_uring::opcode,
+    ring::{Completion, Completions, Ends, Handle, Op, SharedFd, Wait},
+};
+use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 
 #[test]
 fn p4_submit_does_not_wait() -> Test {
@@ -138,6 +141,105 @@ fn p5_p15_a_panic_in_a_waker_loses_no_other_wake() -> Test {
     // Nothing is in flight: if this slept, it would never return.
     ring.park()?;
     assert!(flag.0.load(SeqCst));
+    Ok(())
+}
+
+/// What a panic leaves is work, and not a completion for which the kernel is asked to wait.
+#[test]
+fn p15_after_a_panic_park_does_not_wait_for_more_completions() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).wait(Wait { completions: 3, ..Wait::default() }), ())?;
+    let flag = Arc::new(Flag(AtomicBool::new(false)));
+    let (mut a, mut b) = (ring.start(Nop), ring.start(Nop));
+    let (panics, good) = (Waker::from(Arc::new(Panics)), Waker::from(flag.clone()));
+    assert!(std::pin::Pin::new(&mut a).poll(&mut Context::from_waker(&panics)).is_pending());
+    assert!(std::pin::Pin::new(&mut b).poll(&mut Context::from_waker(&good)).is_pending());
+    assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
+    let start = Instant::now();
+    ring.park_timeout(Duration::from_secs(10))?;
+    assert!(flag.0.load(SeqCst) && start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    Ok(())
+}
+
+/// The owner of four entries, which writes down the number of each: `first` and the three after it.
+struct Four {
+    first: u32,
+    seen: Rc<RefCell<Vec<u32>>>,
+    then: Then,
+}
+
+/// What an owner does when it hears of its first entry.
+enum Then {
+    Nothing,
+    Panic,
+    /// Start four groups more, which take the numbers from 4 on.
+    Start(Handle),
+    /// Drive the ring it is called from.
+    Submit(Rc<Scheduler>, Rc<Cell<bool>>),
+}
+
+fn start_four(ring: &Handle, first: u32, seen: &Rc<RefCell<Vec<u32>>>, then: Then) -> std::io::Result<()> {
+    let owner = Rc::new(Four { first, seen: seen.clone(), then });
+    // SAFETY: the entries point to nothing, and have one completion each.
+    unsafe { ring.start_entries([(); 4].map(|()| opcode::Nop::new().build()), Ends::Each, owner) }.map(drop)
+}
+
+impl Completions for Four {
+    fn completed(&self, completion: Completion) {
+        self.seen.borrow_mut().push(self.first + u32::from(completion.entry));
+        if completion.entry > 0 {
+            return;
+        }
+        match &self.then {
+            Then::Nothing => {}
+            Then::Panic => panic!("an owner that panics"),
+            Then::Start(ring) => {
+                for first in [4, 8, 12, 16] {
+                    let started = start_four(ring, first, &self.seen, Then::Nothing);
+                    assert!(started.is_ok(), "{started:?}");
+                }
+            }
+            Then::Submit(ring, worked) => worked.set(ring.submit().is_ok()),
+        }
+    }
+}
+
+/// The work of the first completion starts so much that the completion queue overflows: the kernel keeps what does not fit.
+#[test]
+fn p14_work_that_overflows_the_ring_keeps_the_order_and_waits_for_the_next_call() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8), ())?;
+    let seen = Rc::new(RefCell::default());
+    start_four(&ring, 0, &seen, Then::Start((*ring).clone()))?;
+    ring.submit()?;
+    assert_eq!(seen.borrow()[..], [0, 1, 2, 3], "only what was there when the call began");
+    for _ in 0..4 {
+        ring.submit()?;
+    }
+    assert_eq!(seen.borrow()[..], (0..20).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// What a panic left is in the queue of the scheduler, and what came after it in the ring.
+#[test]
+fn p14_what_a_panic_left_comes_before_what_is_newer() -> Test {
+    let ring = Scheduler::new(8)?;
+    let seen = Rc::new(RefCell::default());
+    start_four(&ring, 0, &seen, Then::Panic)?;
+    assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
+    assert_eq!(seen.borrow()[..], [0]);
+    start_four(&ring, 4, &seen, Then::Nothing)?;
+    ring.submit()?;
+    assert_eq!(seen.borrow()[..], (0..8).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
+fn work_may_drive_the_ring_it_comes_from() -> Test {
+    let ring = Rc::new(Scheduler::new(4)?);
+    let (seen, worked) = (Rc::new(RefCell::default()), Rc::new(Cell::new(false)));
+    start_four(&ring, 0, &seen, Then::Submit(ring.clone(), worked.clone()))?;
+    ring.submit()?;
+    assert!(worked.get());
+    assert_eq!((&seen.borrow()[..], Rc::strong_count(&ring)), (&[0, 1, 2, 3][..], 1));
     Ok(())
 }
 
