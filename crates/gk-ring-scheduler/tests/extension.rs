@@ -8,6 +8,7 @@ use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
     cell::{Cell, RefCell},
     io::{self, Write as _},
+    net::TcpStream,
     os::fd::AsRawFd,
     ptr::NonNull,
     rc::Rc,
@@ -31,7 +32,7 @@ use gk_ring_core::{
     io_uring::{cqueue, types::BufRingEntry},
     ring::{Handle, Ring},
 };
-use gk_ring_scheduler::{Extension, Scheduler};
+use gk_ring_scheduler::{Extension, Round, Scheduler};
 use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 
 /// A provided buffer ring: four buffers of 16 bytes. Buffers given back are published in one go, before the next enter.
@@ -126,6 +127,59 @@ fn receive_with<X: Extension>(ring: &Scheduler<X>, buffers: fn(&X) -> &Buffers) 
     drop(client);
     owner.wait(ring, 1)?;
     assert_eq!(owner.seen(), [(0, 0, true)]);
+    Ok(())
+}
+
+/// A stream whose receive starts again after it ended for want of buffers.
+struct Stream {
+    socket: TcpStream,
+    seen: RefCell<Vec<Completion>>,
+    ended: Cell<bool>,
+    starts: Cell<u32>,
+}
+
+impl Completions for Stream {
+    fn completed(&self, completion: Completion) {
+        self.ended.set(completion.last);
+        if completion.res != -libc::ENOBUFS {
+            self.seen.borrow_mut().push(completion);
+        }
+    }
+}
+
+struct StartsAgain(Rc<Stream>);
+
+impl Extension for StartsAgain {
+    fn after_reap(&self, ring: &Handle, _round: Round) {
+        // Once what came was taken, there are buffers again: they are published before the next entry goes to the kernel.
+        if self.0.seen.borrow().is_empty() && self.0.ended.replace(false) {
+            self.0.starts.set(self.0.starts.get() + 1);
+            let entry = recv_multi(Target::Fd(self.0.socket.as_raw_fd()), Buffers::GROUP, 0);
+            // SAFETY: the owner holds the socket, the other extension the buffers; one last completion.
+            let started = unsafe { ring.start_entries([entry], Ends::Each, self.0.clone()) };
+            assert!(started.is_ok(), "{started:?}");
+        }
+    }
+}
+
+#[test]
+fn a_receive_starts_again_once_there_are_buffers() -> Test {
+    let (mut client, socket) = tcp_pair()?;
+    let stream = Rc::new(Stream { socket, seen: RefCell::default(), ended: Cell::new(true), starts: Cell::new(0) });
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), (Buffers::new(), StartsAgain(stream.clone())))?;
+    // Far more than all buffers hold.
+    let sent: Vec<u8> = (0..=255).collect();
+    client.write_all(&sent)?;
+    let (mut received, start) = (Vec::new(), Instant::now());
+    while received.len() < sent.len() {
+        assert!(start.elapsed() < Duration::from_secs(10), "only {} came", received.len());
+        ring.park_timeout(Duration::from_millis(5))?;
+        for completion in stream.seen.take() {
+            received.extend(ring.extension().0.take(completion)?);
+        }
+    }
+    assert_eq!(received, sent);
+    assert!(stream.starts.get() > 1);
     Ok(())
 }
 
@@ -422,7 +476,7 @@ impl Extension for Steps {
         self.steps.borrow_mut().push("after_wait");
     }
 
-    fn after_reap(&self, _ring: &Handle) {
+    fn after_reap(&self, _ring: &Handle, _round: Round) {
         self.steps.borrow_mut().push("after_reap");
     }
 

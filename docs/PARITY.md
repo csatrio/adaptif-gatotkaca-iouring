@@ -32,9 +32,10 @@ for it (Q33).
 | `driver/readiness.rs`, `op/poll.rs` | 1,560 | later: stream hook |
 | `driver/ring.rs` | 230 | drop: Q9 |
 | `driver/kernel.rs` | 230 | `ring`: one check when the ring is built; `build.rs`: the version decides which hooks there are (Q33) |
+| `time/driver/` (parks until the next timer) | 3435 | later: `Extension::limit` and `after_reap` |
 | `driver/op/{fadvise,mkdir,rename,symlink,unlink,splice,shutdown,sockopt,cancel_fd}.rs` | 540 | later: operation trait |
 | `fs/`, `net/`, `io/`, `tls/` | 23,000 | drop: Q4 |
-| `runtime`, `scheduler`, `task`, `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q19 |
+| `runtime`, `scheduler`, `task`, the rest of `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q19 |
 
 ## Ring
 
@@ -57,12 +58,12 @@ for it (Q33).
 | P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `crates/gk-ring-scheduler/tests/driving.rs` p15; the source loses it (G2), run on its own |
 | P16 | Dropping the ring cancels what is in flight and waits up to 2 s (a setting) for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
 | P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `crates/gk-ring-scheduler/tests/driving.rs` p17 |
-| P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it | dropped | |
+| P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it. An extension can (`hold_shutdown`, Q37) | dropped | the hook: `crates/gk-ring-scheduler/tests/runtime.rs` |
 | P19 | Setup: `SINGLE_ISSUER`, `DEFER_TASKRUN`, `TASKRUN_FLAG`; 1024 entries. The size, and when completions are finished, are settings (Q21). | `builder.rs`, `DEFAULT_ENTRIES` | same | ported | `tests/by_hand.rs`, `crates/gk-ring-scheduler/tests/settings.rs` |
 | P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it, unless set otherwise. | not set | change | ported | `crates/gk-ring-scheduler/tests/settings.rs` |
 | P21 | Completion queue size: 2048, and at least twice what `entries` is set to, unless set (Q25). | `builder.rs` (a larger minimum) | change | ported | by reading, `Ring::build` |
 | P22 | A kernel without the needed features is refused with `Unsupported`. | `check_min_kernel` | same | ported | by reading: no older kernel at hand |
-| P23 | Bounded drain, batching wait, submit batch, counters. | `EnterConfig`, `DriverStats` | drop: R8 | dropped | |
+| P23 | Bounded drain, batching wait, submit batch, counters. | `EnterConfig`, `DriverStats` | drop: R8. An extension can: `again`; `wait`; a small `entries` in `settings`; `Round` and `Handle::backlog` (Q37) | dropped | the hooks: `crates/gk-ring-scheduler/tests/runtime.rs` |
 | P25 | Registered ring fd, `SQPOLL`, `IOPOLL`. | `EnterConfig`, `builder.rs` | the first same: on, and without it if there is no place (Q35). The others change: an error instead of a warning (Q34) | ported | `tests/advanced.rs`, `tests/by_hand.rs`, `crates/gk-ring-scheduler/tests/settings.rs` |
 | P24 | A stale handle to a finished operation reaches nothing. | none: slot numbers are reused | change: the number carries a generation | ported | unit tests of `src/ring/slots.rs` |
 

@@ -29,7 +29,7 @@ pub use gk_ring_contracts::{
     completion::{Completion, Completions, Ends},
     errors::{self, RingError},
     target::{AsTarget, Target},
-    work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
+    work::{Backlog, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
     IoUring, Submitter, opcode,
@@ -340,6 +340,14 @@ impl Handle {
     /// What the ring was built with. An operation of another crate can read it, as those of `fs` and `net` do.
     pub fn settings(&self) -> &GkRingBuilder {
         &self.shared.settings
+    }
+
+    /// What waits to go to the kernel, and what the kernel keeps back. Nothing once the ring is closed.
+    pub fn backlog(&self) -> Backlog {
+        let mut core = self.shared.core.borrow_mut();
+        let Ok(uring) = core.uring() else { return Backlog::default() };
+        let queue = uring.submission();
+        Backlog { entries: queue.len(), task_work: queue.taskrun(), overflow: queue.cq_overflow() }
     }
 
     /// Whether `token` names an inbox that is open.

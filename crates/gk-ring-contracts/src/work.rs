@@ -64,6 +64,18 @@ pub trait Steps {
     fn reap(&self) -> usize;
 }
 
+/// What waits between the ring and the kernel at one moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Backlog {
+    /// Entries in the submission queue that the kernel did not take yet.
+    pub entries: usize,
+    /// The kernel has work of completions left that it does when it is entered. It tells only with `TaskRun::Deferred` and
+    /// `TaskRun::Cooperative`.
+    pub task_work: bool,
+    /// The completion queue was full: the kernel keeps completions until it is entered.
+    pub overflow: bool,
+}
+
 /// Where an operation stands that waits for a slot of the ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {

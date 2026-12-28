@@ -1,9 +1,35 @@
 //! Code that runs at fixed points of the scheduler.
 
-use std::{io, rc::Rc, task::Waker};
+use std::{io, rc::Rc, task::Waker, time::Duration};
 
 use gk_ring_contracts::{builder::GkRingBuilder, work::Wait};
 use gk_ring_core::ring::Handle;
+
+/// How a round began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entered {
+    /// The kernel was not entered: there was no reason to.
+    No,
+    /// It was, without waiting.
+    Submit,
+    /// It was, to sleep.
+    Wait,
+}
+
+/// What a round did. A round is one time that the kernel is entered, or not for want of a reason, and all the completions that are there
+/// then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Round {
+    /// How it began.
+    pub entered: Entered,
+    /// How many completions it dealt with.
+    pub completions: usize,
+    /// How many rounds came before it in the same call of `submit` or `park`, because of [`Extension::again`].
+    pub repeats: u32,
+    /// How often a full submission queue was submitted since the last round, to make room for an operation.
+    pub early_submits: u32,
+}
 
 /// Code that runs at fixed points while the ring is driven.
 ///
@@ -25,6 +51,19 @@ use gk_ring_core::ring::Handle;
 /// | wakes from other threads by message | an inbox and its `InboxAddress` in [`attached`](Self::attached); its owner wakes the tasks |
 /// | wakes from other threads by `futex_wait` | started in [`before_sleep`](Self::before_sleep), if it is not running |
 /// | starting a multishot operation again that ended for want of buffers | [`after_reap`](Self::after_reap) |
+///
+/// # What a runtime needs
+///
+/// | Feature | In an extension |
+/// |---|---|
+/// | timers | [`limit`](Self::limit) to sleep no longer than until the next, [`after_reap`](Self::after_reap) to wake those that are due |
+/// | waiting for several completions at once | [`wait`](Self::wait) |
+/// | submitting while tasks still run, every so many entries | [`settings`](Self::settings): a queue of so many `entries` |
+/// | fetching what the kernel has ready behind the first completions | [`again`](Self::again), with [`Handle::backlog`] |
+/// | waking some tasks before others, by the size of what they received | [`wake`](Self::wake) |
+/// | counters | [`after_reap`](Self::after_reap), which is told of the [`Round`], and [`Handle::backlog`] |
+/// | a queue of wakers for other threads, told only while the ring sleeps | [`before_sleep`](Self::before_sleep) and [`after_reap`](Self::after_reap) |
+/// | writes that finish before the ring goes | [`hold_shutdown`](Self::hold_shutdown) |
 ///
 /// What is about one operation needs no extension: chains, time limits, zero-copy sends. With `IoPoll` nothing that waits can be
 /// started, and `park` does not sleep: of the ways to be woken only messages are left.
@@ -65,13 +104,17 @@ pub trait Extension {
         Ok(())
     }
 
-    /// The ring is about to be driven and may enter the kernel. Not called when a full queue is submitted early.
+    /// The ring is about to be driven and may enter the kernel, at the start of each round. Not called when a full queue is submitted
+    /// early.
     fn before_enter(&self, ring: &Handle) {
         let _ = ring;
     }
 
     /// `park` is about to sleep, before [`before_enter`](Self::before_enter). Return false if there is work: it then only
     /// submits. The place to start what will end the sleep.
+    ///
+    /// `park` can still find a reason not to sleep, such as the other extension of a tuple. What is noted here is taken back in
+    /// [`after_reap`](Self::after_reap), which comes in any case.
     fn before_sleep(&self, ring: &Handle) -> bool {
         let _ = ring;
         true
@@ -82,14 +125,30 @@ pub trait Extension {
         configured
     }
 
+    /// How long to sleep at most, when `asked` is what the caller of `park` allows: `Duration::MAX` if there is no limit. A longer time
+    /// than that counts as the same.
+    fn limit(&self, asked: Duration) -> Duration {
+        asked
+    }
+
     /// `park` slept and is awake again; the completions are not looked at yet.
     fn after_wait(&self, ring: &Handle) {
         let _ = ring;
     }
 
-    /// The completions there were are delivered.
-    fn after_reap(&self, ring: &Handle) {
-        let _ = ring;
+    /// The completions there were are delivered: the end of `round`.
+    fn after_reap(&self, ring: &Handle, round: Round) {
+        let _ = (ring, round);
+    }
+
+    /// Whether to have another round at once, which does not wait, after `round`. It comes only if there is a reason to enter the
+    /// kernel. Without an end to it the tasks never run: count the [`repeats`](Round#structfield.repeats), and stop at a round
+    /// without completions.
+    ///
+    /// The kernel does the work of only some completions each time it is entered. With another round the tasks find the rest too.
+    fn again(&self, ring: &Handle, round: Round) -> bool {
+        let _ = (ring, round);
+        false
     }
 
     /// Wake the task whose operation completed with `res`.
@@ -98,17 +157,26 @@ pub trait Extension {
         waker.wake();
     }
 
-    /// The ring is being dropped. What is in flight is cancelled next, and nothing can be started after this.
+    /// The ring is being dropped. What is in flight is cancelled next, unless [`hold_shutdown`](Self::hold_shutdown) puts that off,
+    /// and nothing can be started then.
     fn shutdown(&self, ring: &Handle) {
         let _ = ring;
+    }
+
+    /// Whether to wait before what is in flight is cancelled, for something that should end by itself. Asked after
+    /// [`shutdown`](Self::shutdown) and again after each round, with how long that lasted already. The ring is driven meanwhile as by
+    /// `park`, so everything in flight goes on. Nothing else limits this time: say false once it was long enough.
+    fn hold_shutdown(&self, ring: &Handle, waited: Duration) -> bool {
+        let _ = (ring, waited);
+        false
     }
 }
 
 /// No extension.
 impl Extension for () {}
 
-/// Both extensions, the first one first. `wake` is only for the first. For `settings` and `wait` the first has the last word: it
-/// is given the answer of the second.
+/// Both extensions, the first one first. `wake` is only for the first. For `settings`, `wait` and `limit` the first has the last word: it
+/// is given the answer of the second. It is enough if one wants another round or holds the shutdown.
 impl<A: Extension, B: Extension> Extension for (A, B) {
     fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
         self.0.settings(self.1.settings(configured))
@@ -133,14 +201,22 @@ impl<A: Extension, B: Extension> Extension for (A, B) {
         self.0.wait(self.1.wait(configured))
     }
 
+    fn limit(&self, asked: Duration) -> Duration {
+        self.0.limit(self.1.limit(asked))
+    }
+
     fn after_wait(&self, ring: &Handle) {
         self.0.after_wait(ring);
         self.1.after_wait(ring);
     }
 
-    fn after_reap(&self, ring: &Handle) {
-        self.0.after_reap(ring);
-        self.1.after_reap(ring);
+    fn after_reap(&self, ring: &Handle, round: Round) {
+        self.0.after_reap(ring, round);
+        self.1.after_reap(ring, round);
+    }
+
+    fn again(&self, ring: &Handle, round: Round) -> bool {
+        self.0.again(ring, round) | self.1.again(ring, round)
     }
 
     fn wake(&self, waker: Waker, res: i32) {
@@ -150,6 +226,10 @@ impl<A: Extension, B: Extension> Extension for (A, B) {
     fn shutdown(&self, ring: &Handle) {
         self.0.shutdown(ring);
         self.1.shutdown(ring);
+    }
+
+    fn hold_shutdown(&self, ring: &Handle, waited: Duration) -> bool {
+        self.0.hold_shutdown(ring, waited) | self.1.hold_shutdown(ring, waited)
     }
 }
 
@@ -174,12 +254,20 @@ impl<T: Extension + ?Sized> Extension for Rc<T> {
         (**self).wait(configured)
     }
 
+    fn limit(&self, asked: Duration) -> Duration {
+        (**self).limit(asked)
+    }
+
     fn after_wait(&self, ring: &Handle) {
         (**self).after_wait(ring);
     }
 
-    fn after_reap(&self, ring: &Handle) {
-        (**self).after_reap(ring);
+    fn after_reap(&self, ring: &Handle, round: Round) {
+        (**self).after_reap(ring, round);
+    }
+
+    fn again(&self, ring: &Handle, round: Round) -> bool {
+        (**self).again(ring, round)
     }
 
     fn wake(&self, waker: Waker, res: i32) {
@@ -188,5 +276,9 @@ impl<T: Extension + ?Sized> Extension for Rc<T> {
 
     fn shutdown(&self, ring: &Handle) {
         (**self).shutdown(ring);
+    }
+
+    fn hold_shutdown(&self, ring: &Handle, waited: Duration) -> bool {
+        (**self).hold_shutdown(ring, waited)
     }
 }

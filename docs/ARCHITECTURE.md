@@ -32,7 +32,7 @@ there is no executor and no global state.
 | `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, try again, make room, park, deliver, shut down |
 | `gk-ring-scheduler/src/line.rs` | the operations that wait for a slot |
-| `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler |
+| `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 
 ## The path of an operation
 
@@ -47,6 +47,8 @@ there is no executor and no global state.
    Only where work must not run, all completions are taken together (`Ring::reap`) and their work goes to the `WorkQueue`: when the
    kernel refuses a submit for want of room or memory, which can be while an operation is started, and when a piece of work panicked.
    What is in there is older than what the ring still has, so `deliver` does it first.
+   Steps 2 to 4 are one round. An extension is told of it (`Round`) and may have another at once (`Extension::again`), as long as there
+   is a reason to enter the kernel.
 5. The woken future takes the result out of the slot, which frees it.
 
 `fs` and `net` are operations like those of any other crate: they use only the public trait. So does `advanced`.
@@ -100,7 +102,7 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 | `Handle::with_submitter`, `AsTarget` | registered buffers and files, buffer rings |
 | `Handle::open_inbox` | messages from other rings |
 | `WorkQueue` and the methods of `Ring` | a scheduler |
-| `Extension`, the type parameter of `Scheduler` | the settings before the ring is built, what is registered after, before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
+| `Extension`, the type parameter of `Scheduler` | the settings before the ring is built, what is registered after, before entering, before and after sleeping, how to wait and how long, how to wake, after each round and whether to have another, at shutdown and whether it is to wait |
 
 `advanced` has the entries and registrations of these features ready-made (QA.md Q33); its documentation lists them with their
 versions of Linux. What an entry points to is the caller's to keep, as `start_entries` says. An `InboxAddress` can be made only of an
@@ -175,6 +177,9 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   alternating runs of 9 rounds of 320,000, and of 100,000 one at a time).
 - `SqPoll`, with its thread on another core: a NOP took 220 ns against 123 in groups of 32, and 730 against 420 one at a time. NOPs are
   the worst case, as there is no work to move to the other core. With both threads on one core the same did not end within 20 s.
+- The hooks of QA.md Q37 at their defaults: 116.2 ns against 118.5 with `submit` in groups of 32, 120.1 against 119.4 with `park`, one at
+  a time 322 against 322 and 386 against 388 (medians of seven alternating runs of 9 rounds of 320,000, and of 100,000 one at a time);
+  3 % fewer user instructions.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 

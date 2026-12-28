@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34 and Q36.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 and Q37.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
@@ -30,6 +30,8 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - An extension left at its defaults costs nothing: it is a type parameter, called statically.
 - A new method of `Extension` is passed on by the tuple and by `Rc`: one that is forgotten there does nothing, without an error.
 - After `Extension::settings`, `build` uses only its answer.
+- Every round ends in `finish_round`, so that `after_reap` comes in any case: an extension takes back there what it noted before a sleep.
+- An extension never lengthens a sleep, and `again` alone never enters the kernel: both are checked in `src/lib.rs`, not left to it.
 
 ## Rules
 - It uses only the public interface of the core. If something is missing, the core gets a method that does one step, not
@@ -40,4 +42,5 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 
 ## Tests
 `tests/driving.rs`: submit, park, shutdown (rows P4 to P7, P13, P15 to P17). `tests/extension.rs`: what an extension can do.
+`tests/runtime.rs`: the same for what the driver of a runtime needs.
 `tests/line.rs`: more operations than slots. `tests/settings.rs`: each setting of `GkRingBuilder` changes what it says. In `src/lib.rs`: the retries, against a scripted ring.

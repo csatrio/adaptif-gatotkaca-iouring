@@ -29,6 +29,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - A ring registers its own descriptor, which saves about 40 ns of each system call: the setting `register_ring_fd`, on by default (Q35).
 - `Extension::settings`: an extension can ask for what is fixed when the ring is built, such as `SqPoll`. Its documentation says where
   each feature of `advanced` belongs in an extension (Q36).
+- `Extension` can hold what the source's driver does: `limit` for timers, `again` for a bounded drain, `Round` in `after_reap` and
+  `Handle::backlog` for counters, `hold_shutdown` for writes that finish at the end (Q37).
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.
