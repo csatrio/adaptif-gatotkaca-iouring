@@ -20,9 +20,9 @@ use gk_ring_core::{
 };
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 
-/// A ring with `slots` slots.
+/// A ring with `slots` slots, all of them for operations.
 fn ring(slots: u32) -> io::Result<Scheduler> {
-    Scheduler::build(&GkRingBuilder::new().entries(slots).completions(slots), ())
+    Scheduler::build(&GkRingBuilder::new().entries(slots).completions(slots).timer_slot(false), ())
 }
 
 /// A task that is polled by hand.

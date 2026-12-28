@@ -5,6 +5,7 @@ use std::{io, rc::Rc, task::Waker, time::Duration};
 use crate::{
     completion::{Completion, Completions},
     errors::RingError,
+    timer::{NoTimers, Timers},
 };
 
 /// Something a completion left to do. It runs code of a caller, so it is done while the ring's state is free.
@@ -127,6 +128,11 @@ pub trait WorkQueue {
     /// The operation of `place` started, or was dropped: it waits no longer.
     fn leave_line(&self, place: Place) {
         let _ = place;
+    }
+
+    /// The timers of the ring, for tasks on its thread. There are none unless implemented. Used while the ring's state is free.
+    fn timers(&self) -> &dyn Timers {
+        &NoTimers
     }
 
     /// Whether anything waits in line. While it does, a new operation goes behind it and takes no slot.

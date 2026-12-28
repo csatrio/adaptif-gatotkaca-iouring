@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35 and Q39. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35, Q39 and Q46. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -48,6 +48,8 @@ In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
 - `Uring` is borrowed only shared, as its `Submitter` refers to it, and takes a registered descriptor back before it closes.
 - With `SqPoll` the kernel reads an entry at any time after it is queued: nothing may count on `submit` for that.
 - An `Op` keeps its operation in place until the kernel is done: polling never moves it out before, as a waker can panic.
+- An entry for an inbox (`Handle::start_for_inbox`) is known to nobody here: the shutdown neither cancels it nor waits, and the memory it needs
+  is for the caller to keep. `Alarm` keeps it in the owner of the inbox.
 - Two `Option`s are a must (Q25): `Core::uring`, gone once the ring is closed, and what `Slots::get` finds for an old id.
 
 ## Tests

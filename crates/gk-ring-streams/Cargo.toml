@@ -11,6 +11,7 @@ bytes.workspace = true
 gk-ring-bytes.workspace = true
 gk-ring-contracts.workspace = true
 gk-ring-core = { workspace = true, features = ["fs", "net"] }
+gk-ring-timers.workspace = true
 libc.workspace = true
 
 [dev-dependencies]

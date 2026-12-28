@@ -41,6 +41,7 @@
 mod cancels;
 mod extension;
 mod line;
+mod timers;
 
 use std::{
     cell::{Cell, RefCell},
@@ -58,10 +59,12 @@ pub use extension::{Entered, Extension, Round};
 pub use gk_ring_contracts::builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun};
 use gk_ring_contracts::{
     errors::RingError,
+    timer::Timers,
     work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Handle, Ring};
 use line::Line;
+use timers::{Bell, Wakeups};
 
 /// What the ring hands on.
 struct Pending<X> {
@@ -74,6 +77,8 @@ struct Pending<X> {
     line: Line,
     /// What the kernel did not find when it was to be cancelled.
     cancels: Cancels,
+    /// The timers of the tasks. The inbox of the kernel's timer has it too.
+    timers: Rc<Wakeups>,
     /// For [`Round::early_submits`].
     early_submits: Cell<u32>,
     /// The setting of that name.
@@ -121,6 +126,10 @@ impl<X: Extension> WorkQueue for Pending<X> {
 
     fn leave_line(&self, place: Place) {
         self.line.leave(place);
+    }
+
+    fn timers(&self) -> &dyn Timers {
+        &*self.timers
     }
 
     fn has_line(&self) -> bool {
@@ -196,6 +205,7 @@ pub struct Scheduler<X: Extension = ()> {
     /// Closes itself when dropped, also after a panic in `Drop::drop`.
     ring: Ring,
     pending: Rc<Pending<X>>,
+    bell: Bell,
     /// Dropped after the ring, so it can own memory registered with it; not at all if the kernel is not done ([`Closing`]).
     extension: Rc<X>,
 }
@@ -221,12 +231,17 @@ impl<X: Extension> Scheduler<X> {
             early: Cell::new(false),
             line: Line::default(),
             cancels: Cancels::default(),
+            timers: Rc::new(Wakeups::new(settings.timer_tick)),
             early_submits: Cell::new(0),
             full_queue_submits: settings.full_queue_submits,
             sq_poll: settings.sq_poll != SqPoll::Off,
             extension: Rc::downgrade(&extension),
         });
-        let this = Self { ring: Ring::build(&settings, pending.clone())?, pending, extension };
+        let ring = Ring::build(&settings, pending.clone())?;
+        // With `IoPoll` the kernel has no timers, and with `SqPoll` it could read the time while it is being changed.
+        let slot = settings.timer_slot && settings.sq_poll == SqPoll::Off && settings.io_poll == IoPoll::Off && ring.free_slots(2) == 2;
+        let bell = pending.timers.bell(&ring, slot);
+        let this = Self { ring, pending, bell, extension };
         this.extension.attached(&this.ring)?;
         // With `SqPoll` the first entry can reach the kernel without anybody entering it.
         this.extension.publish();
@@ -273,6 +288,7 @@ impl<X: Extension> Scheduler<X> {
     fn finish_round(&self, entered: Entered, repeats: u32) -> Round {
         let completions = self.deliver();
         self.admit();
+        self.pending.timers.after_round();
         let round = Round { entered, completions, repeats, early_submits: self.pending.early_submits.take() };
         self.extension.after_reap(&self.ring, round);
         round
@@ -298,6 +314,8 @@ impl<X: Extension> Scheduler<X> {
         let wait = self.extension.wait(self.ring.settings().wait);
         // The last of these: the hooks can have dropped something whose cancel found no room.
         let timeout = self.extension.limit(timeout).min(timeout).min(self.cancel_again());
+        // Behind those hooks, as they can have registered a timer.
+        let timeout = timeout.min(self.pending.timers.before_sleep(&self.bell));
         // Starting something in these hooks can have reaped completions, and dropping something can have freed a slot for one that waits.
         // And with a thread of the kernel, what is waited for can be there without a system call.
         if self.admit() || !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize)
@@ -470,6 +488,7 @@ impl<X: Extension> Drop for Scheduler<X> {
         }
         // They find the ring closed.
         self.pending.line.wake(self.pending.line.len());
+        self.pending.timers.close();
     }
 }
 
@@ -531,6 +550,7 @@ mod tests {
             early: Cell::new(false),
             line: Line::default(),
             cancels: Cancels::default(),
+            timers: Rc::new(Wakeups::new(Duration::ZERO)),
             early_submits: Cell::new(0),
             full_queue_submits,
             sq_poll: false,

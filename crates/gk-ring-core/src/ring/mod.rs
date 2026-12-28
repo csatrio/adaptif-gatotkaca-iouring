@@ -6,6 +6,7 @@
 //! | multishot operations, zero-copy sends, linked chains | [`Completions`], [`Handle::start_entries`] |
 //! | registered buffers and files, buffer rings | [`Handle::with_submitter`], [`AsTarget`] |
 //! | messages from other rings | [`Handle::open_inbox`] |
+//! | entries that come and go in one slot, which is kept for them | [`Handle::start_for_inbox`] |
 //! | the same with ready-made entries, there only if the kernel has the feature | [`advanced`](crate::advanced) |
 //! | a scheduler: when to enter, try again, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
 
@@ -20,6 +21,7 @@ use std::{
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
     rc::Rc,
+    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -29,6 +31,7 @@ pub use gk_ring_contracts::{
     completion::{Completion, Completions, Ends},
     errors::{self, RingError},
     target::{AsTarget, Target},
+    timer::{Deadline, Timer, Timers},
     work::{Backlog, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
@@ -137,6 +140,22 @@ impl Core {
             unsafe { queue.push(&entry) }.map_err(|_| RingError::QueueFull)?;
         }
         Ok(vacant)
+    }
+
+    /// Queue an entry whose completions go to the inbox `token`.
+    ///
+    /// # Safety
+    /// As for [`Handle::start_for_inbox`].
+    unsafe fn queue_for_inbox(&mut self, token: Token, entry: &Entry) -> Result<(), RingError> {
+        if self.closing {
+            return Err(RingError::Closed);
+        }
+        if self.uring.is_some() && !self.slots.is_inbox(token) {
+            return Err(RingError::InvalidArgument);
+        }
+        let mut queue = Self::room(self.uring()?, 1)?;
+        // SAFETY: the caller's promise.
+        unsafe { queue.push(entry) }.map_err(|_| RingError::QueueFull)
     }
 
     /// Queue a cancel for each entry of `token`. All or none.
@@ -365,6 +384,29 @@ impl Handle {
         Ok(core.slots.vacant()?.inbox(owner))
     }
 
+    /// Queue an entry whose completions go to the inbox `token`, like messages. The inbox has a slot already and keeps it, so this never
+    /// lacks one: for something that has to be possible at any time. Several can be under way, and what tells them apart is their results.
+    ///
+    /// The ring knows nothing of such an entry. Its shutdown neither cancels it nor waits for it, and nothing is kept for it. `InvalidInput` is
+    /// for a token that names no open inbox; if the queue is full, it is as for [`start`](Self::start).
+    ///
+    /// # Safety
+    /// - Every pointer in the entry must stay valid until its last completion, or for as long as the kernel uses it if that is less. That can
+    ///   be after the inbox and the ring were closed.
+    /// - The files the entry names must stay open that long.
+    pub unsafe fn start_for_inbox(&self, token: Token, entry: Entry) -> io::Result<()> {
+        let (shared, entry) = (&self.shared, entry.user_data(token.user_data()));
+        // SAFETY: the caller's promise.
+        let first = unsafe { shared.core.borrow_mut().queue_for_inbox(token, &entry) };
+        if first != Err(RingError::QueueFull) {
+            return Ok(first?);
+        }
+        shared.queue.make_room(&**shared, 1)?;
+        // SAFETY: the caller's promise.
+        let second = unsafe { shared.core.borrow_mut().queue_for_inbox(token, &entry) };
+        Ok(second?)
+    }
+
     /// Close an inbox and let go of its owner. What still arrives for it is ignored.
     pub fn close_inbox(&self, token: Token) {
         let closed = self.shared.core.borrow_mut().slots.close_inbox(token);
@@ -397,6 +439,21 @@ impl Handle {
     pub fn with_submitter<R>(&self, f: impl FnOnce(&mut Submitter<'_>) -> R) -> io::Result<R> {
         let mut core = self.shared.core.borrow_mut();
         Ok(f(core.uring()?.submitter()))
+    }
+}
+
+/// The timers of the ring, which whoever drives it keeps ([`WorkQueue::timers`]). `gk-ring-timers` has the futures.
+impl Timers for Handle {
+    fn poll_timer(&self, timer: &mut Timer, end: Deadline, waker: &Waker) -> Poll<Result<(), RingError>> {
+        self.shared.queue.timers().poll_timer(timer, end, waker)
+    }
+
+    fn move_timer(&self, timer: &mut Timer, end: Deadline) {
+        self.shared.queue.timers().move_timer(timer, end);
+    }
+
+    fn drop_timer(&self, timer: Timer) {
+        self.shared.queue.timers().drop_timer(timer);
     }
 }
 

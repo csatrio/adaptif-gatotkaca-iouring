@@ -13,7 +13,7 @@ Needs **Linux 6.13** or newer. Built with Rust 1.100. The crates are used by pat
 can still change.
 
 **Contents:** [The crates](#the-crates) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
-[Buffers](#buffers) · [Streams](#streams-of-chunks) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
+[Buffers](#buffers) · [Streams](#streams-of-chunks) · [Timers](#timers) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
 [Extensions](#extensions) · [Advanced features](#advanced-features) · [Cancelling and errors](#cancelling-and-errors) ·
 [Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development)
 
@@ -25,8 +25,10 @@ can still change.
 | [`gk-ring-scheduler`](crates/gk-ring-scheduler) | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down | always, unless you write your own |
 | [`gk-ring-bytes`](crates/gk-ring-bytes) | Lets `Bytes` and `BytesMut` be buffers of the ring | to use `bytes` |
 | [`gk-ring-streams`](crates/gk-ring-streams) | The sockets of the standard library (`net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | for networking, or to read much |
+| [`gk-ring-timers`](crates/gk-ring-timers) | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | to wait for a time |
 | [`gk-ring-contracts`](crates/gk-ring-contracts) | The traits and settings the others share, without any dependency | to plug in your own buffers, files or scheduler |
 | [`gk-ring-utils`](crates/gk-ring-utils) | `GkRingArc`, a smaller `Arc` | rarely |
+| [`gk-timer-wheel`](crates/gk-timer-wheel) | The timer wheel under both, with the standard library only | to build timers of your own |
 
 ```text
 your tasks and executor
@@ -52,6 +54,8 @@ gk-ring-scheduler = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-schedu
 gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
 gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
 bytes = "1"
+# For sleep and timeout:
+gk-ring-timers = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-timers" }
 ```
 
 `gk-ring-core` has the features `fs` and `net`, both on by default.
@@ -316,6 +320,41 @@ Make the pool once for each ring, with a number no other group of buffers has: `
 - **One stream never blocks another.** If other tasks hold every buffer, a stream goes on with ordinary reads into memory of its own.
 - **What comes too fast waits in the kernel**, and the sender with it.
 
+## Timers
+
+`gk_ring_timers` has `sleep`, `sleep_until`, `timeout` and `timeout_at`. The first argument says who keeps the timer, and you choose it each time:
+
+| | The ring (`&Handle`) | A `GlobalTimer` |
+|---|---|---|
+| For | the limits of what one ring does | a deadline that holds on several threads |
+| Costs | no lock, no system call of its own | a lock, and a thread that wakes your task |
+| Your waker | is called on the thread of the ring | is called from another thread, and has to wake a ring that sleeps |
+
+```rust
+use std::{io, time::Duration};
+
+use gk_ring_core::ring::Handle;
+use gk_ring_timers::{Deadline, GlobalTimer, sleep, timeout_at};
+
+/// Runs on every thread, each with its own ring. All of them stop at the same time.
+async fn work(ring: &Handle, global: &GlobalTimer, end: Deadline) -> io::Result<()> {
+    timeout_at(global, end, async {
+        loop {
+            // Of this ring only.
+            sleep(ring, Duration::from_millis(100)).await?;
+        }
+    })
+    .await?
+}
+```
+
+Make one `GlobalTimer::new()` and give each thread a clone. Its thread ends with the last of them.
+
+- **Prefer the ring.** For a socket, `set_read_timeout` is better still: it loses no data.
+- **A timer is never early**, and up to a tick late (`timer_tick`, 1 ms).
+- **`Sleep::reset` moves a timer** for next to nothing: the way to have a limit that begins anew whenever something happens.
+- **One slot of the ring is kept for timers**, whatever their number (`timer_slot`).
+
 ## Driving the ring
 
 One thread owns a ring and drives it. Your executor needs two calls:
@@ -324,7 +363,7 @@ One thread owns a ring and drives it. Your executor needs two calls:
 |---|---|---|
 | `ring.submit()` | tasks are still ready to run | hands over what was started, delivers what is done, does not wait |
 | `ring.park()` | no task is ready | the same, but sleeps in the kernel until something completes |
-| `ring.park_timeout(time)` | as `park`, with a limit | such as the time until your next timer |
+| `ring.park_timeout(time)` | as `park`, with a limit | for something of your own; [timers](#timers) end `park` by themselves |
 
 Starting an operation makes no system call by itself: the entries wait until the next of these calls, so many go to the kernel at once. A
 full queue is submitted early.
@@ -359,11 +398,12 @@ The ones you are most likely to change:
 | `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
+| `timer_tick` | 1 ms | how late a timer can be; finer ones wake the thread more often |
 | `send_retry` | 1 ms | how soon a datagram is tried again on a peer that is full |
 | `pool_buffer_size` | 16 KiB | the size of each: large enough for a whole message is best |
 | `pool_ready` | 16 | how many of them wait in the kernel; grows by itself |
 
-The others (`task_run`, `register_ring_fd`, `submit_all`, `full_queue_submits`, `cancel_retry`, `wait`, `shutdown_poll`, and the safety
+The others (`task_run`, `register_ring_fd`, `submit_all`, `full_queue_submits`, `cancel_retry`, `timer_slot`, `wait`, `shutdown_poll`, and the safety
 flags `open_close_on_exec`, `accept_close_on_exec` and `send_no_signal`) are described at `GkRingBuilder`.
 
 If more operations are started than there are slots, the rest wait in line and start in order.
@@ -396,7 +436,7 @@ With 100 reads and more it tends to be faster on.
 
 ## Extensions
 
-An `Extension` is code that runs at fixed points while the ring is driven: timers, counters, wakes from other threads, buffers that are
+An `Extension` is code that runs at fixed points while the ring is driven: counters, wakes from other threads, buffers that are
 registered for the whole ring. It is a type parameter, so a method you leave out costs nothing. Two extensions combine as a tuple.
 
 ```rust
@@ -543,6 +583,7 @@ ranges overlap). Several reads at once were not reliably faster, as the kernel r
 | What | Result |
 |---|---|
 | `BytesMut` against `Vec`, a read of 64 bytes | about 10 ns more, of 780 |
+| A time limit on a socket read | about 90 ns more, of 3 µs |
 | An extension that does nothing | no difference |
 | Registering the descriptor of the ring (on by default) | 385 against 420 ns for one `NOP` at a time |
 | Refusing an operation, ring closed | 9 ns, nothing allocated |
@@ -563,7 +604,6 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
 - **Multishot receives can miss the end of a Unix stream**, if the peer sends much and closes right behind it (a bug of Linux 7.0,
   [GOTCHAS](docs/GOTCHAS.md)). `Pool` avoids it: it starts a new entry in time, and uses ordinary receives with `SqPoll`. With `recv_multi` of
   `advanced` do what its documentation says.
-- **A time limit needs a slot too**, for its timer. If operations that never end hold every slot, no limit ends either: raise `completions`.
 - **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `gk_ring_core::net` a message that finds the peer full arrives
   empty ([a bug of Linux 7.0](docs/KERNEL_BUG.md)). `UnixDatagram` of `gk-ring-streams` avoids it.
 - **No `IO_DRAIN`.** While such an entry waits, the kernel can cancel nothing, and a shutdown takes its whole time.

@@ -34,6 +34,7 @@
 //! | registered files | `register_files`, `accept_direct`, `accept_multi_direct`, `open_direct`, `close_direct` | 5.19 |
 //! | slots of that table that the kernel picks | `let_kernel_pick` | 6.0 |
 //! | messages to a ring | `InboxAddress`: from another ring, from any thread | 5.18, 6.13 |
+//! | a timer that goes off again and again, and can be changed | `Alarm` | 6.4 |
 //! | waiting for a futex | `futex_wait` | 6.7 |
 //! | an option of a socket | `set_socket_option` | 6.7 |
 //! | cancelling all that runs on a file | `cancel_file` | 5.19 |
@@ -62,11 +63,15 @@
 
 #[cfg(kernel = "5.18")]
 mod address;
+#[cfg(kernel = "6.4")]
+mod alarm;
 #[cfg(kernel = "5.15")]
 mod register;
 
 #[cfg(kernel = "5.18")]
 pub use self::address::InboxAddress;
+#[cfg(kernel = "6.4")]
+pub use self::alarm::Alarm;
 #[cfg(kernel = "5.15")]
 pub use self::register::*;
 #[cfg(kernel = "5.1")]

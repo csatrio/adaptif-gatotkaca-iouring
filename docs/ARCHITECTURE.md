@@ -6,13 +6,15 @@ A workspace of library crates for Linux 6.13 or newer:
 |---|---|---|
 | `crates/gk-ring-contracts` | the interfaces between the crates | nothing |
 | `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc` |
-| `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core` |
+| `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core`, `gk-timer-wheel` |
 | `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-contracts`, `bytes` |
-| `crates/gk-ring-streams` | the sockets of the standard library, and files and sockets as streams of chunks in `BytesMut` | `gk-ring-contracts`, `gk-ring-core`, `gk-ring-bytes`, `bytes`, `libc` |
+| `crates/gk-ring-streams` | the sockets of the standard library, and files and sockets as streams of chunks in `BytesMut` | `gk-ring-contracts`, `gk-ring-core`, `gk-ring-bytes`, `gk-ring-timers`, `bytes`, `libc` |
+| `crates/gk-ring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gk-ring-contracts`, `gk-ring-utils`, `gk-timer-wheel`, `libc` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
+| `crates/gk-timer-wheel` | the timers as data | nothing |
 
 The tests of the core use the scheduler to drive the ring; the core itself never does. One thread owns a ring and drives it;
-there is no executor and no global state.
+there is no executor and no global state. Only a `GlobalTimer`, for who makes one, has a thread.
 
 | File | Holds |
 |---|---|
@@ -20,6 +22,7 @@ there is no executor and no global state.
 | `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
+| `gk-ring-contracts/src/timer.rs` | `Deadline`; `Timers`, who keeps timers; `Timer`, how far one is |
 | `gk-ring-contracts/src/errors.rs` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
@@ -27,14 +30,18 @@ there is no executor and no global state.
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
 | `gk-ring-core/src/ring/uring.rs` | the ring of `io-uring` with its one `Submitter`, which knows the registered descriptor |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
-| `gk-ring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `mod.rs` the entries, `register.rs` what is registered, `address.rs` messages to an inbox |
+| `gk-ring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `mod.rs` the entries, `register.rs` what is registered, `address.rs` messages to an inbox, `alarm.rs` a timer that stays |
 | `gk-ring-core/build.rs` | sets `cfg(kernel = "...")` for each version that brought a feature, up to that of the kernel |
 | `gk-ring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
 | `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, try again, make room, park, deliver, shut down |
 | `gk-ring-scheduler/src/line.rs` | the operations that wait for a slot |
 | `gk-ring-scheduler/src/cancels.rs` | what the kernel did not find when it was to be cancelled |
+| `gk-ring-scheduler/src/timers.rs` | the timers of the ring, and what the kernel is told of them |
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
+| `gk-ring-timers/src/lib.rs` | `sleep`, `timeout` and their futures, for any `Timers` |
+| `gk-ring-timers/src/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
+| `gk-timer-wheel/src/wheel.rs`, `ticks.rs` | the wheel; time as it counts it |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`: one multishot entry for a socket, a pipe or a terminal |
 | `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs` |
@@ -109,6 +116,29 @@ A cancel can miss: between two entries of a chain the kernel has nothing under t
 a cancel for a dropped operation that found no room (QA.md Q39). `cancels.rs` keeps these ids. The scheduler asks again at the next `submit`
 or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. `tests/storm.rs` does all of this at random.
 
+## Timers
+
+Who waits for a time chooses who keeps the timer (QA.md Q45 to Q47): the ring, through its `Handle`, or a `GlobalTimer`. Both are `Timers`, and
+both keep them in a `Wheel`: six wheels of 64 slots, where registering, moving and taking back cost the same however many there are.
+Times are counted in ticks (`timer_tick`), rounded up: a timer is late by up to a tick, and never early.
+
+**Of a ring.** `Wakeups` in the scheduler, reached through `WorkQueue::timers`. It costs no lock and mostly no entry:
+
+- Registering lowers a bound, `next`: nothing is due before. After each round one comparison says whether to look at the clock.
+- When `park` is about to sleep, the kernel has to know of the next timer. `Alarm` is one multishot timeout, whose completions go to an inbox: the
+  inbox is the slot that is kept for it. It is moved (`TIMEOUT_UPDATE`, without a completion) only if it would go off too late. As most
+  limits are taken back before they are due, that is seldom: once for each time that the kernel's timer runs out.
+- After it went off it would do so again after the same time, so it is set to the next one, or to a time that never comes.
+- An inbox counts as nothing in flight: the shutdown does not wait for it. The kernel copies the time when the entry is submitted.
+- If there is no such slot, or it is a matter of less than a tick, the sleep itself is limited. That is also the way out when the kernel refuses or
+  ends its timer. With `SqPoll` there is none, because the kernel could read the time while it is written.
+- When the scheduler goes, tasks that wait are woken and get `NotConnected`.
+
+**Global.** One lock around a wheel, and a thread that wakes what is due and sleeps until `next` in `epoll_pwait2`, which takes nanoseconds. Who
+registers something earlier than the thread would look (`looks_at`) writes to an `eventfd`. That is watched at the edge, so nobody has to read it: a
+sleep and a notification are one system call each. The kernel may end such a wait a thousandth late (measured: 4 ms after 4 s), so a long one is done in
+two or three steps, each shorter by a factor of 256.
+
 ## The hooks
 
 | Hook | For |
@@ -116,7 +146,7 @@ or `park`, then every `cancel_retry`, and `park` sleeps no longer than until the
 | `Operation` | one entry, one result |
 | `Handle::start_entries` with a `Completions` owner | multishot, zero-copy send in two steps, linked chains (also with `CQE_SKIP_SUCCESS`), link timeouts, readiness |
 | `Handle::with_submitter`, `AsTarget` | registered buffers and files, buffer rings |
-| `Handle::open_inbox` | messages from other rings |
+| `Handle::open_inbox` | messages from other rings; with `Handle::start_for_inbox` a slot that is kept for entries that come and go |
 | `WorkQueue` and the methods of `Ring` | a scheduler |
 | `Extension`, the type parameter of `Scheduler` | the settings before the ring is built, what is registered after, before entering, before and after sleeping, how to wait and how long, how to wake, what to publish before every enter, after each round and whether to have another, at shutdown and whether it is to wait |
 
@@ -151,8 +181,8 @@ socket of the standard library and what the kernel notes for it but does not loo
 
 - What cannot wait is called on the socket of the standard library. What can is an operation of `gk_ring_core::net`.
 - A time limit is a timer beside the operation (`within`). When it ends first, the operation is cancelled (`Op::cancel`) but still awaited:
-  its own result counts, so a receive that was just done is not lost and a partial send tells its count. The timer ends at a point in time that
-  is fixed at the call (`Deadline`), as it can wait for a slot of the ring before it begins.
+  its own result counts, so a receive that was just done is not lost and a partial send tells its count. The timer is one of the ring's
+  ("Timers"): it takes no slot, counts from the call, and also ends an operation that waits for a slot.
 - What is taken over from the standard library brings its limits and its mode (`Socket::adopt`), a listener too: they hold for `accept`, and TCP
   hands them on to its connections.
 - A write carries `MSG_WAITALL`: `write(2)` waits until all is taken, and a send of io_uring would not.
@@ -252,6 +282,12 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   bytes were there, 4055 to 4099 (the medians of four runs of 7,200 rounds, two for the standard library, in every order of the four). One UDP
   message to itself and back 5.4 µs against 4.0; to connect, accept and close 46.3 against 43.1. To keep the timer on the heap made the future
   of a read smaller (224 bytes for 368) and not faster.
+- Timers (QA.md Q46), 2026-12-29, against the commit before: a NOP 117.1 ns for 116.8, with a task 119.3 for 119.4, dropped 645 for 647, for an owner
+  110.2 for 110.1 (medians of seven alternating runs; the ranges overlap). `UnixStream::read` of a byte that comes after it was started, one at a time,
+  with the write: 3045 ns for 3049 without a time limit, and 3142 for 4232 with one (medians of three alternating runs of 280,000). The limit
+  costs about 90 ns for 1180: it was a timer of the kernel and its cancel for each read.
+- How late a timer is, in microseconds, median and most, with ticks of 1 ms and the next sleep begun right after the last, 1 ms to 6 s: 996 to 1257 and
+  up to 1340 for a `GlobalTimer`, 770 to 999 and up to 1930 for a ring. A tick of that is the rounding.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 

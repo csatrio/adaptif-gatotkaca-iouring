@@ -621,7 +621,7 @@ fn an_extension_may_use_the_ring_when_asked_how_to_wait() -> Test {
 }
 
 #[test]
-fn a_scheduler_is_three_pointers_whatever_its_extension() {
-    assert_eq!((size_of::<Scheduler>(), size_of::<Scheduler<Buffers>>()), (24, 24));
+fn a_scheduler_is_small_whatever_its_extension() {
+    assert_eq!((size_of::<Scheduler>(), size_of::<Scheduler<Buffers>>()), (48, 48));
     assert_eq!(size_of::<Ring>(), 8);
 }

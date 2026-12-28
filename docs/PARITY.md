@@ -32,7 +32,7 @@ for it (Q33).
 | `driver/readiness.rs`, `op/poll.rs` | 1,560 | later: stream hook |
 | `driver/ring.rs` | 230 | drop: Q9 |
 | `driver/kernel.rs` | 230 | `ring`: one check when the ring is built; `build.rs`: the version decides which hooks there are (Q33) |
-| `time/driver/` (parks until the next timer) | 3435 | later: `Extension::limit` and `after_reap` |
+| `time/driver/` (parks until the next timer) | 3435 | the wheel: `gk-timer-wheel`, with entries linked by number (Q45). The driver: anew, `gk-ring-scheduler/src/timers.rs` (Q46) and `gk-ring-timers` (Q47). Left out: paused clocks, `Interval`, the coarse clock |
 | `driver/op/{fadvise,mkdir,rename,symlink,unlink,splice,shutdown,sockopt,cancel_fd}.rs` | 540 | later: operation trait |
 | `fs/`, `net/`, `io/`, `tls/` | 23,000 | drop: Q4 |
 | `runtime`, `scheduler`, `task`, the rest of `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q19 |

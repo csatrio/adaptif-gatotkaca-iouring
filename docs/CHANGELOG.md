@@ -42,6 +42,10 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   the standard library (Q42), and the setting `send_retry` (Q43).
 - The streams of a pool find the end of a Unix stream that comes right behind much data (Q44). The time limits of `net` count from the call, and
   those of a listener hold for it and its connections.
+- Timers, on a wheel: `gk-timer-wheel` (Q45), those of a ring (Q46), and `gk-ring-timers` with `sleep`, `timeout` and `GlobalTimer`, for deadlines
+  that hold for several threads (Q47). The settings `timer_tick` and `timer_slot`. By default a ring keeps one of its slots for them.
+- The time limits of `net` are timers of the ring: they need no slot, and cost a read about 90 ns and not 1180. They are up to a tick late.
+- `Handle::start_for_inbox`, `advanced::Alarm`, `WorkQueue::timers` and `RingError::NoTimers`.
 - `gk_ring_core::net`: `recv_from`, `send_to`, `recv_vectored` and `send_vectored`. `Op::cancel` stops an operation and still tells what it
   did. `RingError` has `WouldBlock`, `TimedOut` and `Cancelled`. A Unix path that fills its whole field is cut by a byte, as in the standard
   library, and was `Address::Other` before.

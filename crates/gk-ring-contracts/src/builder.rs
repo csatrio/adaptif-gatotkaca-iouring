@@ -28,6 +28,8 @@ pub struct GkRingBuilder {
     /// and groups and inboxes are refused with `OutOfMemory`. So this is for as much as is open at once, such as a read on each of
     /// many idle connections.
     ///
+    /// One of them is kept for timers ([`timer_slot`](Self::timer_slot)).
+    ///
     /// The kernel rounds it up to a power of two, has at most 65536, and refuses one smaller than the submission queue. Default:
     /// 2048, and at least twice what the setter [`entries`](Self::entries) is given.
     ///
@@ -82,6 +84,14 @@ pub struct GkRingBuilder {
     /// How long a socket for messages of `gk_ring_streams::net` waits before it tries again to send to a peer without room that it is not
     /// connected to: only for a connected one the kernel tells when there is some. Default: 1 ms.
     pub send_retry: Duration,
+    /// The finest time that timers tell apart, those of a ring and those of `gk_ring_timers::GlobalTimer`: each is late by up to that much,
+    /// and never early. At least a nanosecond is used. Finer ones wake the thread more often. Default: 1 ms.
+    pub timer_tick: Duration,
+    /// Whether a scheduler keeps one slot of the ring for its timers: a timer of the kernel lies there and ends the sleep of the ring when
+    /// the next one is due. So one operation fewer can be in flight. If not, or if the ring has only one slot, or with
+    /// [`sq_poll`](Self::sq_poll) or [`io_poll`](Self::io_poll), each sleep of the ring is told how long it may last instead: timers work the
+    /// same, and cost a little more while there are some. Default: true.
+    pub timer_slot: bool,
     /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
     pub wait: Wait,
     /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
@@ -112,6 +122,8 @@ impl Default for GkRingBuilder {
             pool_ready: 16,
             pool_buffer_size: 16 * 1024,
             send_retry: Duration::from_millis(1),
+            timer_tick: Duration::from_millis(1),
+            timer_slot: true,
             wait: Wait::default(),
             shutdown_wait: Duration::from_secs(2),
             shutdown_poll: Duration::from_millis(10),
@@ -162,6 +174,8 @@ impl GkRingBuilder {
         pool_ready: u16,
         pool_buffer_size: u32,
         send_retry: Duration,
+        timer_tick: Duration,
+        timer_slot: bool,
         wait: Wait,
         shutdown_wait: Duration,
         shutdown_poll: Duration,

@@ -2,6 +2,7 @@
 //! and the hooks of an extension, some of which panic.
 //! What has to hold whatever happens is checked against the kernel, not against a model of it:
 //! - nobody writes to a buffer after it was freed, and a buffer has only bytes of its own pipe;
+//! - no timer ends too early;
 //! - everything ends once it can, with tasks that are polled only when they are woken;
 //! - in the end every slot, owner, buffer and file is given back.
 //!
@@ -44,6 +45,7 @@ use gk_ring_core::{
     ring::{Close, Completion, Completions, Ends, Handle, Op, Operation, SharedFd, Target, Token, Wait},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
+use gk_ring_timers::{Deadline, Sleep, sleep};
 
 const FREED: u8 = 0xdd;
 const ROOM: usize = 16;
@@ -107,6 +109,7 @@ unsafe impl Operation for Accept {
 }
 
 enum Any {
+    Sleep(Sleep<Handle>),
     Accept(Op<Accept>),
     Close(Op<Close>),
     Read(Op<Read<SharedFd, Quarantined>>, u8),
@@ -287,7 +290,9 @@ impl World {
     }
 
     fn step(self: &Rc<Self>) {
-        match self.dice.roll(13) {
+        match self.dice.roll(15) {
+            13 => self.sleep(),
+            14 => self.move_one(),
             0..=2 => self.start(),
             3 => self.start_group(),
             4..=6 => self.poll_one(),
@@ -298,6 +303,29 @@ impl World {
                 let _ = UnixStream::connect_addr(&self.address);
             }
             _ => self.write(),
+        }
+    }
+
+    /// Mostly for a moment, and at times for so long that it does not end by itself.
+    fn time(&self) -> Duration {
+        Duration::from_micros([0, 100, 3_000, 40_000_000_000][self.dice.roll(4)] * self.dice.roll(1000) as u64 / 1000)
+    }
+
+    fn sleep(self: &Rc<Self>) {
+        let task = Task {
+            op: Any::Sleep(sleep(&self.ring, self.time())),
+            flag: Arc::new(Flag(AtomicBool::new(true))),
+            nosy: self.dice.roll(2) == 0,
+        };
+        self.tasks.borrow_mut().push(task);
+    }
+
+    /// Move a timer, which can have been polled or not. Who waits for it is not told.
+    fn move_one(&self) {
+        let end = Deadline::after(self.time());
+        let index = self.dice.roll(self.tasks.borrow().len().max(1));
+        if let Some(Task { op: Any::Sleep(sleep), .. }) = self.tasks.borrow_mut().get_mut(index) {
+            sleep.reset(end);
         }
     }
 
@@ -378,6 +406,14 @@ impl World {
                 }
             },
             Any::Hour(op) => Pin::new(op).poll(context).is_ready(),
+            Any::Sleep(sleep) => match Pin::new(&mut *sleep).poll(context) {
+                Poll::Pending => false,
+                Poll::Ready(result) => {
+                    // An error is a closed ring.
+                    assert!(result.is_err() || sleep.deadline().is_over(), "too early");
+                    true
+                }
+            },
             Any::Nop(op) => Pin::new(op).poll(context).is_ready(),
             Any::Read(op, pattern) => match Pin::new(op).poll(context) {
                 Poll::Pending => false,
@@ -439,6 +475,7 @@ fn settings(dice: &Dice) -> GkRingBuilder {
     let settings = GkRingBuilder::new().entries(entries.max(4)).completions(entries.max(4) << dice.roll(3));
     let settings = settings.full_queue_submits([0, 1, 8][dice.roll(3)]).submit_all(dice.roll(2) == 0);
     let settings = settings.cancel_retry(Duration::from_millis(1));
+    let settings = settings.timer_slot(dice.roll(3) > 0).timer_tick(Duration::from_micros([1000, 100, 7][dice.roll(3)]));
     match dice.roll(5) {
         0 => settings.sq_poll(SqPoll::On { idle: Duration::from_millis(1) }),
         1 => settings.task_run(TaskRun::Immediate),
@@ -451,6 +488,7 @@ fn storm(seed: u64) -> Test {
     let dice = Dice(Cell::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1));
     let settings = settings(&dice);
     let ring = Rc::new(Scheduler::build(&settings, Meddler)?);
+    let slots = free_slots(&ring);
     RING.set((dice.roll(2) == 0).then(|| ring.clone()));
     faults::plant([0, 0, 2, 5][dice.roll(4)], seed);
     let mut pipes = Vec::new();
@@ -490,7 +528,7 @@ fn storm(seed: u64) -> Test {
     if world.dice.roll(2) == 0 {
         // From here on the callers only watch.
         world.depth.set(9);
-        finish(&ring, &world)?;
+        finish(&ring, &world, slots)?;
     }
     world.depth.set(9);
     RING.set(None);
@@ -512,13 +550,18 @@ fn storm(seed: u64) -> Test {
 }
 
 /// Let everything that can end do so, with tasks that are polled only when they are woken, and count what is given back.
-fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>) -> Test {
-    world.tasks.borrow_mut().retain(|task| !matches!(task.op, Any::Hour(_) | Any::Accept(_)));
+fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>, slots: usize) -> Test {
+    let soon = Deadline::after(Duration::from_secs(2));
+    let endless = |task: &Task| match &task.op {
+        Any::Hour(_) | Any::Accept(_) => true,
+        Any::Sleep(sleep) => sleep.deadline() > soon,
+        _ => false,
+    };
+    world.tasks.borrow_mut().retain(|task| !endless(task));
     let start = Instant::now();
     loop {
-        for token in world.tokens.borrow().iter() {
-            let _ = ring.cancel(*token);
-        }
+        // One that is refused, as the queue is full and the settings make no room, was not asked for: then nothing has to come.
+        let refused = world.tokens.borrow().iter().filter(|token| ring.cancel(**token).is_err()).count();
         let (woken, wait): (Vec<_>, Vec<_>) = world.tasks.take().into_iter().partition(|task| task.flag.0.load(SeqCst));
         world.tasks.borrow_mut().extend(wait);
         let idle = woken.is_empty();
@@ -529,8 +572,12 @@ fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>) -> Test {
         for (index, (_, writer)) in world.pipes.iter().enumerate() {
             let _ = std::io::Write::write(&mut &*writer, &[index as u8 + 1; ROOM]);
         }
-        // Something always comes, as all is cancelled and written to above: to sleep for longer than the whole time is to sleep over it.
-        let _ = if idle { ring.park_timeout(Duration::from_secs(4)) } else { ring.submit() };
+        // Something always comes if all is cancelled and written to above: to sleep for longer than the whole time is to sleep over it.
+        let _ = if idle {
+            ring.park_timeout(if refused == 0 { Duration::from_secs(4) } else { Duration::from_millis(1) })
+        } else {
+            ring.submit()
+        };
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "{} tasks were never woken, owners {:?}, {:?}",
@@ -540,11 +587,8 @@ fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>) -> Test {
         );
     }
     // A slot can still be with what was dropped.
-    let slots = ring.settings().completions as usize;
     loop {
-        let open: Vec<_> = std::iter::from_fn(|| ring.open_inbox(Log::new(())).ok()).collect();
-        let count = open.len();
-        open.into_iter().for_each(|inbox| ring.close_inbox(inbox));
+        let count = free_slots(ring);
         if count == slots {
             return Ok(());
         }
@@ -552,6 +596,13 @@ fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>) -> Test {
         // The kernel can refuse for a moment.
         let _ = ring.park_timeout(Duration::from_millis(1));
     }
+}
+
+fn free_slots(ring: &Scheduler<Meddler>) -> usize {
+    let open: Vec<_> = std::iter::from_fn(|| ring.open_inbox(Log::new(())).ok()).collect();
+    let count = open.len();
+    open.into_iter().for_each(|inbox| ring.close_inbox(inbox));
+    count
 }
 
 fn open_files() -> std::io::Result<usize> {

@@ -39,8 +39,8 @@
 //!   ring is next driven.
 //! - A future that is dropped before it ended is cancelled. What it had received or accepted by then is lost, and nobody knows how much of
 //!   a write was sent. For a limit of time use `set_read_timeout` and `set_write_timeout`, which lose nothing.
-//! - A limit of time needs a slot of the ring for its timer. If operations without a limit hold every slot for good, nothing on the ring goes on,
-//!   and no limit ends either: have enough of them (the setting `completions`).
+//! - A limit of time is one of the timers of the ring, which needs no slot. So it also ends an operation that waits for one, as every slot is
+//!   held by others. It is over up to a tick later, the setting `timer_tick`, and never earlier.
 //! - A read of zero bytes on a TCP stream that finds nothing before the time limit is over ends with `WouldBlock`, not with 0.
 //! - An address given as a name is looked up as there, and that blocks the thread of the ring. Look names up elsewhere.
 //! - A time limit and the non-blocking mode are noted here when they are set, as the kernel does not look at them for io_uring. So set them
@@ -73,15 +73,12 @@ use gk_ring_contracts::{
     errors::RingError,
 };
 use gk_ring_core::{
-    io_uring::{
-        opcode,
-        squeue::Entry,
-        types::{TimeoutFlags, Timespec},
-    },
+    io_uring::{opcode, squeue::Entry},
     net::{self, Address},
     ring::{AsTarget, Handle, Op, Operation, Target},
     with_target,
 };
+use gk_ring_timers::{Deadline, sleep_until};
 
 pub use self::{
     tcp::{TcpIncoming, TcpListener, TcpStream},
@@ -213,7 +210,7 @@ impl<S: AsRawFd + 'static> Socket<S> {
             let waited = if looked {
                 // The socket has room, and still it did not fit: a peer that this one is not connected to is full. Nothing tells of that.
                 let pause = Deadline::after(ring.settings().send_retry).min(end);
-                ring.start(Timer::new(pause)).await.map(drop).or_else(|error| if is(&error, libc::ETIME) { Ok(()) } else { Err(error) })
+                sleep_until(ring, pause).await
             } else {
                 let (result, stopped) = within(ring, end, RingError::WouldBlock, |ring| ring.start(Room(self.clone()))).await;
                 stopped.tell(result)
@@ -391,56 +388,6 @@ unsafe impl<S: AsRawFd + 'static> Operation for Room<S> {
     }
 }
 
-/// A point in time, as what `CLOCK_MONOTONIC` shows then. A limit is one from the start, so that it counts from there: a timer can wait for a
-/// slot of the ring before it begins.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Deadline(Duration);
-
-impl Deadline {
-    /// `limit` from now. The longest time is none.
-    fn after(limit: Duration) -> Self {
-        if limit == Duration::MAX { Self(limit) } else { Self(Self::now().saturating_add(limit)) }
-    }
-
-    fn now() -> Duration {
-        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a place for the answer. Linux always has this clock.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
-        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
-    }
-
-    fn is_over(self) -> bool {
-        self.0 != Duration::MAX && self.0 <= Self::now()
-    }
-
-    /// The kernel counts the seconds with a sign. Longer than that never comes.
-    fn is_never(self) -> bool {
-        i64::try_from(self.0.as_secs()).is_err()
-    }
-}
-
-/// Ends with `ETIME` when the time has come.
-struct Timer(Box<Timespec>);
-
-impl Timer {
-    fn new(end: Deadline) -> Self {
-        Self(Box::new(Timespec::from(end.0)))
-    }
-}
-
-// SAFETY: the time is on the heap and lives as long as the value. There is no file.
-unsafe impl Operation for Timer {
-    type Output = io::Result<u32>;
-
-    fn entry(&mut self) -> Entry {
-        opcode::Timeout::new(&*self.0).flags(TimeoutFlags::ABS).build()
-    }
-
-    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<u32> {
-        result
-    }
-}
-
 /// Whether an operation was stopped, and why.
 enum Stopped {
     No,
@@ -461,13 +408,13 @@ impl Stopped {
 /// Run an operation, and stop it at `end`, because of `why`. It then still tells what it did: a receive can be done just before
 /// it is stopped, and a send can have sent a part.
 ///
-/// A timer and a cancel, not a linked timeout: that would need a chain, which cannot wait for a slot of the ring.
+/// The timer is one of the ring's own, which takes no slot, and the limit counts from the call: so it also ends the wait for a slot. A linked
+/// timeout of the kernel would be a chain, which cannot wait for one.
 async fn within<O: Operation>(ring: &Handle, end: Deadline, why: RingError, start: impl FnOnce(&Handle) -> Op<O>) -> (O::Output, Stopped) {
-    if end.is_never() {
+    if end == Deadline::Never {
         return (start(ring).await, Stopped::No);
     }
-    // First, so that it runs also while the operation waits for a slot.
-    let mut timer = ring.start(Timer::new(end));
+    let mut timer = sleep_until(ring, end);
     let mut operation = start(ring);
     let mut stopped = Stopped::No;
     poll_fn(|cx| {
@@ -480,8 +427,8 @@ async fn within<O: Operation>(ring: &Handle, end: Deadline, why: RingError, star
             }
             match Pin::new(&mut timer).poll(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) if !is(&error, libc::ETIME) => stopped = Stopped::Because(error),
-                Poll::Ready(_) => stopped = Stopped::Because(why.into()),
+                Poll::Ready(Err(error)) => stopped = Stopped::Because(error),
+                Poll::Ready(Ok(())) => stopped = Stopped::Because(why.into()),
             }
             // And look again: one that waited for a slot is over now.
             operation.cancel();

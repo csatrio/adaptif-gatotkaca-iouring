@@ -17,7 +17,7 @@ use common::{Hour, Log, Nop, Read, Test, Tracked, errno, pipe, poll_once};
 use gk_ring_core::advanced::{IoPoll, SqPoll};
 use gk_ring_core::{
     io_uring::{opcode, squeue::Flags, types::Timespec},
-    ring::{Ends, GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue},
+    ring::{Deadline, Ends, GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Timer, Timers, Wait, Work, WorkQueue},
 };
 
 /// Keeps the work in a list.
@@ -335,5 +335,47 @@ fn a_ring_that_asks_the_device_always_has_a_reason_to_enter_the_kernel() -> Test
         ring.close();
         assert!(!ring.needs_submit());
     }
+    Ok(())
+}
+
+#[test]
+fn entries_for_an_inbox_need_no_slot_and_nobody_waits_for_them() -> Test {
+    let list = Rc::new(List::default());
+    let ring = Ring::build(&GkRingBuilder::new().entries(2).completions(2), list.clone())?;
+    let owner = Log::new(());
+    let inbox = ring.open_inbox(owner.clone())?;
+    let other = ring.open_inbox(Log::new(()))?;
+    assert_eq!(ring.free_slots(1), 0);
+    let nop = || opcode::Nop::new().build();
+    // SAFETY: no pointers and no files.
+    let start = |token| unsafe { ring.start_for_inbox(token, nop()) };
+    start(inbox)?;
+    start(inbox)?;
+    assert_eq!(errno(start(inbox)), Some(libc::EBUSY), "nobody makes room here");
+    ring.submit()?;
+    assert_eq!((ring.reap(), list.run()), (2, 2));
+    assert_eq!(owner.seen(), [(0, 0, false); 2]);
+    // Only an inbox that is open.
+    ring.close_inbox(inbox);
+    // SAFETY: no pointers and no files.
+    let token = unsafe { ring.start_entries([nop()], Ends::Each, Log::new(())) }?;
+    for wrong in [inbox, token] {
+        assert_eq!(start(wrong).map_err(|error| error.kind()), Err(io::ErrorKind::InvalidInput));
+    }
+    assert_eq!(ring.shut_down(), 1);
+    assert_eq!(start(other).map_err(|error| error.kind()), Err(io::ErrorKind::NotConnected));
+    ring.close();
+    assert_eq!(start(other).map_err(|error| error.kind()), Err(io::ErrorKind::NotConnected));
+    Ok(())
+}
+
+#[test]
+fn a_ring_nobody_keeps_timers_for_refuses_them() -> Test {
+    let (ring, _list) = ring()?;
+    let mut timer = Timer::New;
+    let answer = ring.poll_timer(&mut timer, Deadline::Never, Waker::noop());
+    assert_eq!(answer, Poll::Ready(Err(RingError::NoTimers)));
+    ring.move_timer(&mut timer, Deadline::after(Duration::ZERO));
+    ring.drop_timer(timer);
     Ok(())
 }

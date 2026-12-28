@@ -79,7 +79,9 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
 | `crates/gk-ring-bytes/` | the buffers of `bytes` |
 | `crates/gk-ring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers |
+| `crates/gk-ring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
 | `crates/gk-ring-utils/` | `GkRingArc` |
+| `crates/gk-timer-wheel/` | the timers as data: the wheel, with the standard library only |
 
 - Every crate name starts with `gk-` (`docs/QA.md` Q15). A new crate goes in `crates/gk-ring-<what>/`, takes its
   versions and lints from the root `Cargo.toml`, and gets an `AGENTS.md` with a `CLAUDE.md` beside it that holds only
@@ -140,13 +142,13 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: a shutdown that gives up or panics | What is freed although it is in flight, and what the slots do not know of, such as memory of the extension? |
 | Found: `SqPoll` | An entry taken before what it needs is published; completions that are there before there is room. |
 | Found: the end behind much data | Does a stream end if the peer sends many full buffers and closes at once, on every ring? What does the kernel count over the life of an entry? |
-| Found: time limits | From when does a limit count if there is no slot yet? Is one kept that the socket had before, or got from its listener? |
+| Found: time limits | From when does a limit count if there is no slot yet? Is one kept that the socket had before, or got from its listener? Does a timer fire while its waker is exchanged, or the kernel's while it is changed? |
 | Found: the kernel tries again | What is left of a request that had to wait: its data, its place in the buffer? Compare the contents, not only the count. |
 
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
 - A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the
   fix as new code: the next round hunts it too.
-- `tests/storm.rs` of the scheduler and `tests/net_storm.rs` of the streams run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
+- `tests/storm.rs` of the scheduler, `tests/net_storm.rs` of the streams and `many_threads` of the timers run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
 - Plant faults in the changed lines, to see that a test notices each. Rebuild for each one: a copy that keeps the old file times is not
   compiled again, and the results are those of the fault before.
 - Each bug gets a line in `docs/GOTCHAS.md`. The report says what was not looked at, and what was found and not fixed.
@@ -198,6 +200,7 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   completion arrives, from the network or anywhere.
   - Wait in the kernel, on the ring, where a completion ends the wait: `Scheduler::park_timeout`, `Ring::submit_and_wait`, or
     `Ring::wait` if the queued entries were just refused. A pause after an error is such a wait too.
+  - The one thread that waits elsewhere is that of `GlobalTimer`, which has no ring (Q47).
   - `just check` refuses them through `clippy.toml`, whatever name they are imported by. Do not silence it. A crate with a `clippy.toml`
     of its own repeats the list: clippy reads only the nearest one.
 - **Breaking changes are fine** (Q38, the user's rule). Nobody depends on these crates yet: change or remove an interface when that is

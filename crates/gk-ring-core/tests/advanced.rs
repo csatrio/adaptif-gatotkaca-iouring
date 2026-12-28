@@ -16,7 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicU32, Ordering::SeqCst},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::*;
@@ -27,7 +27,7 @@ use gk_ring_core::{
         squeue::Entry,
         types::{BufRingEntry, DestinationSlot, Fd, Timespec},
     },
-    ring::{Ends, Handle, Target},
+    ring::{Completion, Ends, Handle, Target, TaskRun},
 };
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 
@@ -690,3 +690,94 @@ fn a_ring_that_asks_the_device_reads_files_and_refuses_the_rest() -> Test {
 
 /// What a read ends with on a device that cannot be asked.
 const RES_NOT_SUPPORTED: i32 = -libc::EOPNOTSUPP;
+
+#[test]
+#[cfg(kernel = "6.4")]
+fn an_alarm_goes_off_again_and_again_until_it_is_set_to_another_time() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8).timer_slot(false), ())?;
+    let owner = Log::new(());
+    let alarm = Alarm::new(&ring, owner.clone())?;
+    let slots = || {
+        let open: Vec<_> = std::iter::from_fn(|| ring.open_inbox(Log::new(())).ok()).collect();
+        let count = open.len();
+        open.into_iter().for_each(|inbox| ring.close_inbox(inbox));
+        count
+    };
+    assert_eq!(slots(), 7, "it has a slot before it is set");
+    let millis = Duration::from_millis;
+    let start = Instant::now();
+    // Set twice before the kernel hears of it: the last one counts.
+    alarm.set(millis(3_600_000))?;
+    alarm.set(millis(5))?;
+    owner.wait(&ring, 3)?;
+    assert!(start.elapsed() >= millis(15), "{:?}", start.elapsed());
+    assert!(owner.seen.borrow().iter().all(|completion| completion.res == -libc::ETIME && completion.more()));
+    // Quiet: as long as there is.
+    alarm.set(Duration::MAX)?;
+    ring.park_timeout(millis(10))?;
+    owner.seen.take();
+    ring.park_timeout(millis(30))?;
+    assert_eq!((owner.seen().len(), slots()), (0, 7), "a change says nothing, and takes nothing");
+    let start = Instant::now();
+    alarm.set(millis(5))?;
+    owner.wait(&ring, 1)?;
+    assert!(start.elapsed() >= millis(5));
+    // The shutdown has nothing to wait for.
+    let start = Instant::now();
+    drop(ring);
+    assert!(start.elapsed() < millis(500));
+    assert_eq!(kind(alarm.set(millis(5))), Some(ErrorKind::NotConnected));
+    Ok(())
+}
+
+#[test]
+#[cfg(kernel = "6.4")]
+fn an_alarm_that_was_ended_says_so_and_can_be_set_again() -> Test {
+    on_ring(|ring| {
+        let owner = Log::new(());
+        let alarm = Alarm::new(ring, owner.clone())?;
+        alarm.set(Duration::from_secs(3600))?;
+        let all = opcode::AsyncCancel2::new(gk_ring_core::io_uring::types::CancelBuilder::any().all()).build();
+        // SAFETY: no pointers and no files.
+        unsafe { one(ring, all) }?;
+        owner.wait(ring, 1)?;
+        let ended = owner.seen.take();
+        assert_eq!((ended.len(), ended[0].res, ended[0].more()), (1, -libc::ECANCELED, false));
+        alarm.set(Duration::from_millis(5))?;
+        owner.wait(ring, 2)?;
+        alarm.set(Duration::MAX)?;
+        Ok(())
+    })
+}
+
+#[test]
+#[cfg(kernel = "6.4")]
+fn an_alarm_that_goes_off_while_it_is_changed_tells_only_that() -> Test {
+    // Work of the kernel waits until it is entered: it went off, and does not know yet when to do so next. So the change finds nothing.
+    let ring = Scheduler::build(&GkRingBuilder::new().task_run(TaskRun::Deferred), ())?;
+    let owner = Log::new(());
+    let alarm = Alarm::new(&ring, owner.clone())?;
+    let millis = Duration::from_millis;
+    alarm.set(millis(5))?;
+    ring.submit()?;
+    std::thread::sleep(millis(10));
+    alarm.set(Duration::MAX)?;
+    owner.wait(&ring, 2)?;
+    let went_off = |completion: &Completion| completion.res == -libc::ETIME && completion.more();
+    assert!(owner.seen.borrow().iter().all(went_off), "{:?}", owner.seen());
+    // It is still the only one, and can be changed.
+    alarm.set(Duration::MAX)?;
+    ring.park_timeout(millis(10))?;
+    owner.seen.take();
+    ring.park_timeout(millis(20))?;
+    assert_eq!(owner.seen(), []);
+    Ok(())
+}
+
+#[test]
+#[cfg(kernel = "6.4")]
+fn no_alarm_where_the_kernel_reads_at_any_time() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().sq_poll(SqPoll::On { idle: Duration::from_millis(1) }), ())?;
+    assert_eq!(kind(Alarm::new(&ring, Log::new(()))), Some(ErrorKind::InvalidInput));
+    Ok(())
+}

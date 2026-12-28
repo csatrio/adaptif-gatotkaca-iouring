@@ -25,8 +25,9 @@ use gk_ring_core::{
     net,
     ring::{Operation, SharedFd},
 };
-use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler, TaskRun};
+use gk_ring_scheduler::{Extension, GkRingBuilder, IoPoll, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{Pool, read_file};
+use gk_ring_timers::sleep;
 
 fn build(settings: GkRingBuilder) -> io::Result<Scheduler> {
     Scheduler::build(&settings, ())
@@ -137,7 +138,7 @@ fn a_full_queue_is_submitted_only_as_often_as_allowed() -> Test {
 #[test]
 fn the_completions_say_how_much_can_be_open() -> Test {
     // The kernel rounds three up to four.
-    let ring = build(GkRingBuilder::new().entries(2).completions(3))?;
+    let ring = build(GkRingBuilder::new().entries(2).completions(3).timer_slot(false))?;
     let (_a, b) = (ring.start(Nop), ring.start(Nop));
     let inboxes = [ring.open_inbox(Log::new(()))?, ring.open_inbox(Log::new(()))?];
     assert_eq!(kind(ring.open_inbox(Log::new(()))), Some(ErrorKind::OutOfMemory));
@@ -152,6 +153,37 @@ fn the_completions_say_how_much_can_be_open() -> Test {
     assert_ne!(again, inboxes[0]);
     ring.close_inbox(inboxes[0]);
     assert_eq!(block_on(&ring, ring.start(Nop))?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_slot_is_kept_for_timers_if_there_is_one_to_spare() -> Test {
+    let slots = |settings: GkRingBuilder| {
+        let ring = build(settings)?;
+        let inboxes = std::iter::from_fn(|| ring.open_inbox(Log::new(())).ok()).count();
+        // Without a slot left, and whether or not there was one for them, timers work.
+        let start = Instant::now();
+        block_on(&ring, sleep(&*ring, Duration::from_millis(3)))?;
+        assert!(start.elapsed() >= Duration::from_millis(3));
+        Test::Ok(inboxes)
+    };
+    let new = || GkRingBuilder::new().entries(1).completions(4);
+    assert_eq!((slots(new())?, slots(new().timer_slot(false))?), (3, 4));
+    assert_eq!(slots(new().completions(1))?, 1, "the only one is for operations");
+    assert_eq!(slots(new().sq_poll(SqPoll::On { idle: Duration::from_millis(1) }))?, 4);
+    assert_eq!(slots(new().io_poll(IoPoll::Spin))?, 4);
+    Ok(())
+}
+
+#[test]
+fn a_timer_is_late_by_up_to_a_tick() -> Test {
+    // The first tick began with the ring, a moment before the time is taken.
+    for (tick, at_least) in [(Duration::from_millis(80), 60), (Duration::ZERO, 1), (Duration::from_micros(50), 1)] {
+        let ring = build(GkRingBuilder::new().timer_tick(tick))?;
+        let start = Instant::now();
+        block_on(&ring, sleep(&*ring, Duration::from_millis(1)))?;
+        assert!((at_least..at_least + 100).contains(&(start.elapsed().as_millis() as u64)), "{tick:?}: {:?}", start.elapsed());
+    }
     Ok(())
 }
 

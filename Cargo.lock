@@ -51,7 +51,9 @@ dependencies = [
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-streams",
+ "gk-ring-timers",
  "gk-ring-utils",
+ "gk-timer-wheel",
  "libc",
 ]
 
@@ -64,11 +66,28 @@ dependencies = [
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-scheduler",
+ "gk-ring-timers",
+ "libc",
+]
+
+[[package]]
+name = "gk-ring-timers"
+version = "0.1.0"
+dependencies = [
+ "gk-ring-contracts",
+ "gk-ring-core",
+ "gk-ring-scheduler",
+ "gk-ring-utils",
+ "gk-timer-wheel",
  "libc",
 ]
 
 [[package]]
 name = "gk-ring-utils"
+version = "0.1.0"
+
+[[package]]
+name = "gk-timer-wheel"
 version = "0.1.0"
 
 [[package]]

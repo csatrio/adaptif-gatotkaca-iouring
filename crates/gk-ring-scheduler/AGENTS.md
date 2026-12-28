@@ -1,15 +1,15 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, and Q36 to Q39.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 to Q39, and Q46.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
-room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/cancels.rs` what the kernel is to be asked again to cancel; `src/extension.rs` is `Extension`,
+room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/cancels.rs` what the kernel is to be asked again to cancel; `src/timers.rs` the timers of the ring; `src/extension.rs` is `Extension`,
 code at fixed points of it. It is no executor: it wakes tasks and never polls one.
 
 ## Dependencies
-`gk-ring-contracts` and `gk-ring-core`, without its features. `gk-ring-core` never depends on this crate.
+`gk-ring-contracts`, `gk-ring-core` without its features, and `gk-timer-wheel`. `gk-ring-core` never depends on this crate.
 
 ## Invariants
 - A completion is taken off the ring, or work out of the queue, before the work runs, and nothing is borrowed meanwhile: the work may
@@ -26,6 +26,10 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
   one that never comes holds nobody up.
 - `park` does not sleep while there is work, nor when it woke one that waits. Every hook that can start or drop something is called before that is looked at.
 - What is in `Cancels` limits every sleep, in `park` and in the shutdown, and is asked for in every path that submits.
+- The next timer ends every sleep of `park`: the kernel was told of it (`Told::At`), or the sleep is limited. `before_sleep` comes behind every
+  hook that can register one. Whatever goes wrong with the kernel's timer (refused, ended, changed as it went off) leads to `Told::Nothing` or
+  `Told::WentOff`, never to a time that does not hold.
+- `Wakeups::next` is never later than the first timer. It is set only after all that are due were woken, so that a panic leaves the rest due.
 - The fields of `Scheduler` are dropped in order: the ring closes before the extension goes, also after a panic. Memory
   registered with the kernel can so live in the extension. If the ring closed with something in flight, the extension is leaked
   (`Closing`), also after a panic.
@@ -48,6 +52,7 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 `tests/driving.rs`: submit, park, shutdown (rows P4 to P7, P13, P15 to P17). `tests/extension.rs`: what an extension can do.
 `tests/runtime.rs`: the same for what the driver of a runtime needs.
 `tests/line.rs`: more operations than slots. `tests/cancel.rs`: cancels that miss, and memory after a shutdown that gave up.
+`tests/timers.rs`: timers, on every kind of ring.
 `tests/faults.rs`: what happens when the kernel refuses at one moment (`common/faults.rs` of the core takes the place of `syscall`).
-`tests/storm.rs`: random work on random settings, with completions that drive the ring, hooks that panic and a kernel that refuses, checked for lost wakes, leaks and use after free; run it longer after a change to starting,
+`tests/storm.rs`: random work on random settings, with timers, completions that drive the ring, hooks that panic and a kernel that refuses, checked for lost wakes, leaks and use after free; run it longer after a change to starting,
 dropping, cancelling or shutdown: `STORM_SEEDS=40000 cargo test --release -p gk-ring-scheduler --test storm`. `tests/settings.rs`: each setting of `GkRingBuilder` changes what it says. In `src/lib.rs`: the retries, against a scripted ring.

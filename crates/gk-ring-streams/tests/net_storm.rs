@@ -376,7 +376,9 @@ fn settings(dice: &Dice) -> (GkRingBuilder, bool) {
         .pool_buffer_size(100 + dice.roll(20_000) as u32)
         .full_queue_submits([1, 8][dice.roll(2)])
         .submit_all(dice.roll(2) == 0)
-        .cancel_retry(Duration::from_millis(1));
+        .cancel_retry(Duration::from_millis(1))
+        .timer_slot(dice.roll(3) > 0)
+        .timer_tick(Duration::from_micros([1000, 100, 7][dice.roll(3)]));
     let settings = match dice.roll(6) {
         0 => settings.sq_poll(SqPoll::On { idle: Duration::from_millis(1) }),
         1 => settings.task_run(TaskRun::Immediate),
@@ -390,6 +392,7 @@ fn storm(seed: u64) -> Test {
     let dice = Dice::new(seed);
     let (settings, always_limited) = settings(&dice);
     let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let slots = free_slots(&ring);
     let faults = dice.roll(3) == 0;
     let plan = Plan { dice: dice.clone(), always_limited, faults };
     let pool = Pool::new(&ring, 3)?;
@@ -458,14 +461,8 @@ fn storm(seed: u64) -> Test {
     }
     drop(pool);
     // Every slot is free again, and the group of buffers let go.
-    let free = || {
-        let open: Vec<_> = std::iter::from_fn(|| ring.open_inbox(Log::new(())).ok()).collect();
-        let count = open.len();
-        open.into_iter().for_each(|inbox| ring.close_inbox(inbox));
-        count
-    };
-    while free() < settings.completions as usize || Pool::new(&ring, 3).is_err() {
-        assert!(start.elapsed() < Duration::from_secs(25), "{} slots are free, {settings:?}", free());
+    while free_slots(&ring) < slots || Pool::new(&ring, 3).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(25), "{} of {slots} slots are free, {settings:?}", free_slots(&ring));
         let _ = ring.park_timeout(Duration::from_millis(1));
     }
     let closing = Instant::now();
@@ -473,6 +470,13 @@ fn storm(seed: u64) -> Test {
     faults::plant(0, 0);
     assert!(closing.elapsed() < Duration::from_secs(1), "the shutdown took {:?}", closing.elapsed());
     Ok(())
+}
+
+fn free_slots(ring: &Scheduler) -> usize {
+    let open: Vec<_> = std::iter::from_fn(|| ring.open_inbox(Log::new(())).ok()).collect();
+    let count = open.len();
+    open.into_iter().for_each(|inbox| ring.close_inbox(inbox));
+    count
 }
 
 fn open_files() -> io::Result<usize> {

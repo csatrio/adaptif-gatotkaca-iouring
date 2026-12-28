@@ -16,7 +16,9 @@ gk-ring-contracts = { path = "crates/gk-ring-contracts" }
 gk-ring-core = { path = "crates/gk-ring-core", default-features = false }
 gk-ring-scheduler = { path = "crates/gk-ring-scheduler" }
 gk-ring-streams = { path = "crates/gk-ring-streams" }
+gk-ring-timers = { path = "crates/gk-ring-timers" }
 gk-ring-utils = { path = "crates/gk-ring-utils" }
+gk-timer-wheel = { path = "crates/gk-timer-wheel" }
 # Any 1.x, so that it is the same crate as that of the callers: its types are what `gk-ring-bytes` is about.
 bytes = "1"
 io-uring = "0.7.17"

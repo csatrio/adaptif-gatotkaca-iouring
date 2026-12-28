@@ -1,0 +1,20 @@
+[package]
+name = "gk-ring-timers"
+description = "Waiting for a time: on the timers of a ring, or on those of a thread that many rings share."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gk-ring-contracts.workspace = true
+gk-ring-utils.workspace = true
+gk-timer-wheel.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+gk-ring-core = { workspace = true, features = ["fs", "net"] }
+gk-ring-scheduler.workspace = true
+
+[lints]
+workspace = true

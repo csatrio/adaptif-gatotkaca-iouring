@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{Receiver, Sender, channel},
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll, RawWaker, RawWakerVTable, Wake, Waker},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -151,6 +151,20 @@ fn settle(ring: &Scheduler) -> io::Result<()> {
         }
     }
     Err(io::ErrorKind::TimedOut.into())
+}
+
+/// A waker of nobody that calls `code` each time it is cloned: what an executor may do there.
+pub fn on_clone(code: fn()) -> Waker {
+    fn clone(data: *const ()) -> RawWaker {
+        // SAFETY: `on_clone` made it of a function of this type.
+        let code: fn() = unsafe { std::mem::transmute(data) };
+        code();
+        RawWaker::new(data, &TABLE)
+    }
+    const fn nothing(_: *const ()) {}
+    static TABLE: RawWakerVTable = RawWakerVTable::new(clone, nothing, nothing, nothing);
+    // SAFETY: the data is a function, which is there for good. Any thread can call it, and nothing is to be freed.
+    unsafe { Waker::new(code as *const (), &TABLE) }
 }
 
 /// Poll once, with a waker that does nothing.

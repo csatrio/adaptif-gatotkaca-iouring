@@ -367,14 +367,15 @@ fn a_limit_ends_also_what_waits_for_a_slot() -> Test {
             Poll::Ready(())
         })
         .await;
-        // One slot is left. The timer takes it.
-        let limited = TcpStream::from_std(&ring, there.into_std().map_err(|_| Failure::missing("the only handle"))?)?;
+        // No slot is left: the last one is for the timers.
+        let there = there.into_std().map_err(|_| Failure::missing("the only handle"))?;
+        let (peer, limited) = (there.try_clone()?, TcpStream::from_std(&ring, there)?);
         limited.set_read_timeout(Some(ms(20)))?;
         let start = Instant::now();
         assert_eq!(kind(limited.read(vec![0; 1]).await.0), Some(ErrorKind::WouldBlock));
         assert!(start.elapsed() < ms(2_000));
-        // Nothing of it is left behind.
-        limited.write_all("abc").await.0?;
+        // Nothing of it is left behind. Written past the ring, as its slots are all in use.
+        io::Write::write_all(&mut &peer, b"abc")?;
         for read in reads {
             assert_eq!(read.await.0?, 1);
         }
@@ -418,7 +419,7 @@ fn a_limit_counts_from_the_call_also_while_there_is_no_slot() -> Test {
     let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(4), ())?;
     let (here, _there) = UnixStream::pair(&ring)?;
     here.set_read_timeout(Some(ms(200)))?;
-    let mut all_slots: Vec<_> = (0..4).map(|_| ring.start(Hour::new())).collect();
+    let mut all_slots: Vec<_> = (0..3).map(|_| ring.start(Hour::new())).collect();
     for hour in &mut all_slots {
         assert!(poll_once(hour).is_pending());
     }
@@ -428,8 +429,9 @@ fn a_limit_counts_from_the_call_also_while_there_is_no_slot() -> Test {
         ring.park_timeout(ms(10))?;
         assert!(poll_once(&mut read).is_pending());
     }
-    all_slots.clear();
+    // Nor does it need one to be over.
     assert_eq!(kind(in_time(&ring, read)?.0), Some(ErrorKind::WouldBlock));
+    assert!(all_slots.iter_mut().all(|hour| poll_once(hour).is_pending()));
     // From when there was a slot it would be 350.
     assert!((ms(195)..ms(320)).contains(&start.elapsed()), "{:?}", start.elapsed());
     Ok(())

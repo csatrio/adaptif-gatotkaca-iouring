@@ -144,7 +144,7 @@ fn a_quiet_chain_completes_once() -> Test {
 #[test]
 fn p14_completions_come_in_order_and_a_chain_is_never_split() -> Test {
     // As many chains at once as there are slots, and few enough completions fit that the kernel has to hold some back.
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8), ())?;
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8).timer_slot(false), ())?;
     for _ in 0..6 {
         // The queue holds four: most chains find it partly full. Split over two submits, a chain would lose its link, and
         // what follows the failure would succeed.
