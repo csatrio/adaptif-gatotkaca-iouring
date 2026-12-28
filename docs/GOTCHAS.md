@@ -6,7 +6,8 @@
 |---|---|---|
 | Parking panics with "RefCell already borrowed" when `Extension::wait` uses the ring. | The hook was called as an argument of a method on `core.borrow_mut()`, and the receiver is borrowed first. | The answer of a hook goes into a `let` before the state is borrowed. |
 | A close that the ring could not take reports success when `close(2)` failed. | The fallback dropped the `OwnedFd`, which discards the error. | `Close::rejected` calls `close(2)` itself and returns its result. |
-| After 2^24 uses of one slot, a late message to a closed inbox completed the operation that ran there, whose buffer could then be freed while the kernel used it. | The generation had 24 bits and wrapped. | An id is never used twice: 32 bits, and the slot is retired at the end (QA.md Q18). |
+| After 2^24 uses of one slot, a late message to a closed inbox completed the operation that ran there, whose buffer could then be freed while the kernel used it. | The generation had 24 bits and wrapped. | An id is never used twice: slot and generation have 56 bits together, and the slot is retired at the end (QA.md Q18). |
+| With a refused group of entries, the ring panicked with "already borrowed" while its owner was dropped. Found by a test, never released. | `fill(core.queue(entries)?)`: a call moves the function first, so the `?` dropped it, with the owner in it, before the borrow of the core ended. | What holds a value of a caller is not moved before everything that can fail is done: `let vacant = ...?;` on its own line in `Shared::start_with_room`. |
 | `park_timeout(Duration::MAX)` returned at once, so a loop around it span. | The kernel counts the seconds of a timeout with a sign, and takes 2^63 or more for a time that is over (run on Linux 7.0). | `Core::sleep` gives the kernel no timeout if the seconds do not fit an `i64` (`a_timeout_without_an_end_waits_for_the_completion`). |
 
 ## Found in the source

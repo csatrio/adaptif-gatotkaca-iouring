@@ -19,7 +19,9 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   two inside it (Q25).
 - The core retries nothing; `gk-ring-scheduler` makes room in a full queue and tries again (Q26).
 - The ring is built without the index array of the submission queue (`IORING_SETUP_NO_SQARRAY`).
-- The table of what is in flight finds and changes a slot in fewer steps (Q28): a NOP takes 129 ns instead of 147.
+- The table of what is in flight is a raw array with a slot for each entry of the completion queue (Q30): a NOP takes 123 ns, and took
+  147 with the first table.
+- Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
@@ -29,6 +31,11 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## Retired decisions
 
+- Q28 (2026-12-28, user; the design: agent): the table is built for the ordinary operation, in a `Vec` that grows, without `unsafe`.
+  Replaced by Q30 the same day.
+- A part of Q18 (2026-12-28, agent): 24 bits of an id for the slot and 32 for its generation. Q30 shares them by the size of the table.
+- A part of Q25 (2026-12-28, agent): the setting `max_in_flight`, 2^24 by default. Gone with Q30: `completions` says how much can be
+  open.
 - A sentence of Q19 (2026-12-28, agent): the core submits a full submission queue by itself. Replaced by Q26 the same day.
 - Q5 (2026-12-28, user): no executor; the ring has submit and park. Q19 keeps the first half and moves submit and park to
   `gk-ring-scheduler`.

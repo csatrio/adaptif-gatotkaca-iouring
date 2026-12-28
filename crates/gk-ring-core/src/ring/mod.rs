@@ -26,7 +26,7 @@ pub use gk_ring_contracts::{
     completion::{Completion, Completions, Ends},
     errors::{self, RingError},
     target::{AsTarget, Target},
-    work::{Steps, Wait, Work, WorkQueue},
+    work::{Place, Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
     IoUring, Submitter, opcode,
@@ -36,7 +36,7 @@ use io_uring::{
 
 #[cfg(any(feature = "fs", feature = "net"))]
 pub(crate) use self::fd::opened;
-use self::slots::{IGNORED, MAX_ENTRIES, Slots, State, Vacant, entry_user_data};
+use self::slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, entry_user_data};
 pub use self::{
     fd::{Close, SharedFd},
     op::{Op, Operation},
@@ -52,6 +52,8 @@ struct Shared {
     core: RefCell<Core>,
     /// Takes what the reaped completions leave to do, in the order they came, and is asked for room in a full queue.
     queue: Rc<dyn WorkQueue>,
+    /// Operations wait in line for a slot, or did: only the scheduler knows. While false, starting one asks nobody.
+    line: Cell<bool>,
     /// -1 once the ring is closed.
     fd: Cell<RawFd>,
     settings: GkRingBuilder,
@@ -154,25 +156,25 @@ impl Core {
 }
 
 impl Shared {
-    /// Queue `entries` and put `state` in the slot for their completions. If the queue is full, the scheduler is asked for room,
-    /// once.
+    /// Queue `entries` and have `fill` put in the slot for their completions what waits for them. If the queue is full, the
+    /// scheduler is asked for room, once.
     ///
-    /// On an error `state` is dropped after the borrow of the core is over, as a parameter is: an owner can be in it.
+    /// On an error `fill` is dropped after the borrow of the core is over, as a parameter is: an owner can be in it.
     ///
     /// # Safety
-    /// As for [`Handle::start_entries`]; what the entries need lives in `state` or in the [`Op`].
+    /// As for [`Handle::start_entries`]; what the entries need lives in the slot or in the [`Op`].
     #[inline]
-    unsafe fn start<const N: usize>(&self, entries: &[Entry; N], state: State, cancellable: bool) -> io::Result<Token> {
+    unsafe fn start<const N: usize>(&self, entries: &[Entry; N], fill: impl FnOnce(Vacant<'_>) -> Token) -> io::Result<Token> {
         let mut core = self.core.borrow_mut();
         // SAFETY: the caller's promise.
         match unsafe { core.queue(entries) } {
-            Ok(vacant) => return Ok(vacant.fill(state, cancellable)),
+            Ok(vacant) => return Ok(fill(vacant)),
             Err(RingError::QueueFull) => {}
             Err(error) => return Err(error.into()),
         }
         drop(core);
         // SAFETY: the caller's promise.
-        unsafe { self.start_with_room(entries, state, cancellable) }
+        unsafe { self.start_with_room(entries, fill) }
     }
 
     /// The rest of [`start`](Self::start) when the queue is full. Apart, so that the ordinary way stays short.
@@ -181,18 +183,34 @@ impl Shared {
     /// As for `start`.
     #[cold]
     #[inline(never)]
-    unsafe fn start_with_room<const N: usize>(&self, entries: &[Entry; N], state: State, cancellable: bool) -> io::Result<Token> {
+    unsafe fn start_with_room<const N: usize>(&self, entries: &[Entry; N], fill: impl FnOnce(Vacant<'_>) -> Token) -> io::Result<Token> {
         self.queue.make_room(self, N)?;
         let mut core = self.core.borrow_mut();
+        // On a line of its own: within the call, an error would drop `fill` before the borrow ends.
         // SAFETY: the caller's promise.
         let vacant = unsafe { core.queue(entries) }?;
-        Ok(vacant.fill(state, cancellable))
+        Ok(fill(vacant))
     }
 
+    #[inline]
     fn start_operation(&self, entry: &Entry, cancellable: bool) -> io::Result<Token> {
         // SAFETY: `Operation` is unsafe to implement: the pointers are valid while the operation lives. It lives in the
         // `Op`, then in the slot, and is leaked if neither can wait for the kernel.
-        unsafe { self.start(std::array::from_ref(entry), State::Started, cancellable) }
+        unsafe { self.start(std::array::from_ref(entry), |vacant| vacant.operation(cancellable)) }
+    }
+
+    /// Whether operations wait in line for a slot.
+    #[cold]
+    fn has_line(&self) -> bool {
+        let waits = self.line.get() && self.queue.has_line();
+        self.line.set(waits);
+        waits
+    }
+
+    /// Whether nothing but a slot is missing to start something.
+    fn lacks_slot(&self) -> bool {
+        let core = self.core.borrow();
+        core.uring.is_some() && !core.closing && core.slots.free(1) == 0
     }
 
     fn cancel(&self, token: Token) -> io::Result<()> {
@@ -235,7 +253,8 @@ pub struct Handle {
 
 impl Handle {
     /// Start an operation. It reaches the kernel when the ring is next driven. If the queue is full, the scheduler can make
-    /// room ([`WorkQueue::make_room`]).
+    /// room ([`WorkQueue::make_room`]). If every slot is in use ([`completions`](GkRingBuilder#structfield.completions)), the
+    /// operation waits in line for one from when its future is first polled ([`WorkQueue::wait_in_line`]).
     ///
     /// If it cannot be started, the future tells so: it ends with what [`Operation::rejected`] makes of the error.
     pub fn start<O: Operation>(&self, operation: O) -> Op<O> {
@@ -263,7 +282,7 @@ impl Handle {
     pub unsafe fn start_entries<const N: usize>(&self, entries: [Entry; N], ends: Ends, owner: Rc<dyn Completions>) -> io::Result<Token> {
         const { assert!(N > 0 && N <= MAX_ENTRIES, "between 1 and 127 entries can be started together") };
         // SAFETY: the caller's promise; the slot keeps the owner until the last completion.
-        unsafe { self.shared.start(&entries, State::owned(owner, N as u8, ends), true) }
+        unsafe { self.shared.start(&entries, |vacant| vacant.owned(owner, N as u8, ends)) }
     }
 
     /// Ask the kernel to stop what `token` names. Its last completion still comes, often with `ECANCELED`.
@@ -272,13 +291,14 @@ impl Handle {
     }
 
     /// Open an address for completions that no entry of this ring causes, such as messages of other rings
-    /// (`IORING_OP_MSG_RING`) with the token's [`user_data`](Token::user_data).
+    /// (`IORING_OP_MSG_RING`) with the token's [`user_data`](Token::user_data). It takes a slot until it is closed; if none is
+    /// free, it is refused with `OutOfMemory`.
     pub fn open_inbox(&self, owner: Rc<dyn Completions>) -> io::Result<Token> {
         let mut core = self.shared.core.borrow_mut();
         if core.closing || core.uring.is_none() {
             return Err(RingError::Closed.into());
         }
-        Ok(core.slots.vacant()?.fill(State::Inbox(owner), false))
+        Ok(core.slots.vacant()?.inbox(owner))
     }
 
     /// Close an inbox and let go of its owner. What still arrives for it is ignored.
@@ -332,7 +352,6 @@ pub struct Ring {
 impl Ring {
     /// Build a ring. It belongs to this thread. What completions leave to do goes to `queue`.
     pub fn build(settings: &GkRingBuilder, queue: Rc<dyn WorkQueue>) -> io::Result<Self> {
-        let slots = Slots::new(settings.max_in_flight)?;
         let mut builder = IoUring::builder();
         // Not a setting: a ring cannot leave its thread.
         builder.setup_single_issuer();
@@ -364,9 +383,17 @@ impl Ring {
         if needed.contains(&false) {
             return Err(RingError::KernelTooOld.into());
         }
+        // As many as the kernel has room for completions, which can be more than were asked for: an operation in flight always has
+        // room for its answer.
+        let slots = Slots::new(params.cq_entries());
         let fd = Cell::new(uring.as_raw_fd());
         let core = RefCell::new(Core { uring: Some(uring), closing: false, slots });
-        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, queue, fd, settings: settings.clone() }) } })
+        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, queue, line: Cell::new(false), fd, settings: settings.clone() }) } })
+    }
+
+    /// How many slots are free, counted up to `at_most`: so many operations can start before the next has to wait for one.
+    pub fn free_slots(&self, at_most: usize) -> usize {
+        self.handle.shared.core.borrow().slots.free(at_most)
     }
 
     /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back.

@@ -138,23 +138,25 @@ fn a_quiet_chain_completes_once() -> Test {
 
 #[test]
 fn p14_completions_come_in_order_and_a_chain_is_never_split() -> Test {
-    // Few enough completions fit that the kernel has to hold some back.
+    // As many chains at once as there are slots, and few enough completions fit that the kernel has to hold some back.
     let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8), ())?;
-    // The queue holds four: most chains find it partly full. Split over two submits, a chain would lose its link, and
-    // what follows the failure would succeed.
-    let owners: Vec<_> = (0..50)
-        .map(|_| {
-            let owner = Log::new(());
-            let nop = opcode::Nop::new().build();
-            let fails = opcode::Close::new(Fd(-1)).build().flags(Flags::IO_LINK);
-            // SAFETY: no pointers and no files; each entry has one completion.
-            unsafe { ring.start_entries([fails, nop.clone().flags(Flags::IO_LINK), nop], Ends::Each, owner.clone()) }?;
-            Ok(owner)
-        })
-        .collect::<io::Result<_>>()?;
-    for owner in owners {
-        owner.wait(&ring, 3)?;
-        assert_eq!(owner.seen(), [(0, -libc::EBADF, false), (1, -libc::ECANCELED, false), (2, -libc::ECANCELED, true)]);
+    for _ in 0..6 {
+        // The queue holds four: most chains find it partly full. Split over two submits, a chain would lose its link, and
+        // what follows the failure would succeed.
+        let owners: Vec<_> = (0..8)
+            .map(|_| {
+                let owner = Log::new(());
+                let nop = opcode::Nop::new().build();
+                let fails = opcode::Close::new(Fd(-1)).build().flags(Flags::IO_LINK);
+                // SAFETY: no pointers and no files; each entry has one completion.
+                unsafe { ring.start_entries([fails, nop.clone().flags(Flags::IO_LINK), nop], Ends::Each, owner.clone()) }?;
+                Ok(owner)
+            })
+            .collect::<io::Result<_>>()?;
+        for owner in owners {
+            owner.wait(&ring, 3)?;
+            assert_eq!(owner.seen(), [(0, -libc::EBADF, false), (1, -libc::ECANCELED, false), (2, -libc::ECANCELED, true)]);
+        }
     }
     Ok(())
 }
@@ -188,7 +190,7 @@ impl Drop for UsesRing {
 fn a_refused_owner_can_use_the_ring_while_it_is_dropped() -> Test {
     let settings = GkRingBuilder::new;
     let dropped = Rc::new(Cell::new(0));
-    let (limited, full) = (settings().max_in_flight(1), settings().entries(1).full_queue_submits(0));
+    let (limited, full) = (settings().entries(1).completions(1), settings().entries(1).full_queue_submits(0));
     // `inbox`: whether an inbox is refused too, which needs no room in the queue.
     for (settings, close, inbox) in [(limited, false, true), (full, false, false), (settings(), true, true)] {
         let ring = Scheduler::build(&settings, ())?;

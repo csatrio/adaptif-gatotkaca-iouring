@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::{Hour, Nop, Read, Test, Tracked, errno, pipe, poll_once};
-use gk_ring_core::ring::{GkRingBuilder, Ring, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
+use gk_ring_core::ring::{GkRingBuilder, Place, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
 
 /// Keeps the work in a list.
 #[derive(Default)]
@@ -121,6 +121,58 @@ fn a_full_queue_refuses_and_nothing_is_submitted_unasked() -> Test {
         ring.reap();
         list.run();
     }
+    Ok(())
+}
+
+#[test]
+fn without_a_line_an_operation_that_finds_no_slot_is_refused() -> Test {
+    let list = Rc::new(List::default());
+    let ring = Ring::build(&GkRingBuilder::new().entries(4).completions(4), list.clone())?;
+    let mut nops: Vec<_> = (0..4).map(|_| ring.start(Nop)).collect();
+    ring.submit()?;
+    ring.reap();
+    assert_eq!((ring.room(), ring.free_slots(9)), (4, 0), "what is done takes a slot until its future was polled");
+    let Poll::Ready(refused) = poll_once(&mut ring.start(Nop)) else { panic!("not refused") };
+    assert_eq!(refused.err().map(|error| error.kind()), Some(io::ErrorKind::OutOfMemory));
+    assert!(poll_once(&mut nops[2]).is_ready());
+    assert_eq!((ring.free_slots(9), ring.free_slots(0)), (1, 0));
+    assert!(poll_once(&mut ring.start(Nop)).is_pending());
+    Ok(())
+}
+
+/// Lets everything wait, and panics when something waits no longer.
+struct Panics;
+
+impl WorkQueue for Panics {
+    fn push(&self, work: Work) {
+        drop(work);
+    }
+
+    fn wait_in_line(&self, _place: Place, _waker: &Waker) -> Result<Place, RingError> {
+        Ok(Place::Number(7))
+    }
+
+    fn leave_line(&self, place: Place) {
+        assert_ne!(place, Place::Number(7), "on purpose");
+    }
+}
+
+#[test]
+fn a_scheduler_that_panics_frees_nothing_the_kernel_uses() -> Test {
+    let ring = Ring::build(&GkRingBuilder::new().entries(1).completions(1), Rc::new(Panics))?;
+    let first = ring.start(Nop);
+    ring.submit()?;
+    let (reader, _writer) = pipe()?;
+    let (buf, freed) = Tracked::new(16);
+    let mut read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf));
+    assert!(poll_once(&mut read).is_pending());
+    ring.reap();
+    drop(first);
+    assert_eq!(ring.free_slots(1), 1);
+    let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_once(&mut read).is_pending()));
+    assert_eq!((polled.is_err(), ring.free_slots(1)), (true, 0), "it panicked after the read had started");
+    drop(read);
+    assert!(!freed.get(), "the read is in the queue of the kernel");
     Ok(())
 }
 

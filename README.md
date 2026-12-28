@@ -38,7 +38,7 @@ let (result, buf) = fs::read_at(&ring, &file, Vec::with_capacity(4096), 0).await
 Every size, time and limit is a setting, with a default (`GkRingBuilder` documents them), and one builder can make many rings:
 
 ```rust
-let settings = GkRingBuilder::new().entries(4096).max_in_flight(100_000).shutdown_wait(Duration::from_secs(30));
+let settings = GkRingBuilder::new().entries(4096).completions(65_536).shutdown_wait(Duration::from_secs(30));
 let ring = Scheduler::build(&settings, ())?;
 ```
 

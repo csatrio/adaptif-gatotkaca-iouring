@@ -24,14 +24,12 @@ pub enum RingError {
     Closed,
     /// The submission queue has no room, also after the scheduler was asked for it. The errno `EBUSY`.
     QueueFull,
-    /// As much is in flight as the setting `max_in_flight` allows. The kind `OutOfMemory`.
+    /// Every slot of the ring is in use: as many as its completion queue has entries. The kind `OutOfMemory`.
     TooManyInFlight,
     /// An argument that cannot be right; the function called says which ones are. The kind `InvalidInput`.
     InvalidArgument,
     /// An address of a family that the crates do not know. The errno `EAFNOSUPPORT`.
     AddressFamily,
-    /// The setting `max_in_flight` is out of its range. The kind `InvalidInput`, with a text.
-    InvalidMaxInFlight,
     /// The kernel lacks something a ring needs. The kind `Unsupported`, with a text.
     KernelTooOld,
 }
@@ -44,7 +42,6 @@ impl fmt::Display for RingError {
             Self::TooManyInFlight => "too much is in flight on the io_uring ring",
             Self::InvalidArgument => "an argument is invalid",
             Self::AddressFamily => "the address family is not supported",
-            Self::InvalidMaxInFlight => "max_in_flight must be between 1 and 2^24",
             Self::KernelTooOld => "this kernel's io_uring is too old: Linux 6.13 or newer is needed",
         })
     }
@@ -61,7 +58,6 @@ impl From<RingError> for io::Error {
             RingError::TooManyInFlight => io::ErrorKind::OutOfMemory.into(),
             RingError::InvalidArgument => io::ErrorKind::InvalidInput.into(),
             RingError::AddressFamily => Self::from_raw_os_error(EAFNOSUPPORT),
-            RingError::InvalidMaxInFlight => with_text(io::ErrorKind::InvalidInput, error),
             RingError::KernelTooOld => with_text(io::ErrorKind::Unsupported, error),
         }
     }
@@ -87,7 +83,6 @@ mod tests {
             (RingError::TooManyInFlight, OutOfMemory, None, false),
             (RingError::InvalidArgument, InvalidInput, None, false),
             (RingError::AddressFamily, io::Error::from_raw_os_error(EAFNOSUPPORT).kind(), Some(EAFNOSUPPORT), false),
-            (RingError::InvalidMaxInFlight, InvalidInput, None, true),
             (RingError::KernelTooOld, Unsupported, None, true),
         ] {
             let made = io::Error::from(error);

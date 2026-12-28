@@ -13,8 +13,8 @@ use crate::work::Wait;
 /// use std::time::Duration;
 /// use gk_ring_contracts::builder::GkRingBuilder;
 ///
-/// let settings = GkRingBuilder::new().entries(256).max_in_flight(10_000).shutdown_wait(Duration::from_secs(30));
-/// assert_eq!((settings.entries, settings.max_in_flight), (256, 10_000));
+/// let settings = GkRingBuilder::new().entries(256).completions(8192).shutdown_wait(Duration::from_secs(30));
+/// assert_eq!((settings.entries, settings.completions), (256, 8192));
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -22,17 +22,20 @@ pub struct GkRingBuilder {
     /// The size of the submission queue: how many entries fit between two submits. The kernel rounds it up to a power of two.
     /// Default: 1024.
     pub entries: u32,
-    /// The size of the completion queue. The kernel refuses one smaller than the submission queue. Default: 2048, and at least
-    /// twice what the setter [`entries`](Self::entries) is given.
+    /// The size of the completion queue, and of the ring's table of what is open: each operation, started group of entries and
+    /// inbox takes one slot of it, from its start until its future returned or was dropped, its last completion came, or it was
+    /// closed. The table is made with the ring and never grows. When every slot is in use a scheduler makes operations wait for one,
+    /// and groups and inboxes are refused with `OutOfMemory`. So this is for as much as is open at once, such as a read on each of
+    /// many idle connections.
+    ///
+    /// The kernel rounds it up to a power of two, has at most 65536, and refuses one smaller than the submission queue. Default:
+    /// 2048, and at least twice what the setter [`entries`](Self::entries) is given.
     pub completions: u32,
     /// When the kernel finishes the work of completions. Default: [`TaskRun::Deferred`].
     pub task_run: TaskRun,
     /// Whether the kernel goes on with the entries behind one that it refuses. If not, they go with the next submit.
     /// Default: true.
     pub submit_all: bool,
-    /// How many operations, started groups of entries and inboxes can be open at once. One more is refused with `OutOfMemory`.
-    /// Default: 2^24, as many as there are ids for. It cannot be more, nor zero.
-    pub max_in_flight: u32,
     /// How often a scheduler submits a full submission queue to make room for an operation, before that ends with `EBUSY`. Zero:
     /// starting an operation never enters the kernel. Default: 8.
     pub full_queue_submits: u32,
@@ -64,7 +67,6 @@ impl Default for GkRingBuilder {
             completions: 2048,
             task_run: TaskRun::Deferred,
             submit_all: true,
-            max_in_flight: 1 << 24,
             full_queue_submits: 8,
             open_close_on_exec: true,
             accept_close_on_exec: true,
@@ -107,7 +109,6 @@ impl GkRingBuilder {
         completions: u32,
         task_run: TaskRun,
         submit_all: bool,
-        max_in_flight: u32,
         full_queue_submits: u32,
         open_close_on_exec: bool,
         accept_close_on_exec: bool,

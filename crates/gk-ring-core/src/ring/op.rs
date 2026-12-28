@@ -7,7 +7,11 @@ use std::{
     task::{Context, Poll, Waker, ready},
 };
 
-use gk_ring_contracts::{completion::to_result, work::Abandoned};
+use gk_ring_contracts::{
+    completion::to_result,
+    errors::RingError,
+    work::{Abandoned, Place},
+};
 use io_uring::squeue::Entry;
 
 use super::{
@@ -72,6 +76,10 @@ impl<O: Operation> Abandoned for Unawaited<O> {
 
 /// An operation in flight. The future ends when the kernel is done with it.
 ///
+/// If every slot of the ring is in use, the operation starts later: its future waits for a slot from when it is first polled. A
+/// slot is in use until the future it belongs to returned or was dropped. So a task that starts more operations than there are
+/// slots must not wait for one of the last before it polls the first.
+///
 /// Dropping it early asks the kernel to cancel the operation, the next time the ring is driven. What the operation owns is
 /// kept until the kernel is done.
 ///
@@ -87,21 +95,84 @@ pub struct Op<O: Operation> {
 enum Stage<O> {
     /// The ring has it: the slot of the token waits for the kernel, which may be using what the operation owns.
     Started(Token, O),
+    /// No slot was free: it has not started, and waits for one.
+    Held(O, Box<Held>),
     /// The entry could not be queued, which was not reported yet.
     Refused(O, io::Error),
     /// The future ended, and the operation is gone.
     Ended,
 }
 
+/// What an operation needs that waits for a slot.
+struct Held {
+    entry: Entry,
+    place: Place,
+}
+
+/// What became of an operation that waited for a slot.
+enum Turn {
+    Started(Token),
+    Waits,
+    Refused(io::Error),
+}
+
 impl<O: Operation> Op<O> {
+    #[inline]
     pub(super) fn start(shared: Rc<Shared>, mut operation: O) -> Self {
         // Code of the operation: called while the ring's state is not borrowed.
         let entry = operation.entry();
-        let stage = match shared.start_operation(&entry, O::CANCEL_ON_DROP) {
+        let stage = match shared.start_new(&entry, O::CANCEL_ON_DROP) {
             Ok(token) => Stage::Started(token, operation),
-            Err(error) => Stage::Refused(operation, error),
+            Err(error) => Self::not_started(&shared, operation, &entry, error),
         };
         Self { shared, stage }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_started(shared: &Shared, operation: O, entry: &Entry, error: io::Error) -> Stage<O> {
+        if shared.has_line() || shared.lacks_slot() {
+            Stage::Held(operation, Box::new(Held { entry: entry.clone(), place: Place::New }))
+        } else {
+            Stage::Refused(operation, error)
+        }
+    }
+
+    /// Poll an operation in flight.
+    #[inline]
+    fn poll_started(&mut self, token: Token, waker: &Waker) -> Poll<O::Output> {
+        // The operation stays in its place until the kernel is done, also if the code of a waker panics.
+        let (res, flags) = ready!(self.shared.poll(token, waker));
+        match self.end() {
+            Stage::Started(_, operation) => Poll::Ready(operation.complete(to_result(res), flags)),
+            _ => Poll::Pending,
+        }
+    }
+
+    /// Poll an operation that is not in flight. It can be after.
+    #[cold]
+    #[inline(never)]
+    fn poll_not_started(&mut self, waker: &Waker) -> Poll<O::Output> {
+        let turn = match &mut self.stage {
+            Stage::Held(_, held) => self.shared.poll_held(held, O::CANCEL_ON_DROP, waker),
+            _ => Turn::Waits,
+        };
+        match (self.end(), turn) {
+            (Stage::Held(operation, held), Turn::Started(token)) => {
+                self.stage = Stage::Started(token, operation);
+                // Code of the scheduler, which can panic: only now that the operation is kept for the kernel.
+                self.shared.queue.leave_line(held.place);
+                self.poll_started(token, waker)
+            }
+            (Stage::Held(operation, held), Turn::Waits) => {
+                self.stage = Stage::Held(operation, held);
+                Poll::Pending
+            }
+            (Stage::Held(operation, _), Turn::Refused(error)) | (Stage::Refused(operation, error), _) => {
+                Poll::Ready(operation.rejected(error))
+            }
+            _ => Poll::Pending,
+        }
     }
 
     pub(super) fn rejected(shared: Rc<Shared>, operation: O, error: io::Error) -> Self {
@@ -115,35 +186,61 @@ impl<O: Operation> Op<O> {
 }
 
 impl Shared {
-    /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there.
-    fn poll(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
-        let polled = self.core.borrow_mut().slots.poll(token, waker);
-        match polled {
-            Polled::Ready(res, flags) => Poll::Ready((res, flags)),
-            Polled::Waiting => Poll::Pending,
-            Polled::NeedsWaker => self.listen(token, waker),
+    /// Start an operation that was not refused before. It goes behind those that wait for a slot, if there are any.
+    #[inline]
+    fn start_new(&self, entry: &Entry, cancellable: bool) -> io::Result<Token> {
+        if self.line.get() && self.has_line() {
+            return Err(RingError::TooManyInFlight.into());
+        }
+        self.start_operation(entry, cancellable)
+    }
+
+    /// Start an operation that waits for a slot, or have it wait on. One that started is still in line: the caller takes it out.
+    fn poll_held(&self, held: &mut Held, cancellable: bool, waker: &Waker) -> Turn {
+        // One that waits already takes any slot it finds: that its place comes first is for the scheduler, which wakes the first.
+        if held.place != Place::New || !self.has_line() {
+            match self.start_operation(&held.entry, cancellable) {
+                Ok(token) => return Turn::Started(token),
+                Err(_) if self.lacks_slot() => {}
+                Err(error) => {
+                    self.queue.leave_line(held.place);
+                    return Turn::Refused(error);
+                }
+            }
+        }
+        match self.queue.wait_in_line(held.place, waker) {
+            Ok(place) => {
+                held.place = place;
+                self.line.set(true);
+                Turn::Waits
+            }
+            Err(error) => Turn::Refused(error.into()),
         }
     }
 
-    /// Have the task of `waker` woken by the operation of `token`.
-    #[inline(never)]
-    fn listen(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
-        // Cloning and dropping a waker is code of the executor: done while the state is not borrowed.
-        let waker = waker.clone();
-        let stored = self.core.borrow_mut().slots.set_waker(token, waker);
-        let polled = match stored {
-            Stored::First => return Poll::Pending,
-            Stored::Replaced(old) => {
-                drop(old);
-                return Poll::Pending;
-            }
-            // That code drove the ring, and the operation completed.
-            Stored::Refused(waker) => self.core.borrow_mut().slots.poll(token, &waker),
+    /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there.
+    #[inline]
+    fn poll(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
+        let first = self.core.borrow_mut().slots.poll(token, waker);
+        let polled = match first {
+            Polled::NeedsWaker if self.listen(token, waker) => return Poll::Pending,
+            // The code of the waker drove the ring, and the operation completed.
+            Polled::NeedsWaker => self.core.borrow_mut().slots.poll(token, waker),
+            polled => polled,
         };
         match polled {
             Polled::Ready(res, flags) => Poll::Ready((res, flags)),
             Polled::Waiting | Polled::NeedsWaker => Poll::Pending,
         }
+    }
+
+    /// Have the task of `waker` woken by the operation of `token`. False if there is nothing to wait for any more.
+    #[inline(never)]
+    fn listen(&self, token: Token, waker: &Waker) -> bool {
+        // Cloning and dropping a waker is code of the executor: done while the state is not borrowed.
+        let waker = waker.clone();
+        let stored = self.core.borrow_mut().slots.set_waker(token, waker);
+        !matches!(stored, Stored::Refused(_))
     }
 
     /// Keep the data of an operation whose future is dropped until the kernel is done with it, and ask for that to be soon.
@@ -166,27 +263,36 @@ impl Shared {
 impl<O: Operation> Future for Op<O> {
     type Output = O::Output;
 
+    #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<O::Output> {
-        let Stage::Started(token, _) = self.stage else {
-            return match self.end() {
-                Stage::Refused(operation, error) => Poll::Ready(operation.rejected(error)),
-                _ => Poll::Pending,
-            };
-        };
-        // The operation stays in its place until the kernel is done, also if the code of a waker panics.
-        let (res, flags) = ready!(self.shared.poll(token, cx.waker()));
-        match self.end() {
-            Stage::Started(_, operation) => Poll::Ready(operation.complete(to_result(res), flags)),
-            _ => Poll::Pending,
+        match self.stage {
+            Stage::Started(token, _) => self.poll_started(token, cx.waker()),
+            _ => self.poll_not_started(cx.waker()),
         }
     }
 }
 
 impl<O: Operation> Drop for Op<O> {
+    #[inline]
     fn drop(&mut self) {
+        // As it is for most: nothing is left to do.
+        if !matches!(self.stage, Stage::Ended) {
+            self.give_up();
+        }
+    }
+}
+
+impl<O: Operation> Op<O> {
+    /// The future is dropped before it ended.
+    #[inline(never)]
+    fn give_up(&mut self) {
         let (token, operation) = match self.end() {
             Stage::Started(token, operation) => (token, operation),
             Stage::Refused(operation, error) => return drop(operation.rejected(error)),
+            Stage::Held(operation, held) => {
+                self.shared.queue.leave_line(held.place);
+                return drop(operation.rejected(RingError::TooManyInFlight.into()));
+            }
             Stage::Ended => return,
         };
         let found = self.shared.core.borrow_mut().slots.abandon(token);

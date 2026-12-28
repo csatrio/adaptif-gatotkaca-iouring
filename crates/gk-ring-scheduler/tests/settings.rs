@@ -129,18 +129,23 @@ fn a_full_queue_is_submitted_only_as_often_as_allowed() -> Test {
 }
 
 #[test]
-fn no_more_is_open_than_allowed() -> Test {
-    let ring = build(GkRingBuilder::new().max_in_flight(2))?;
+fn the_completions_say_how_much_can_be_open() -> Test {
+    // The kernel rounds three up to four.
+    let ring = build(GkRingBuilder::new().entries(2).completions(3))?;
     let (_a, b) = (ring.start(Nop), ring.start(Nop));
-    let Poll::Ready(refused) = poll_once(&mut ring.start(Nop)) else { panic!("not refused") };
+    let inboxes = [ring.open_inbox(Log::new(()))?, ring.open_inbox(Log::new(()))?];
+    assert_eq!(kind(ring.open_inbox(Log::new(()))), Some(ErrorKind::OutOfMemory));
+    // SAFETY: no pointers and no file; the entry has one completion.
+    let refused = unsafe { ring.start_entries([opcode::Nop::new().build()], Ends::Each, Log::new(())) };
     assert_eq!(kind(refused), Some(ErrorKind::OutOfMemory));
-    assert!(ring.open_inbox(Log::new(())).is_err());
+    let mut waits = ring.start(Nop);
+    assert!(poll_once(&mut waits).is_pending(), "an operation waits instead");
+    drop(waits);
     block_on(&ring, b)?;
-    assert!(ring.open_inbox(Log::new(())).is_ok());
-    for wrong in [0, u32::MAX] {
-        let refused = Scheduler::build(&GkRingBuilder::new().max_in_flight(wrong), ());
-        assert_eq!(kind(refused), Some(ErrorKind::InvalidInput));
-    }
+    let again = ring.open_inbox(Log::new(()))?;
+    assert_ne!(again, inboxes[0]);
+    ring.close_inbox(inboxes[0]);
+    assert_eq!(block_on(&ring, ring.start(Nop))?, 0);
     Ok(())
 }
 

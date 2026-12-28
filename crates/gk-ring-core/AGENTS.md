@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q29. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27 and Q29 to Q31. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -17,6 +17,7 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
   `ETIME` of `submit_and_wait`, the answer to the caller's own timeout.
 - If the submission queue is full, `Shared::start` and `Shared::cancel` ask `WorkQueue::make_room` once, while the state is free. What does not fit
   then is refused with `EBUSY`.
+- That a woken operation starts when it is polled again is no retry of the core: the scheduler said when.
 - `gk-ring-scheduler` is a dev-dependency, to drive the ring in the tests, and never more.
 
 ## Dependencies
@@ -32,7 +33,11 @@ In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
 - No code of a caller runs while `Shared::core` is borrowed. A waker is cloned, woken and dropped, and an owner dropped, after
   the borrow ends; the answer of a caller's code goes into a `let` before it begins.
 - Memory the kernel may still use is leaked rather than freed.
-- `slots.rs` has no I/O and no `unsafe`, so that miri can run it.
+- `slots.rs` has no I/O, so that miri can run it. It is full of `unsafe`, by decision (Q30): the comment at its top says what that rests
+  on. A change to it runs `just miri-full`, and each `unsafe` block is reached by a unit test.
+- The table has a fixed size and never moves. Nothing here grows it, and nothing here keeps what does not fit (Q31): the core asks
+  `WorkQueue::wait_in_line`, and the `Op` keeps its own entry until it is polled again.
+- Between the start of an operation and the note in its `Op` that it started runs no code of a caller or of the scheduler.
 - A slot is filled right after its entries are queued (`Core::queue`), with nothing in between that can fail or run other code.
 - The bit `UNUSED` in the id of a slot is what keeps late completions out: a slot not in use always has it.
 - An `Op` keeps its operation in place until the kernel is done: polling never moves it out before, as a waker can panic.

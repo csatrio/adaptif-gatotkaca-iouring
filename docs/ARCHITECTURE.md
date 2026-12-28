@@ -18,16 +18,17 @@ there is no executor and no global state.
 | `gk-ring-contracts/src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
 | `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
-| `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it and asks for room; `Steps`, what makes room; `Wait` |
+| `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Steps`, what makes room; `Wait` |
 | `gk-ring-contracts/src/errors.rs` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun` |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
-| `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, runs under miri; `Token` |
+| `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
 | `gk-ring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
 | `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, try again, make room, park, deliver, shut down |
+| `gk-ring-scheduler/src/line.rs` | the operations that wait for a slot |
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler |
 
 ## The path of an operation
@@ -45,8 +46,10 @@ there is no executor and no global state.
 
 ## The table of what is in flight
 
-`Slots` is a `Vec` of slots of 48 bytes. A slot has its id, a state, and beside the state what lasts through several of them: the
-result and flags, whether there is a result yet, and what a cancel needs to know.
+`Slots` is one raw array of slots of 40 bytes, made with the ring and never grown or moved (QA.md Q30). It has as many slots as the
+completion queue has entries, so an ordinary operation always has room for its answer. A slot has its id, a one-byte state, what
+that state holds (a `union`: a waker, an owner, dropped data, the next free slot), and beside it what lasts through several states:
+the result and flags, whether there is a result yet, and what a cancel needs to know.
 
 | State | Means | Next |
 |---|---|---|
@@ -58,10 +61,28 @@ result and flags, whether there is a result yet, and what a cancel needs to know
 | `Owned` | entries of `start_entries`, with their owner | `Free` |
 | `Inbox` | an address for messages, with its owner | `Free` |
 
-- One comparison finds a slot: its id against that of the completion or token. A slot not in use has a bit in its id that is
-  masked out of every `user_data`, so nothing names it.
-- The free slots are a list through the table, the one used last first. The table grows only when the list is empty, and only then
-  is the limit looked at.
+- An id has the number of the slot in its lowest bits, as many as the table needs, and the generation in the rest of 56. So
+  `id & mask` is always a slot of the table, without a check of bounds, and one comparison with the whole id says whether it is the
+  right one. A slot not in use has a bit in its id that is masked out of every `user_data`, so nothing names it.
+- The free slots are a list of pointers through the table, the one used last first.
+- The state is the proof of what the `union` holds. The comment at the top of `slots.rs` has the three facts all its `unsafe` rests
+  on.
+
+## When every slot is in use
+
+The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
+
+- `Handle::start` finds no slot: the `Op` keeps the operation and its entry. When its future is first polled, the core gives the
+  waker to `WorkQueue::wait_in_line`; the default refuses the operation with `OutOfMemory`.
+- `Scheduler` keeps the line (`line.rs`). At the start of `park` and after each round of work it wakes as many as there are free slots
+  (`Ring::free_slots`), the first of the line first. A woken task polls its operation, which then takes a slot.
+- While anything waits, a new operation goes behind it. Otherwise tasks that always have more to do would take every slot that comes
+  free. One flag (`Shared::line`) keeps that question away from a ring where nothing waits.
+- Who is woken loses the place, so a task that does not come for its slot holds nobody up; the next call wakes the next one. One that
+  comes too late goes to the end.
+- `start_entries` and `open_inbox` cannot wait, as they answer at once. They take any free slot, and are refused if there is none.
+- A slot is in use until the future returned its result. A task that starts more operations than there are slots and waits for one of
+  the last before it polls the first waits for ever.
 
 ## The hooks
 
@@ -80,7 +101,7 @@ result and flags, whether there is a result yet, and what a cancel needs to know
 ## Settings
 
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
-`task_run`, `submit_all` and `max_in_flight`, and keeps the whole for `Handle::settings`. There
+`task_run` and `submit_all`, and keeps the whole for `Handle::settings`. There
 `fs` and `net` find the safety flags (Q22), and the `Scheduler` its `full_queue_submits`, `wait` and `shutdown_*` times. An `Extension` is
 given the configured `wait` and may answer another.
 
@@ -112,6 +133,14 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   flight 10 against 49; the instructions went from 651 to 99 and from 688 to 142. A full queue took 15 against 11, as the way to
   ask for room is out of line now. What succeeds is the same: a NOP 129 ns against 130, an owner 122 against 120, within noise
   (medians of three alternating runs of 9 rounds of 320,000).
+- A table of raw slots of a fixed size, starting and polling inlined, and a line for what finds no slot (QA.md Q30, Q31), against the
+  table in a `Vec` before: a NOP took 123 ns against 128 and 321 user instructions against 428, with 1000 in flight 119 against 125,
+  an owner 113 against 121, dropped at once 644 against 657, one at a time 369 against 368, where the ranges overlap (medians of seven
+  alternating runs of 9 rounds of 320,000; `io-uring` alone 92). To refuse one costs a little more: 17 ns against 14 for a full queue,
+  9 against 8 for a closed ring. 1000 operations at once on a ring of 64 took 333 ns each, against 418 when all of them had a slot (three
+  runs).
+- What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
+  waking a waker is about 2 % of the time outside the kernel (IBS samples).
 
 ## Invariants
 
@@ -122,8 +151,11 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   dropped data. Two exceptions: `Handle::with_submitter`, and `WorkQueue::push`, which only keeps the work. Using the ring
   inside either panics.
 - The work of completions is done only by the scheduler, never by a `Handle`. So nothing nests, and the order is the kernel's.
-- An id is never used twice, so a late cancel, an old `Token` or a late message reaches nothing. The id is the slot (24 bits)
-  and its generation (32 bits), and travels whole in `user_data`. A slot whose generations are used up is retired. At most
-  2^24 operations, owners and inboxes are open at once, or `max_in_flight`; after that, starting one is an error. The limit
-  counts what is open: a retired slot does not use it up.
+- An id is never used twice, so a late cancel, an old `Token` or a late message reaches nothing. The id is the slot and its
+  generation, 56 bits together, and travels whole in `user_data`. A slot whose generations are used up is retired and not replaced:
+  with 2048 slots that is after 2^45 uses of one.
+- Of the table, the slot and the state decide together what is read. Whoever takes a waker, an owner or data out of a slot changes its
+  state at once.
+- An operation that waited is noted as in flight before any code of the scheduler runs again: that code can panic, and the kernel has
+  the buffer.
 - The extension is dropped after the ring is closed, so it can own memory registered with the kernel.

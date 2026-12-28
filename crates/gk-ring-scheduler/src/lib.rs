@@ -39,6 +39,7 @@
 //! ```
 
 mod extension;
+mod line;
 
 use std::{
     cell::RefCell,
@@ -46,18 +47,25 @@ use std::{
     fmt, io,
     ops::Deref,
     rc::Rc,
+    task::Waker,
     time::{Duration, Instant},
 };
 
 pub use extension::Extension;
 pub use gk_ring_contracts::builder::{GkRingBuilder, TaskRun};
-use gk_ring_contracts::work::{Steps, Wait, Work, WorkQueue};
+use gk_ring_contracts::{
+    errors::RingError,
+    work::{Place, Steps, Wait, Work, WorkQueue},
+};
 use gk_ring_core::ring::{Handle, Ring};
+use line::Line;
 
 /// What the ring hands on.
 struct Pending {
     /// What the reaped completions leave to do, in the order they came.
     work: RefCell<VecDeque<Work>>,
+    /// The operations for which the ring had no slot.
+    line: Line,
     /// The setting of that name.
     full_queue_submits: u32,
 }
@@ -75,6 +83,18 @@ impl WorkQueue for Pending {
             }
         }
         Ok(())
+    }
+
+    fn wait_in_line(&self, place: Place, waker: &Waker) -> Result<Place, RingError> {
+        Ok(self.line.wait(place, waker))
+    }
+
+    fn leave_line(&self, place: Place) {
+        self.line.leave(place);
+    }
+
+    fn has_line(&self) -> bool {
+        self.line.len() > 0
     }
 }
 
@@ -112,6 +132,9 @@ fn unless_signal(result: io::Result<()>) -> io::Result<()> {
 /// Whoever owns it runs the loop: poll the tasks that are ready, then [`submit`](Self::submit) if some are still ready,
 /// else [`park`](Self::park). Tasks are woken from inside these calls.
 ///
+/// The ring has a fixed number of slots for what is open ([`completions`](GkRingBuilder#structfield.completions)). Operations beyond
+/// that wait here, in the order they were first polled, and their tasks are woken when slots are free.
+///
 /// Dropping it cancels what is in flight and waits for the kernel to finish, for as long as
 /// the setting [`shutdown_wait`](GkRingBuilder#structfield.shutdown_wait) says. Tasks that wait are woken
 /// and find the result. Memory the kernel might still use after that is leaked.
@@ -133,7 +156,7 @@ impl Scheduler {
 impl<X: Extension> Scheduler<X> {
     /// Build a ring and drive it with an extension; `()` is none.
     pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
-        let pending = Rc::new(Pending { work: RefCell::default(), full_queue_submits: settings.full_queue_submits });
+        let pending = Rc::new(Pending { work: RefCell::default(), line: Line::default(), full_queue_submits: settings.full_queue_submits });
         let this = Self { ring: Ring::build(settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
         Ok(this)
@@ -155,6 +178,7 @@ impl<X: Extension> Scheduler<X> {
         let result = if self.ring.needs_submit() { submit_all(&self.ring) } else { Ok(()) };
         self.ring.reap();
         self.deliver();
+        self.admit();
         self.extension.after_reap(&self.ring);
         result
     }
@@ -169,7 +193,8 @@ impl<X: Extension> Scheduler<X> {
     /// Like [`park`](Self::park), but sleep at most for `timeout`; `Duration::MAX` is no limit. That the time is over is not an
     /// error.
     pub fn park_timeout(&self, timeout: Duration) -> io::Result<()> {
-        let may_sleep = self.pending.is_empty() && self.extension.before_sleep(&self.ring);
+        // Tasks that ran since the last call can have freed slots.
+        let may_sleep = !self.admit() && self.pending.is_empty() && self.extension.before_sleep(&self.ring);
         self.extension.before_enter(&self.ring);
         if !may_sleep {
             return self.submit_queued();
@@ -187,6 +212,7 @@ impl<X: Extension> Scheduler<X> {
             result = Ok(());
         }
         self.deliver();
+        self.admit();
         self.extension.after_reap(&self.ring);
         result
     }
@@ -200,6 +226,17 @@ impl<X: Extension> Scheduler<X> {
             let Some(work) = self.pending.work.borrow_mut().pop_front() else { return };
             work.run(|waker, res| self.extension.wake(waker, res));
         }
+    }
+
+    /// Wake as many operations that wait for a slot as there are free slots. Whether there was one to wake.
+    fn admit(&self) -> bool {
+        let waiting = self.pending.line.len();
+        if waiting == 0 {
+            return false;
+        }
+        let free = self.ring.free_slots(waiting);
+        self.pending.line.wake(free);
+        free > 0
     }
 
     /// Cancel what is in flight and wait for the kernel to be done with it.
@@ -242,6 +279,8 @@ impl<X: Extension> Drop for Scheduler<X> {
         while !self.pending.is_empty() {
             self.deliver();
         }
+        // They find the ring closed.
+        self.pending.line.wake(self.pending.line.len());
     }
 }
 
@@ -294,7 +333,7 @@ mod tests {
     }
 
     fn pending(full_queue_submits: u32) -> Pending {
-        Pending { work: RefCell::default(), full_queue_submits }
+        Pending { work: RefCell::default(), line: Line::default(), full_queue_submits }
     }
 
     impl Script {

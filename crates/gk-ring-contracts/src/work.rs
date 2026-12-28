@@ -2,7 +2,10 @@
 
 use std::{io, rc::Rc, task::Waker, time::Duration};
 
-use crate::completion::{Completion, Completions};
+use crate::{
+    completion::{Completion, Completions},
+    errors::RingError,
+};
 
 /// Something a completion left to do. It runs code of a caller, so it is done while the ring's state is free.
 ///
@@ -46,8 +49,17 @@ pub trait Steps {
     fn reap(&self) -> usize;
 }
 
-/// What the ring hands on: the work it finds, and what to do when the submission queue is full. A scheduler implements it, and
-/// does the work later, in the order it came.
+/// Where an operation stands that waits for a slot of the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// It did not wait before.
+    New,
+    /// The number it was given. It can have lost its place since, because it was woken.
+    Number(u64),
+}
+
+/// What the ring hands on: the work it finds, and what to do when the submission queue is full or every slot is in use. A scheduler
+/// implements it, and does the work later, in the order it came.
 pub trait WorkQueue {
     /// Keep `work` for later. Called while the ring's state is borrowed, also while an operation is started: running the work
     /// or using the ring from here panics.
@@ -61,6 +73,26 @@ pub trait WorkQueue {
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
         let _ = (ring, entries);
         Ok(())
+    }
+
+    /// The task of `waker` polled an operation that waits for a slot, as every slot is in use or others wait already. Keep a place
+    /// in line for it, or the one it has, and wake the task once there is a free slot: it then tries to start. Returns the place.
+    /// An error refuses the operation, as this does unless implemented.
+    ///
+    /// Called while the ring's state is free.
+    fn wait_in_line(&self, place: Place, waker: &Waker) -> Result<Place, RingError> {
+        let _ = (place, waker);
+        Err(RingError::TooManyInFlight)
+    }
+
+    /// The operation of `place` started, or was dropped: it waits no longer.
+    fn leave_line(&self, place: Place) {
+        let _ = place;
+    }
+
+    /// Whether anything waits in line. While it does, a new operation goes behind it and takes no slot.
+    fn has_line(&self) -> bool {
+        false
     }
 }
 
