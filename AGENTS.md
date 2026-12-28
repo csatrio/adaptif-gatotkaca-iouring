@@ -93,7 +93,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
   `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule.
-- `Cargo.toml`: members, dependency versions, lint levels. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
+- `Cargo.toml`: members, dependency versions, lint levels. `clippy.toml`: the functions no library may call. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
 
 # Commands (`just`)
 
@@ -162,6 +162,15 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   - Every other call with `unwrap` in its name (`Rc::try_unwrap`, `GkRingArc::try_unwrap`, `unwrap_or`, `unwrap_or_else`,
     `unwrap_or_default`) never panics, and is used only with a comment directly above it, in tests too: `// UNWRAP: <why>`,
     which says what happens when there is no value. `just check` (`scripts/check_unwrap.sh`) refuses one without it.
+- **Hard rule: no `std::thread::sleep`** (Q38, the user's rule). In no crate, for no reason and no time, however short: only tests may.
+  Nor its kin: `thread::park`, `thread::park_timeout`, `libc::nanosleep` and the like. A thread that sleeps there does not wake when a
+  completion arrives, from the network or anywhere.
+  - Wait in the kernel, on the ring, where a completion ends the wait: `Scheduler::park_timeout`, `Ring::submit_and_wait`, or
+    `Ring::wait` if the queued entries were just refused. A pause after an error is such a wait too.
+  - `just check` refuses them through `clippy.toml`, whatever name they are imported by. Do not silence it. A crate with a `clippy.toml`
+    of its own repeats the list: clippy reads only the nearest one.
+- **Breaking changes are fine** (Q38, the user's rule). Nobody depends on these crates yet: change or remove an interface when that is
+  better, without a deprecated copy, and say so in the changelog.
 - **No `Option` in the ring core, unless it is a must** (Q25, the user's rule). It holds for the libraries `gk-ring-contracts`,
   `gk-ring-core` and `gk-ring-scheduler`: for fields, parameters and return types.
   - A setting has a concrete default in `GkRingBuilder`, which a setter only changes. A parameter takes a value that says it

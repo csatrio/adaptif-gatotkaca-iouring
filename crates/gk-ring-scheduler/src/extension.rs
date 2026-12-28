@@ -47,7 +47,7 @@ pub struct Round {
 /// |---|---|
 /// | `SqPoll`, `IoPoll`, more completions for multishot operations | [`settings`](Self::settings) |
 /// | registered buffers and files, `let_kernel_pick`, `max_workers` | [`attached`](Self::attached); the memory lives in the extension |
-/// | groups of buffers the kernel picks from | `register_buf_ring` in [`attached`](Self::attached); those given back are published in [`before_enter`](Self::before_enter), many at once |
+/// | groups of buffers the kernel picks from | `register_buf_ring` in [`attached`](Self::attached); those given back are handed over in [`publish`](Self::publish), many at once |
 /// | wakes from other threads by message | an inbox and its `InboxAddress` in [`attached`](Self::attached); its owner wakes the tasks |
 /// | wakes from other threads by `futex_wait` | started in [`before_sleep`](Self::before_sleep), if it is not running |
 /// | starting a multishot operation again that ended for want of buffers | [`after_reap`](Self::after_reap) |
@@ -104,11 +104,21 @@ pub trait Extension {
         Ok(())
     }
 
-    /// The ring is about to be driven and may enter the kernel, at the start of each round. Not called when a full queue is submitted
-    /// early.
+    /// The ring is about to be driven and may enter the kernel, at the start of each round. The place to start operations that are to go
+    /// along.
     fn before_enter(&self, ring: &Handle) {
         let _ = ring;
     }
+
+    /// The last thing before the kernel may be entered, every time and for whatever reason: also when a full queue is submitted while a
+    /// task starts an operation, and while the ring shuts down. Also once after [`attached`](Self::attached). The place to let the kernel see what was only written to memory it
+    /// shares, such as the buffers that were given back.
+    ///
+    /// With `SqPoll` the kernel takes entries at any time, without being entered: an operation can then come before what is only
+    /// published here. What it needs is published before it is started.
+    ///
+    /// Nothing may be started here: there can be no room for it, and making some calls this again.
+    fn publish(&self) {}
 
     /// `park` is about to sleep, before [`before_enter`](Self::before_enter). Return false if there is work: it then only
     /// submits. The place to start what will end the sleep.
@@ -192,6 +202,11 @@ impl<A: Extension, B: Extension> Extension for (A, B) {
         self.1.before_enter(ring);
     }
 
+    fn publish(&self) {
+        self.0.publish();
+        self.1.publish();
+    }
+
     fn before_sleep(&self, ring: &Handle) -> bool {
         // Both are asked: each may have something to start.
         self.0.before_sleep(ring) & self.1.before_sleep(ring)
@@ -244,6 +259,10 @@ impl<T: Extension + ?Sized> Extension for Rc<T> {
 
     fn before_enter(&self, ring: &Handle) {
         (**self).before_enter(ring);
+    }
+
+    fn publish(&self) {
+        (**self).publish();
     }
 
     fn before_sleep(&self, ring: &Handle) -> bool {

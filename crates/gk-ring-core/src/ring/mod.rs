@@ -32,7 +32,7 @@ pub use gk_ring_contracts::{
     work::{Backlog, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
-    IoUring, Submitter, opcode,
+    EnterFlags, IoUring, Submitter, opcode,
     squeue::{Entry, SubmissionQueue},
     types::{SubmitArgs, Timespec},
 };
@@ -152,8 +152,10 @@ impl Core {
         Ok(())
     }
 
-    /// Sleep until the completions `wait` asks for are there or `timeout` is over. A signal is the error `EINTR`.
-    fn sleep(&mut self, wait: Wait, timeout: Duration) -> io::Result<()> {
+    /// Sleep until the completions `wait` asks for are there or `timeout` is over, after the queued entries were handed over if
+    /// `submit` says so. A signal is the error `EINTR`.
+    #[inline]
+    fn sleep(&mut self, wait: Wait, timeout: Duration, submit: bool) -> io::Result<()> {
         // The kernel counts the seconds with a sign: it would take more than that for a time that is over.
         let limited = i64::try_from(timeout.as_secs()).is_ok();
         let timeout = Timespec::from(timeout);
@@ -165,7 +167,16 @@ impl Core {
         if limited {
             args = args.timespec(&timeout);
         }
-        match self.uring()?.submitter().submit_with_args(wait.completions.max(1) as usize, &args) {
+        let (submitter, completions) = (self.uring()?.submitter(), wait.completions.max(1));
+        let result = if submit {
+            submitter.submit_with_args(completions as usize, &args)
+        } else {
+            let flags = EnterFlags::GETEVENTS | EnterFlags::EXT_ARG;
+            // SAFETY: `SubmitArgs` is the argument that `EXT_ARG` announces, and lives as long as the call, with the time in it. No
+            // entry is submitted.
+            unsafe { submitter.enter(0, completions, flags.bits(), Some(&args)) }
+        };
+        match result {
             // The time the caller gave.
             Err(error) if error.raw_os_error() == Some(libc::ETIME) => Ok(()),
             result => result.map(drop),
@@ -487,7 +498,13 @@ impl Ring {
     /// With [`IoPoll`] and without [`SqPoll`] the kernel does not sleep but looks for completions, and does not look at `timeout`: it
     /// can return with none, at once if nothing is in flight, or later than that.
     pub fn submit_and_wait(&self, wait: Wait, timeout: Duration) -> io::Result<()> {
-        self.handle.shared.core.borrow_mut().sleep(wait, timeout)
+        self.handle.shared.core.borrow_mut().sleep(wait, timeout, true)
+    }
+
+    /// Sleep like [`submit_and_wait`](Self::submit_and_wait), but leave the queued entries where they are. For when the kernel just
+    /// refused them: this sleeps all the same, and in the kernel, so that a completion ends it.
+    pub fn wait(&self, wait: Wait, timeout: Duration) -> io::Result<()> {
+        self.handle.shared.core.borrow_mut().sleep(wait, timeout, false)
     }
 
     /// Take every completion off the queue and put what it leaves to do in the [`WorkQueue`]. Returns how many there were.

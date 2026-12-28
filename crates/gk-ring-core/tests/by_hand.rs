@@ -56,6 +56,31 @@ fn one_round() -> Test {
 }
 
 #[test]
+fn a_wait_leaves_the_queue_alone_and_ends_with_a_completion() -> Test {
+    let (ring, list) = ring()?;
+    let (reader, mut writer) = pipe()?;
+    let mut read = ring.start(Read(SharedFd::new(reader), Vec::with_capacity(4)));
+    assert!(poll_once(&mut read).is_pending());
+    ring.submit()?;
+    let _queued = ring.start(Nop);
+    let start = std::time::Instant::now();
+    ring.wait(Wait::default(), Duration::from_millis(10))?;
+    assert!(start.elapsed() >= Duration::from_millis(10));
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        io::Write::write_all(&mut writer, b"now")
+    });
+    ring.wait(Wait::default(), Duration::MAX)?;
+    assert_eq!((ring.reap(), list.run()), (1, 1), "the read, and not what is queued");
+    assert!(poll_once(&mut read).is_ready());
+    assert_eq!(ring.backlog().entries, 1);
+    common::join(thread)??;
+    ring.close();
+    assert_eq!(common::kind(ring.wait(Wait::default(), Duration::MAX)), Some(io::ErrorKind::NotConnected));
+    Ok(())
+}
+
+#[test]
 fn one_completion_at_a_time() -> Test {
     let (ring, list) = ring()?;
     assert!(matches!(ring.reap_one(), Reaped::Empty));
@@ -241,13 +266,14 @@ fn waiting_for_room_ends_when_the_thread_of_the_kernel_took_entries() -> Test {
     let idle = Duration::from_millis(50);
     let ring = Ring::build(&GkRingBuilder::new().entries(4).sq_poll(SqPoll::On { idle }), Rc::new(List::default()))?;
     for round in 0..2000 {
-        let nops = [(); 4].map(|()| ring.start(Nop));
+        // The answers of the last round came before the room of its entries was free again: some of these can be refused.
+        let mut nops = [(); 4].map(|()| ring.start(Nop));
+        let started: usize = nops.iter_mut().map(|nop| usize::from(poll_once(nop).is_pending())).sum();
         ring.submit()?;
         ring.wait_for_room()?;
         assert!(ring.room() > 0, "round {round}");
-        // For the next round: all were taken and answered.
         let mut done = 0;
-        while done < nops.len() {
+        while done < started {
             ring.submit_and_wait(Wait::default(), Duration::MAX)?;
             done += ring.reap();
         }

@@ -1,0 +1,11 @@
+# For every crate without a `clippy.toml` of its own: clippy reads only the nearest, so one of its own repeats this.
+# Never sleep outside the kernel (docs/QA.md Q38). `just check` refuses it in the libraries; tests may.
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "it sleeps over completions: wait in the ring, `Ring::wait` or `Scheduler::park_timeout`" },
+    { path = "std::thread::park", reason = "a completion does not end it: wait in the ring" },
+    { path = "std::thread::park_timeout", reason = "a completion does not end it: wait in the ring" },
+    { path = "libc::nanosleep", reason = "it sleeps over completions: wait in the ring" },
+    { path = "libc::clock_nanosleep", reason = "it sleeps over completions: wait in the ring" },
+    { path = "libc::usleep", reason = "it sleeps over completions: wait in the ring" },
+    { path = "libc::sleep", reason = "it sleeps over completions: wait in the ring" },
+]

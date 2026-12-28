@@ -46,7 +46,7 @@ use std::{
     collections::VecDeque,
     fmt, io,
     ops::Deref,
-    rc::Rc,
+    rc::{Rc, Weak},
     task::Waker,
     time::{Duration, Instant},
 };
@@ -61,7 +61,7 @@ use gk_ring_core::ring::{Handle, Ring};
 use line::Line;
 
 /// What the ring hands on.
-struct Pending {
+struct Pending<X> {
     /// What completions leave to do that were reaped where it could not be done at once, in the order they came. Mostly empty: the
     /// others stay in the queue of the ring until [`Scheduler::deliver`] takes them.
     work: RefCell<VecDeque<Work>>,
@@ -75,15 +75,23 @@ struct Pending {
     full_queue_submits: u32,
     /// The setting `sq_poll` is on: a thread of the kernel takes the entries, some time after they were submitted.
     sq_poll: bool,
+    /// To be told before a full queue is submitted. Weak, because handles can outlive the scheduler and keep this: the extension goes
+    /// with the scheduler, and may have a handle itself.
+    extension: Weak<X>,
 }
 
-impl WorkQueue for Pending {
+impl<X: Extension> WorkQueue for Pending<X> {
     fn push(&self, work: Work) {
         self.work.borrow_mut().push_back(work);
         self.early.set(true);
     }
 
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
+        if self.full_queue_submits > 0
+            && let Some(extension) = self.extension.upgrade()
+        {
+            extension.publish();
+        }
         if self.sq_poll && self.full_queue_submits > 0 {
             self.early_submits.set(self.early_submits.get().saturating_add(1));
             return wait_for_room(ring, entries);
@@ -111,7 +119,7 @@ impl WorkQueue for Pending {
     }
 }
 
-impl Pending {
+impl<X> Pending<X> {
     fn is_empty(&self) -> bool {
         self.work.borrow().is_empty()
     }
@@ -178,9 +186,9 @@ fn unless_signal(result: io::Result<()>) -> io::Result<()> {
 pub struct Scheduler<X: Extension = ()> {
     /// Closes itself when dropped, also after a panic in `Drop::drop`.
     ring: Ring,
-    pending: Rc<Pending>,
+    pending: Rc<Pending<X>>,
     /// Dropped after the ring, so it can own memory registered with it.
-    extension: X,
+    extension: Rc<X>,
 }
 
 impl Scheduler {
@@ -193,8 +201,12 @@ impl Scheduler {
 impl<X: Extension> Scheduler<X> {
     /// Build a ring and drive it with an extension; `()` is none. The extension can change the settings
     /// ([`Extension::settings`]).
-    pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
+    pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self>
+    where
+        X: 'static,
+    {
         let settings = extension.settings(settings.clone());
+        let extension = Rc::new(extension);
         let pending = Rc::new(Pending {
             work: RefCell::default(),
             early: Cell::new(false),
@@ -202,9 +214,12 @@ impl<X: Extension> Scheduler<X> {
             early_submits: Cell::new(0),
             full_queue_submits: settings.full_queue_submits,
             sq_poll: settings.sq_poll != SqPoll::Off,
+            extension: Rc::downgrade(&extension),
         });
         let this = Self { ring: Ring::build(&settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
+        // With `SqPoll` the first entry can reach the kernel without anybody entering it.
+        this.extension.publish();
         Ok(this)
     }
 
@@ -221,6 +236,7 @@ impl<X: Extension> Scheduler<X> {
     }
 
     fn submit_queued(&self) -> io::Result<()> {
+        self.extension.publish();
         let (entered, result) = if self.ring.needs_submit() { (Entered::Submit, submit_all(&self.ring)) } else { (Entered::No, Ok(())) };
         self.end_round(entered, result)
     }
@@ -234,6 +250,7 @@ impl<X: Extension> Scheduler<X> {
         result?;
         while self.extension.again(&self.ring, round) && self.ring.needs_submit() {
             self.extension.before_enter(&self.ring);
+            self.extension.publish();
             let result = submit_all(&self.ring);
             round = self.finish_round(Entered::Submit, round.repeats.saturating_add(1));
             result?;
@@ -273,6 +290,7 @@ impl<X: Extension> Scheduler<X> {
         if !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize) {
             return self.submit_queued();
         }
+        self.extension.publish();
         let mut result = unless_signal(self.ring.submit_and_wait(wait, timeout));
         self.extension.after_wait(&self.ring);
         if self.ring.completions() > 0 && matches!(&result, Err(error) if is_out_of_room(error)) {
@@ -338,32 +356,41 @@ impl<X: Extension> Scheduler<X> {
 
     /// Drive the ring for as long as the extension wants what is in flight to go on.
     fn hold(&self) {
-        let GkRingBuilder { shutdown_poll, shutdown_error_pause, .. } = *self.ring.settings();
+        let shutdown_poll = self.ring.settings().shutdown_poll;
         let start = Instant::now();
         while self.extension.hold_shutdown(&self.ring, start.elapsed()) {
-            if self.park_timeout(shutdown_poll).is_err() {
-                // Not to spin on an error that stays.
-                std::thread::sleep(shutdown_error_pause);
+            // What the kernel refuses can go later, and what is in flight goes on meanwhile. If it does not even let us wait, nothing
+            // can come any more.
+            if self.park_timeout(shutdown_poll).is_err() && self.wait(shutdown_poll).is_err() {
+                return;
             }
         }
     }
 
+    /// Sleep in the kernel until a completion is there, for at most `time`, without the entries that it just refused. Never
+    /// `thread::sleep`: that would sleep over the completion.
+    fn wait(&self, time: Duration) -> io::Result<()> {
+        unless_signal(self.ring.wait(Wait::default(), time))
+    }
+
     /// Cancel what is in flight and wait for the kernel to be done with it.
     fn drain(&self) {
-        let GkRingBuilder { shutdown_wait, shutdown_poll, shutdown_error_pause, .. } = *self.ring.settings();
+        let GkRingBuilder { shutdown_wait, shutdown_poll, .. } = *self.ring.settings();
         let start = Instant::now();
         loop {
             let left = self.ring.shut_down();
             // Not a point in time to end at: `Duration::MAX` from now is none.
             let time_left = shutdown_wait.saturating_sub(start.elapsed());
-            let finished = left == 0 || time_left.is_zero();
+            let mut finished = left == 0 || time_left.is_zero();
+            self.extension.publish();
             if finished {
                 // Messages to an inbox count as nothing in flight: this lets those that were sent come in. If it fails, they
                 // are lost with the ring.
                 let _ = submit_all(&self.ring);
-            } else if unless_signal(self.ring.submit_and_wait(Wait::default(), shutdown_poll.min(time_left))).is_err() {
-                // Not to spin on an error that stays.
-                std::thread::sleep(shutdown_error_pause.min(time_left));
+            } else {
+                // As in `hold`. What is still in flight when it does not let us wait is leaked.
+                let time = shutdown_poll.min(time_left);
+                finished = unless_signal(self.ring.submit_and_wait(Wait::default(), time)).is_err() && self.wait(time).is_err();
             }
             self.deliver();
             if finished {
@@ -445,7 +472,7 @@ mod tests {
         Script { submits: RefCell::new(submits.iter().copied().collect()), reaps: RefCell::new(reaps.iter().copied().collect()), room }
     }
 
-    fn pending(full_queue_submits: u32) -> Pending {
+    fn pending(full_queue_submits: u32) -> Pending<()> {
         Pending {
             work: RefCell::default(),
             early: Cell::new(false),
@@ -453,6 +480,7 @@ mod tests {
             early_submits: Cell::new(0),
             full_queue_submits,
             sq_poll: false,
+            extension: Weak::new(),
         }
     }
 

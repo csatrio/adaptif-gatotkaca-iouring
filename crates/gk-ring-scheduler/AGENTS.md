@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 and Q37.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, and Q36 to Q38.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
@@ -28,6 +28,8 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - The fields of `Scheduler` are dropped in order: the ring closes before the extension goes, also after a panic. Memory
   registered with the kernel can so live in the extension.
 - An extension left at its defaults costs nothing: it is a type parameter, called statically.
+- `Extension::publish` comes directly before every enter, in every path. Only `Scheduler` owns the extension; `Pending` has a `Weak`.
+- The thread sleeps only on the ring. `yield_now` in `wait_for_room` is no sleep: it waits for a thread of the kernel that is at work.
 - A new method of `Extension` is passed on by the tuple and by `Rc`: one that is forgotten there does nothing, without an error.
 - After `Extension::settings`, `build` uses only its answer.
 - Every round ends in `finish_round`, so that `after_reap` comes in any case: an extension takes back there what it noted before a sleep.

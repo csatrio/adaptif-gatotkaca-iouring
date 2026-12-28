@@ -31,3 +31,5 @@ unwrap_used = "deny"
 expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
+# Which ones: `clippy.toml`. Tests may use them, so it is `just check` that refuses them, in the libraries only (docs/QA.md Q38).
+disallowed_methods = "allow"

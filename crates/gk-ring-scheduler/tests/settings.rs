@@ -260,7 +260,7 @@ impl Extension for Doubles {
 
 #[test]
 fn the_wait_is_the_configured_one_and_an_extension_may_change_it() -> Test {
-    fn park<X: Extension>(extension: X, ready: usize) -> io::Result<Duration> {
+    fn park<X: Extension + 'static>(extension: X, ready: usize) -> io::Result<Duration> {
         let settings = GkRingBuilder::new().wait(Wait { completions: 2, at_most: Duration::ZERO });
         let ring = Scheduler::build(&settings, extension)?;
         let _nops: Vec<_> = (0..ready).map(|_| ring.start(Nop)).collect();
@@ -289,10 +289,7 @@ fn the_shutdown_waits_as_long_as_it_is_told() -> Test {
     assert!(poll_once(&mut op).is_pending());
 
     // With all the time there is, and with a sleep that is longer than the operation.
-    for settings in [
-        GkRingBuilder::new().shutdown_wait(Duration::MAX),
-        GkRingBuilder::new().shutdown_poll(Duration::MAX).shutdown_error_pause(Duration::ZERO),
-    ] {
+    for settings in [GkRingBuilder::new().shutdown_wait(Duration::MAX), GkRingBuilder::new().shutdown_poll(Duration::MAX)] {
         let ring = build(settings)?;
         let mut op = ring.start(stubborn(50));
         ring.submit()?;

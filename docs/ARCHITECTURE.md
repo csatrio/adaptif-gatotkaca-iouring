@@ -102,7 +102,7 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 | `Handle::with_submitter`, `AsTarget` | registered buffers and files, buffer rings |
 | `Handle::open_inbox` | messages from other rings |
 | `WorkQueue` and the methods of `Ring` | a scheduler |
-| `Extension`, the type parameter of `Scheduler` | the settings before the ring is built, what is registered after, before entering, before and after sleeping, how to wait and how long, how to wake, after each round and whether to have another, at shutdown and whether it is to wait |
+| `Extension`, the type parameter of `Scheduler` | the settings before the ring is built, what is registered after, before entering, before and after sleeping, how to wait and how long, how to wake, what to publish before every enter, after each round and whether to have another, at shutdown and whether it is to wait |
 
 `advanced` has the entries and registrations of these features ready-made (QA.md Q33); its documentation lists them with their
 versions of Linux. What an entry points to is the caller's to keep, as `start_entries` says. An `InboxAddress` can be made only of an
@@ -187,6 +187,11 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 
 - What the kernel may still use is never freed. It lives in the `Op`, then in the slot if the future is dropped, and is
   leaked if the ring closes before the kernel is done.
+- The thread sleeps only in the kernel, on the ring, so that a completion always ends the sleep (QA.md Q38). If the kernel refused the
+  queued entries while the ring shuts down, `Ring::wait` sleeps without them. If it refuses even that, nothing can come any more: the
+  shutdown ends, and what is in flight is leaked.
+- `Extension::publish` runs before the scheduler enters the kernel, wherever that is. For the early submit of a full queue `Pending` has
+  a `Weak` to the extension: handles that outlive the scheduler keep `Pending`, but not the extension.
 - The core decides nothing about time or order (QA.md Q19), and does each step once (Q26).
 - No foreign code runs while the state (`Shared::core`) is borrowed: not wakers (clone, wake, drop), owners, operations or
   dropped data. Two exceptions: `Handle::with_submitter`, and `WorkQueue::push`, which only keeps the work. Using the ring

@@ -69,10 +69,9 @@ pub struct GkRingBuilder {
     /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
     /// `Duration::MAX`: as long as it takes. Default: 2 s.
     pub shutdown_wait: Duration,
-    /// The longest single sleep of that wait. After it, what could not be cancelled is tried again. Default: 10 ms.
+    /// The longest single sleep of that wait, always in the kernel, where a completion ends it. After it, what the kernel did not take is
+    /// tried again. Default: 10 ms.
     pub shutdown_poll: Duration,
-    /// The pause of that wait after an error of the kernel, so as not to spin on one that stays. Default: 1 ms.
-    pub shutdown_error_pause: Duration,
 }
 
 impl Default for GkRingBuilder {
@@ -92,7 +91,6 @@ impl Default for GkRingBuilder {
             wait: Wait::default(),
             shutdown_wait: Duration::from_secs(2),
             shutdown_poll: Duration::from_millis(10),
-            shutdown_error_pause: Duration::from_millis(1),
         }
     }
 }
@@ -137,7 +135,6 @@ impl GkRingBuilder {
         wait: Wait,
         shutdown_wait: Duration,
         shutdown_poll: Duration,
-        shutdown_error_pause: Duration,
     }
 }
 

@@ -31,6 +31,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   each feature of `advanced` belongs in an extension (Q36).
 - `Extension` can hold what the source's driver does: `limit` for timers, `again` for a bounded drain, `Round` in `after_reap` and
   `Handle::backlog` for counters, `hold_shutdown` for writes that finish at the end (Q37).
+- `Extension::publish`, called before every enter of the kernel, and `Ring::wait`, which sleeps without submitting. No crate calls
+  `thread::sleep`; the setting `shutdown_error_pause` is gone (Q38).
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

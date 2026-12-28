@@ -35,7 +35,7 @@ use gk_ring_core::{
 use gk_ring_scheduler::{Extension, Round, Scheduler};
 use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 
-/// A provided buffer ring: four buffers of 16 bytes. Buffers given back are published in one go, before the next enter.
+/// A provided buffer ring: four buffers of 16 bytes. Buffers given back are published in one go, before the kernel is entered.
 struct Buffers {
     memory: *mut u8,
     data: Box<[[u8; Buffers::SIZE]]>,
@@ -90,7 +90,7 @@ impl Extension for Buffers {
         unsafe { register_buf_ring(ring, Self::GROUP, Self::COUNT, BufRingMemory::Own(memory), BufRingUse::Whole) }
     }
 
-    fn before_enter(&self, _ring: &Handle) {
+    fn publish(&self) {
         if self.published.replace(self.tail.get()) != self.tail.get() {
             // SAFETY: the memory is a buffer ring, and every entry before the tail is written.
             unsafe { BufRingEntry::publish_tail(self.memory.cast(), self.tail.get()) };
@@ -181,6 +181,72 @@ fn a_receive_starts_again_once_there_are_buffers() -> Test {
     assert_eq!(received, sent);
     assert!(stream.starts.get() > 1);
     Ok(())
+}
+
+#[test]
+fn buffers_given_back_are_there_when_a_full_queue_is_submitted_early() -> Test {
+    // Passed on by a tuple and by `Rc`; and the handle that starts knows nothing of the extension.
+    let buffers = Rc::new(Buffers::new());
+    let dynamic: Rc<dyn Extension> = buffers.clone();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4), ((), dynamic))?;
+    let handle = Handle::clone(&ring);
+    let (mut client, server) = tcp_pair()?;
+    let target = Target::Fd(server.as_raw_fd());
+    let owner = Log::new(server);
+    // SAFETY: the owner holds the socket, the extension the buffers; one last completion.
+    let receive = || unsafe { handle.start_entries([recv_multi(target, Buffers::GROUP, 0)], Ends::Each, owner.clone()) };
+    receive()?;
+    client.write_all(&[7; Buffers::SIZE * (Buffers::COUNT as usize + 2)])?;
+    // Every buffer is used, and the receive ended for want of more.
+    owner.wait(&ring, 5)?;
+    assert_eq!(owner.seen()[4], (0, -libc::ENOBUFS, true));
+    for completion in owner.seen.take().into_iter().take(4) {
+        assert_eq!(buffers.take(completion)?, [7; Buffers::SIZE]);
+    }
+    // The queue gets full behind the new receive, so it goes to the kernel before the next round.
+    receive()?;
+    let nops: Vec<_> = (0..4).map(|_| handle.start(Nop)).collect();
+    assert_eq!(buffers.published.get(), buffers.tail.get());
+    owner.wait(&ring, 2)?;
+    assert_eq!(owner.seen()[..2], [(0, 16, false); 2]);
+    drop(nops);
+    Ok(())
+}
+
+/// Keeps a handle, and tells when it is dropped.
+struct Keeps(RefCell<Option<Handle>>, Rc<Cell<bool>>);
+
+impl Extension for Keeps {
+    fn attached(&self, ring: &Handle) -> io::Result<()> {
+        self.0.replace(Some(ring.clone()));
+        Ok(())
+    }
+}
+
+impl Drop for Keeps {
+    fn drop(&mut self) {
+        self.1.set(true);
+    }
+}
+
+#[test]
+fn an_extension_goes_with_the_scheduler_whoever_has_a_handle() -> Test {
+    let gone = Rc::new(Cell::new(false));
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(1), Keeps(RefCell::default(), gone.clone()))?;
+    let handle = Handle::clone(&ring);
+    let _queued = handle.start(Nop);
+    drop(ring);
+    assert!(gone.get());
+    assert_eq!(kind(poll_ready(handle.start(Nop))?), Some(io::ErrorKind::NotConnected));
+    Ok(())
+}
+
+/// The result of an operation that is done.
+fn poll_ready<F: Future + Unpin>(mut op: F) -> Test<F::Output> {
+    match poll_once(&mut op) {
+        std::task::Poll::Ready(output) => Ok(output),
+        std::task::Poll::Pending => Err(Failure::missing("the result")),
+    }
 }
 
 /// A slot of the registered file table.
@@ -555,6 +621,7 @@ fn an_extension_may_use_the_ring_when_asked_how_to_wait() -> Test {
 }
 
 #[test]
-fn no_extension_costs_no_space() {
-    assert_eq!(size_of::<Scheduler>(), size_of::<(Ring, Rc<()>)>());
+fn a_scheduler_is_three_pointers_whatever_its_extension() {
+    assert_eq!((size_of::<Scheduler>(), size_of::<Scheduler<Buffers>>()), (24, 24));
+    assert_eq!(size_of::<Ring>(), 8);
 }

@@ -9,7 +9,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     future::poll_fn,
-    io::Write as _,
+    io::{self, Write as _},
     os::fd::AsRawFd,
     rc::Rc,
     task::{Poll, Waker},
@@ -275,6 +275,73 @@ fn what_is_marked_ends_by_itself_before_the_ring_goes() -> Test {
     let (res, other, took) = run(Duration::from_secs(3600), Duration::ZERO)?;
     assert_eq!((res, other), (-libc::ECANCELED, cancelled));
     assert!(took < millis(1000), "{took:?}");
+    Ok(())
+}
+
+/// From now on the kernel refuses each `io_uring_enter` of this thread that hands over entries, with `EAGAIN` as if it had no memory;
+/// if `waits_too`, every one. The thread should end with the test.
+fn refuse_entries(waits_too: bool) -> io::Result<()> {
+    // Where the number of the call and the lower half of its second argument are in `seccomp_data`.
+    const NUMBER: u32 = 0;
+    const TO_SUBMIT: u32 = if cfg!(target_endian = "little") { 24 } else { 28 };
+    let load = |offset| libc::sock_filter { code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16, jt: 0, jf: 0, k: offset };
+    // Skip `jt` instructions if it is equal to `k`, else `jf`.
+    let equal = |k, jt, jf| libc::sock_filter { code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16, jt, jf, k };
+    let end = |k| libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as u16, jt: 0, jf: 0, k };
+    let mut filter = [
+        load(NUMBER),
+        equal(libc::SYS_io_uring_enter as u32, 0, 2),
+        load(TO_SUBMIT),
+        equal(if waits_too { u32::MAX } else { 0 }, 0, 1),
+        end(libc::SECCOMP_RET_ALLOW),
+        end(libc::SECCOMP_RET_ERRNO | libc::EAGAIN as u32),
+    ];
+    // Another call is allowed too.
+    filter[1].jf = 2;
+    let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+    // SAFETY: plain calls; the kernel copies the program, which lives as long as they do.
+    let set = unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+            && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const program) == 0
+    };
+    if set { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[test]
+fn a_shutdown_that_the_kernel_refuses_entries_sleeps_until_the_completion() -> Test {
+    // What became of a marked timer of 50 ms, and how long the shutdown took. On a thread of its own, for the filter.
+    let run = |patience: Duration, waits_too: bool| {
+        join(std::thread::spawn(move || {
+            let marked = Rc::new(Cell::new(1));
+            // Any sleep that a completion does not end is far too long.
+            let settings = GkRingBuilder::new().entries(8).shutdown_poll(Duration::from_secs(5)).shutdown_wait(Duration::MAX);
+            let ring = Scheduler::build(&settings, Finish { marked: marked.clone(), patience })?;
+            let owner = Rc::new(Marked { marked, time: Timespec::from(millis(50)), res: Cell::new(0) });
+            let timer = opcode::Timeout::new(&raw const owner.time).build();
+            // SAFETY: the owner holds the time; one completion.
+            let token = unsafe { ring.start_entries([timer], Ends::Each, owner.clone()) }?;
+            ring.submit()?;
+            // An entry that waits in the queue for good, so that every submit is refused.
+            ring.cancel(token)?;
+            refuse_entries(waits_too)?;
+            assert_eq!(errno(ring.submit()), Some(libc::EAGAIN));
+            let start = Instant::now();
+            drop(ring);
+            Test::Ok((owner.res.get(), start.elapsed()))
+        }))?
+    };
+    // While it cancels, and while the extension holds it.
+    for patience in [Duration::ZERO, Duration::MAX] {
+        let (res, took) = run(patience, false)?;
+        assert_eq!(res, -libc::ETIME, "the cancel never got there");
+        assert!((40..2000).contains(&took.as_millis()), "{took:?}");
+    }
+    // Without a way to wait nothing can come: it gives up instead of spinning for ever, and leaks what is in flight.
+    for patience in [Duration::ZERO, Duration::MAX] {
+        let (res, took) = run(patience, true)?;
+        assert_eq!(res, 0);
+        assert!(took < millis(2000), "{took:?}");
+    }
     Ok(())
 }
 
