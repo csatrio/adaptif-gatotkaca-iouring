@@ -1,14 +1,15 @@
 //! The table of what is in flight, and what each completion means for it. No I/O and no foreign code: whatever may run code
 //! of a caller (a waker, an owner, dropped data) is handed out as [`Work`], to be run once the table is not borrowed.
 
-use std::{io, rc::Rc, task::Waker};
+use std::{rc::Rc, task::Waker};
 
 use super::hooks::{Completion, Completions, Ends, F_MORE, Token, more};
 
-// `user_data`: the slot in bits 0..32, its generation in 32..56, the entry in 56..63. Bit 63 marks what belongs to no slot.
-const GENERATION_SHIFT: u32 = 32;
-const GENERATION_MASK: u32 = (1 << 24) - 1;
+// `user_data`: the slot in bits 0..24, its generation in 24..56, the entry in 56..63. Bit 63 marks what belongs to no slot.
+// A slot and generation are used together only once: a late completion or an old token never names something newer.
+const GENERATION_SHIFT: u32 = 24;
 const ENTRY_SHIFT: u32 = 56;
+const MAX_SLOTS: usize = 1 << GENERATION_SHIFT;
 /// The most entries that can be started together.
 pub(super) const MAX_ENTRIES: usize = 127;
 /// The `user_data` of an entry whose completion nobody looks at.
@@ -17,6 +18,11 @@ pub(super) const IGNORED: u64 = u64::MAX;
 /// The token of what is in slot `index` now.
 fn token(index: u32, generation: u32) -> Token {
     Token(u64::from(generation) << GENERATION_SHIFT | u64::from(index))
+}
+
+/// The index of the slot `user_data` names.
+fn index(user_data: u64) -> u32 {
+    user_data as u32 % MAX_SLOTS as u32
 }
 
 /// The `user_data` of entry number `entry` of `token`.
@@ -97,26 +103,28 @@ pub(super) struct Slots {
 }
 
 impl Slots {
-    fn insert(&mut self, state: State) -> io::Result<Token> {
-        let index = match self.free.pop() {
-            Some(index) => index,
-            None => {
-                let index = u32::try_from(self.slots.len()).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-                self.slots.push(Slot { generation: 0, cancelled: false, state: State::Free });
-                index
-            }
-        };
+    /// Whether something can be inserted. Asked first, so that a refused owner is still the caller's.
+    pub(super) fn has_room(&self) -> bool {
+        !self.free.is_empty() || self.slots.len() < MAX_SLOTS
+    }
+
+    fn insert(&mut self, state: State) -> Token {
+        let index = self.free.pop().unwrap_or_else(|| {
+            assert!(self.slots.len() < MAX_SLOTS, "`has_room` was not asked");
+            self.slots.push(Slot { generation: 0, cancelled: false, state: State::Free });
+            self.slots.len() as u32 - 1
+        });
         let slot = &mut self.slots[index as usize];
         slot.cancelled = false;
         slot.state = state;
-        Ok(token(index, slot.generation))
+        token(index, slot.generation)
     }
 
-    pub(super) fn insert_operation(&mut self, cancellable: bool) -> io::Result<Token> {
+    pub(super) fn insert_operation(&mut self, cancellable: bool) -> Token {
         self.insert(State::Running { waker: None, first: None, cancellable })
     }
 
-    pub(super) fn insert_owned(&mut self, owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> io::Result<Token> {
+    pub(super) fn insert_owned(&mut self, owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> Token {
         let left = match ends {
             Ends::Each => entries,
             Ends::Once => 1,
@@ -124,7 +132,7 @@ impl Slots {
         self.insert(State::Owned { owner, entries, left })
     }
 
-    pub(super) fn insert_inbox(&mut self, owner: Rc<dyn Completions>) -> io::Result<Token> {
+    pub(super) fn insert_inbox(&mut self, owner: Rc<dyn Completions>) -> Token {
         self.insert(State::Inbox(owner))
     }
 
@@ -133,16 +141,19 @@ impl Slots {
         if user_data >> 63 != 0 {
             return None;
         }
-        let generation = (user_data >> GENERATION_SHIFT) as u32 & GENERATION_MASK;
-        self.slots.get_mut(user_data as u32 as usize).filter(|slot| slot.generation == generation && !matches!(slot.state, State::Free))
+        let generation = (user_data >> GENERATION_SHIFT) as u32;
+        self.slots.get_mut(index(user_data) as usize).filter(|slot| slot.generation == generation && !matches!(slot.state, State::Free))
     }
 
     /// Free the slot of `token` and hand out its state.
     fn release(&mut self, token: Token) -> State {
-        let index = token.0 as u32;
+        let index = index(token.0);
         let slot = &mut self.slots[index as usize];
-        slot.generation = (slot.generation + 1) & GENERATION_MASK;
-        self.free.push(index);
+        // A slot whose generations are used up is never used again.
+        if let Some(next) = slot.generation.checked_add(1) {
+            slot.generation = next;
+            self.free.push(index);
+        }
         std::mem::replace(&mut slot.state, State::Free)
     }
 
@@ -358,7 +369,7 @@ mod tests {
     #[test]
     fn a_result_is_handed_out_once_and_wakes_the_last_task_that_asked() {
         let mut slots = Slots::default();
-        let token = slots.insert_operation(true).unwrap();
+        let token = slots.insert_operation(true);
         let (first, second) = (Arc::new(Count::default()), Arc::new(Count::default()));
         let (a, b) = (Waker::from(first.clone()), Waker::from(second.clone()));
         assert!(matches!(slots.poll(token, &a), Polled::NeedsWaker));
@@ -380,7 +391,7 @@ mod tests {
     #[test]
     fn the_first_result_counts_and_the_last_completion_ends() {
         let mut slots = Slots::default();
-        let token = slots.insert_operation(true).unwrap();
+        let token = slots.insert_operation(true);
         assert!(slots.complete(token.0, 100, MORE).is_none());
         assert!(matches!(slots.poll(token, Waker::noop()), Polled::NeedsWaker));
         assert!(slots.complete(token.0, 0, 0).is_none());
@@ -390,7 +401,7 @@ mod tests {
     #[test]
     fn dropped_data_lives_until_the_last_completion() {
         let mut slots = Slots::default();
-        let token = slots.insert_operation(true).unwrap();
+        let token = slots.insert_operation(true);
         let (boxed, discarded, alive) = data();
         assert!(matches!(slots.abandon(token, boxed), Dropped::Kept { waker: None, cancel: true }));
         run(slots.complete(token.0, 5, MORE));
@@ -402,12 +413,12 @@ mod tests {
     #[test]
     fn dropping_says_when_a_cancel_makes_sense() {
         let mut slots = Slots::default();
-        let never = slots.insert_operation(false).unwrap();
+        let never = slots.insert_operation(false);
         assert!(matches!(slots.abandon(never, data().0), Dropped::Kept { cancel: false, .. }));
-        let half = slots.insert_operation(true).unwrap();
+        let half = slots.insert_operation(true);
         assert!(slots.complete(half.0, 1, MORE).is_none());
         assert!(matches!(slots.abandon(half, data().0), Dropped::Kept { cancel: false, .. }));
-        let done = slots.insert_operation(true).unwrap();
+        let done = slots.insert_operation(true);
         assert!(slots.complete(done.0, -9, 0).is_none());
         assert!(matches!(slots.abandon(done, data().0), Dropped::Done(_, -9, 0)));
         run(slots.complete(never.0, 0, 0));
@@ -417,11 +428,11 @@ mod tests {
     #[test]
     fn a_stale_token_reaches_nothing() {
         let mut slots = Slots::default();
-        let old = slots.insert_operation(true).unwrap();
+        let old = slots.insert_operation(true);
         assert!(slots.complete(old.0, 1, 0).is_none());
         assert!(matches!(slots.poll(old, Waker::noop()), Polled::Ready(1, 0)));
-        let new = slots.insert_operation(true).unwrap();
-        assert_eq!(new.0 as u32, old.0 as u32, "the slot is used again");
+        let new = slots.insert_operation(true);
+        assert_eq!(index(new.0), index(old.0), "the slot is used again");
         assert!(slots.complete(old.0, 2, 0).is_none());
         assert_eq!((slots.cancel_count(old), slots.cancel_count(new)), (0, 1));
         assert!(slots.complete(IGNORED, 3, 0).is_none());
@@ -432,7 +443,7 @@ mod tests {
     fn an_owner_hears_of_every_completion_and_of_the_last_one() {
         let mut slots = Slots::default();
         let log = Rc::new(Log::default());
-        let token = slots.insert_owned(log.clone(), 2, Ends::Each).unwrap();
+        let token = slots.insert_owned(log.clone(), 2, Ends::Each);
         for (entry, res, flags) in [(0, 1, MORE), (1, 2, 0), (0, 3, MORE), (0, 4, 0)] {
             run(slots.complete(entry_user_data(token, entry), res, flags));
         }
@@ -445,7 +456,7 @@ mod tests {
     fn a_quiet_chain_ends_with_its_one_completion() {
         let mut slots = Slots::default();
         let log = Rc::new(Log::default());
-        let token = slots.insert_owned(log.clone(), 3, Ends::Once).unwrap();
+        let token = slots.insert_owned(log.clone(), 3, Ends::Once);
         assert_eq!(slots.cancel_count(token), 3);
         run(slots.complete(entry_user_data(token, 1), -5, 0));
         assert_eq!(log.0.borrow()[..], [Completion { res: -5, flags: 0, entry: 1, last: true }]);
@@ -456,7 +467,7 @@ mod tests {
     fn an_inbox_stays_open_until_it_is_closed() {
         let mut slots = Slots::default();
         let log = Rc::new(Log::default());
-        let token = slots.insert_inbox(log.clone()).unwrap();
+        let token = slots.insert_inbox(log.clone());
         run(slots.complete(token.0, 1, 0));
         run(slots.complete(token.0, 2, 0));
         assert_eq!(slots.in_flight().0, 0, "the kernel owes it nothing");
@@ -465,15 +476,47 @@ mod tests {
         assert_eq!((log.0.borrow().len(), Rc::strong_count(&log)), (2, 1));
     }
 
+    #[test]
+    fn a_late_message_to_a_closed_inbox_never_completes_an_operation() {
+        let mut slots = Slots::default();
+        let inbox = slots.insert_inbox(Rc::new(Log::default()));
+        drop(slots.close_inbox(inbox));
+        // Where a generation of 24 bits would be that of the inbox again, and where one of 32 bits ends.
+        for generation in [1, 1 << 24, u32::MAX] {
+            slots.slots[0].generation = generation;
+            let running = slots.insert_operation(true);
+            assert_eq!(running.0, u64::from(generation) << 24, "in the slot of the inbox");
+            assert!(slots.complete(inbox.0, 42, 0).is_none());
+            assert!(matches!(slots.poll(running, Waker::noop()), Polled::NeedsWaker));
+            slots.withdraw(running);
+        }
+    }
+
+    #[test]
+    fn a_slot_is_given_up_when_its_generations_are_used_up() {
+        let mut slots = Slots::default();
+        slots.insert_operation(true);
+        slots.slots[0].generation = u32::MAX;
+        let last = token(0, u32::MAX);
+        assert_eq!(slots.cancel_count(last), 1);
+        assert!(slots.complete(entry_user_data(last, 126), 7, 0).is_none());
+        assert!(matches!(slots.poll(last, Waker::noop()), Polled::Ready(7, 0)));
+        let next = slots.insert_operation(true);
+        assert_eq!(next, token(1, 0), "a new slot");
+        assert!(slots.complete(last.0, 8, 0).is_none());
+        assert_eq!((slots.cancel_count(last), slots.cancel_count(next)), (0, 1));
+        assert_eq!(slots.in_flight(), (1, vec![next]));
+    }
+
     // Leaks on purpose, which miri reports.
     #[cfg_attr(miri, ignore)]
     #[test]
     fn closing_never_frees_what_the_kernel_may_use() {
         let mut slots = Slots::default();
         let log = Rc::new(Log::default());
-        let running = slots.insert_operation(true).unwrap();
-        let (dropped, owned) = (slots.insert_operation(true).unwrap(), slots.insert_owned(log.clone(), 1, Ends::Each).unwrap());
-        let inbox = slots.insert_inbox(log.clone()).unwrap();
+        let running = slots.insert_operation(true);
+        let (dropped, owned) = (slots.insert_operation(true), slots.insert_owned(log.clone(), 1, Ends::Each));
+        let inbox = slots.insert_inbox(log.clone());
         let (boxed, discarded, alive) = data();
         slots.abandon(dropped, boxed);
         assert_eq!(slots.in_flight(), (3, vec![running, dropped, owned]));

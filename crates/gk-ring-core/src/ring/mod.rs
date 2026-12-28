@@ -124,8 +124,15 @@ impl Core {
         Err(io::Error::from_raw_os_error(libc::EBUSY))
     }
 
+    /// Whether something new can be started.
     fn open(&self) -> io::Result<()> {
-        if self.closing { Err(closed()) } else { Ok(()) }
+        if self.closing {
+            Err(closed())
+        } else if !self.slots.has_room() {
+            Err(io::Error::new(io::ErrorKind::OutOfMemory, "too much is in flight on the io_uring ring"))
+        } else {
+            Ok(())
+        }
     }
 
     fn cancel(&mut self, token: Token) -> io::Result<()> {
@@ -159,7 +166,7 @@ impl Shared {
     fn start_operation(&self, entry: Entry, cancellable: bool) -> io::Result<Token> {
         let mut core = self.core.borrow_mut();
         core.open()?;
-        let token = core.slots.insert_operation(cancellable)?;
+        let token = core.slots.insert_operation(cancellable);
         // SAFETY: `Operation` is unsafe to implement: the pointers are valid while the operation lives. It lives in the
         // `Op`, then in the slot, and is leaked if neither can wait for the kernel.
         let pushed = unsafe { core.push(&[entry.user_data(token.0)]) };
@@ -217,7 +224,7 @@ impl Handle {
         const { assert!(N > 0 && N <= MAX_ENTRIES, "between 1 and 127 entries can be started together") };
         let mut core = self.shared.core.borrow_mut();
         core.open()?;
-        let token = core.slots.insert_owned(owner, N as u8, ends)?;
+        let token = core.slots.insert_owned(owner, N as u8, ends);
         for (number, entry) in entries.iter_mut().enumerate() {
             entry.set_user_data(entry_user_data(token, number));
         }
@@ -242,7 +249,7 @@ impl Handle {
     pub fn open_inbox(&self, owner: Rc<dyn Completions>) -> io::Result<Token> {
         let mut core = self.shared.core.borrow_mut();
         core.open()?;
-        core.slots.insert_inbox(owner)
+        Ok(core.slots.insert_inbox(owner))
     }
 
     /// Close an inbox and let go of its owner. What still arrives for it is ignored.

@@ -6,6 +6,7 @@
 |---|---|---|
 | `Ring::park` panics with "RefCell already borrowed" when `Extension::wait` uses the ring. | The hook was called as an argument of a method on `core.borrow_mut()`, and the receiver is borrowed first. | The answer of a hook goes into a `let` before the state is borrowed. |
 | A close that the ring could not take reports success when `close(2)` failed. | The fallback dropped the `OwnedFd`, which discards the error. | `Close::rejected` calls `close(2)` itself and returns its result. |
+| After 2^24 uses of one slot, a late message to a closed inbox completed the operation that ran there, whose buffer could then be freed while the kernel used it. | The generation had 24 bits and wrapped. | An id is never used twice: 32 bits, and the slot is retired at the end (QA.md Q18). |
 
 ## Found in the source
 

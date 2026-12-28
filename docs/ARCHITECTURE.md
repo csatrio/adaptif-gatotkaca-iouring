@@ -59,5 +59,7 @@ and per empty read of `/dev/zero` (which also counts the file), as the median of
 - No foreign code runs while the state (`Shared::core`) is borrowed: not wakers (clone, wake, drop), owners, operations or
   dropped data. `Handle::with_submitter` is the one exception, and using the ring inside it panics.
 - Completions are delivered only by the `Ring`, never by a `Handle`. So nothing nests, and the order is the kernel's.
-- A slot number is used again only with another generation, so a late cancel or an old `Token` reaches nothing.
+- An id is never used twice, so a late cancel, an old `Token` or a late message reaches nothing. The id is the slot (24 bits)
+  and its generation (32 bits), and travels whole in `user_data`. A slot whose generations are used up is retired. At most
+  2^24 operations, owners and inboxes are open at once; after that, starting one is an error.
 - The extension is dropped after the ring is closed, so it can own memory registered with the kernel.
