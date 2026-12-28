@@ -1,10 +1,11 @@
 //! The table of what is in flight, and what each completion means for it. No I/O and no foreign code: whatever may run code
 //! of a caller (a waker, an owner, dropped data) is handed out as [`Work`], to be run once the table is not borrowed.
 
-use std::{io, rc::Rc, task::Waker};
+use std::{rc::Rc, task::Waker};
 
 use gk_ring_contracts::{
     completion::{Completion, Completions, Ends, F_MORE, more},
+    errors::RingError,
     work::{Abandoned, Work},
 };
 
@@ -138,15 +139,15 @@ pub(super) struct Slots {
 
 impl Slots {
     /// A table for at most `limit` at once.
-    pub(super) fn new(limit: u32) -> io::Result<Self> {
+    pub(super) fn new(limit: u32) -> Result<Self, RingError> {
         if !(1..=MAX_SLOTS).contains(&limit) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "max_in_flight must be between 1 and 2^24"));
+            return Err(RingError::InvalidMaxInFlight);
         }
         Ok(Self { slots: Vec::new(), free: END, retired: 0, limit: limit as usize })
     }
 
     /// Room for one more, or an error if as much is in use as may be.
-    pub(super) fn vacant(&mut self) -> io::Result<Vacant<'_>> {
+    pub(super) fn vacant(&mut self) -> Result<Vacant<'_>, RingError> {
         // A free slot is always within the limit: apart from the retired ones, there are never more slots than that.
         if self.free == END {
             self.grow()?;
@@ -156,10 +157,10 @@ impl Slots {
 
     /// Add a slot, when none is free.
     #[cold]
-    fn grow(&mut self) -> io::Result<()> {
+    fn grow(&mut self) -> Result<(), RingError> {
         let index = self.slots.len() as u32;
         if self.slots.len() - self.retired >= self.limit || index >= MAX_SLOTS {
-            return Err(io::Error::new(io::ErrorKind::OutOfMemory, "too much is in flight on the io_uring ring"));
+            return Err(RingError::TooManyInFlight);
         }
         let (id, state) = (u64::from(index) | UNUSED, State::Free { next: END });
         self.slots.push(Slot { id, state, res: 0, flags: 0, has_result: false, cancellable: false, cancelled: false });
@@ -343,6 +344,17 @@ impl Slots {
     }
 }
 
+impl State {
+    /// Of entries that `owner` hears of.
+    pub(super) fn owned(owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> Self {
+        let left = match ends {
+            Ends::Each => entries,
+            Ends::Once => 1,
+        };
+        Self::Owned { owner, entries, left }
+    }
+}
+
 impl Slot {
     /// Whether an operation is in flight whose future lives.
     fn awaited(&self) -> bool {
@@ -365,23 +377,8 @@ impl Vacant<'_> {
         Token(self.slot.id & !UNUSED)
     }
 
-    pub(super) fn operation(self, cancellable: bool) -> Token {
-        self.fill(State::Started, cancellable)
-    }
-
-    pub(super) fn owned(self, owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> Token {
-        let left = match ends {
-            Ends::Each => entries,
-            Ends::Once => 1,
-        };
-        self.fill(State::Owned { owner, entries, left }, true)
-    }
-
-    pub(super) fn inbox(self, owner: Rc<dyn Completions>) -> Token {
-        self.fill(State::Inbox(owner), false)
-    }
-
-    fn fill(self, state: State, cancellable: bool) -> Token {
+    /// Put `state` in: that of an operation, of entries with an owner, or of an inbox.
+    pub(super) fn fill(self, state: State, cancellable: bool) -> Token {
         let token = self.token();
         let Self { slot, free } = self;
         // Always: the slot is from the list of free ones.
@@ -407,6 +404,21 @@ mod tests {
     };
 
     use super::*;
+
+    /// What is put in, by the short names of the tests.
+    impl Vacant<'_> {
+        fn operation(self, cancellable: bool) -> Token {
+            self.fill(State::Started, cancellable)
+        }
+
+        fn owned(self, owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> Token {
+            self.fill(State::owned(owner, entries, ends), true)
+        }
+
+        fn inbox(self, owner: Rc<dyn Completions>) -> Token {
+            self.fill(State::Inbox(owner), false)
+        }
+    }
 
     const MORE: u32 = 1 << 1;
 
@@ -466,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn a_result_is_handed_out_once_and_wakes_the_last_task_that_asked() -> io::Result<()> {
+    fn a_result_is_handed_out_once_and_wakes_the_last_task_that_asked() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let token = slots.vacant()?.operation(true);
         let (first, second) = (Arc::new(Count::default()), Arc::new(Count::default()));
@@ -489,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_result_counts_and_the_last_completion_ends() -> io::Result<()> {
+    fn the_first_result_counts_and_the_last_completion_ends() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let token = slots.vacant()?.operation(true);
         assert!(complete(&mut slots, token.0, 100, MORE).is_empty());
@@ -500,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn dropped_data_lives_until_the_last_completion() -> io::Result<()> {
+    fn dropped_data_lives_until_the_last_completion() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let token = slots.vacant()?.operation(true);
         let (boxed, discarded, alive) = data();
@@ -514,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_says_when_a_cancel_makes_sense() -> io::Result<()> {
+    fn dropping_says_when_a_cancel_makes_sense() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let never = slots.vacant()?.operation(false);
         assert!(matches!(slots.keep(never, data().0), Ok((_, false))));
@@ -532,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_token_reaches_nothing() -> io::Result<()> {
+    fn a_stale_token_reaches_nothing() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let old = slots.vacant()?.operation(true);
         assert!(complete(&mut slots, old.0, 1, 0).is_empty());
@@ -547,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_hears_of_every_completion_and_of_the_last_one() -> io::Result<()> {
+    fn an_owner_hears_of_every_completion_and_of_the_last_one() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let token = slots.vacant()?.owned(log.clone(), 2, Ends::Each);
@@ -561,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_chain_ends_with_its_one_completion() -> io::Result<()> {
+    fn a_quiet_chain_ends_with_its_one_completion() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let token = slots.vacant()?.owned(log.clone(), 3, Ends::Once);
@@ -573,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn an_inbox_stays_open_until_it_is_closed() -> io::Result<()> {
+    fn an_inbox_stays_open_until_it_is_closed() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let token = slots.vacant()?.inbox(log.clone());
@@ -587,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn a_late_message_to_a_closed_inbox_never_completes_an_operation() -> io::Result<()> {
+    fn a_late_message_to_a_closed_inbox_never_completes_an_operation() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let inbox = slots.vacant()?.inbox(Rc::new(Log::default()));
         drop(slots.close_inbox(inbox));
@@ -604,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_is_given_up_when_its_generations_are_used_up() -> io::Result<()> {
+    fn a_slot_is_given_up_when_its_generations_are_used_up() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let first = slots.vacant()?.operation(true);
         free(&mut slots, first);
@@ -627,11 +639,11 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_counts_what_is_open_and_not_what_was_given_up() -> io::Result<()> {
+    fn the_limit_counts_what_is_open_and_not_what_was_given_up() -> Result<(), RingError> {
         let mut slots = Slots::new(2)?;
         for _ in 0..5 {
             let (a, b) = (slots.vacant()?.operation(true), slots.vacant()?.inbox(Rc::new(Log::default())));
-            assert_eq!(slots.vacant().err().map(|error| error.kind()), Some(io::ErrorKind::OutOfMemory));
+            assert_eq!(slots.vacant().err(), Some(RingError::TooManyInFlight));
             free(&mut slots, a);
             assert!(slots.vacant().is_ok());
             drop(slots.close_inbox(b));
@@ -640,14 +652,14 @@ mod tests {
         }
         assert!(slots.retired >= 2);
         for wrong in [0, MAX_SLOTS + 1] {
-            assert_eq!(Slots::new(wrong).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
+            assert_eq!(Slots::new(wrong).err(), Some(RingError::InvalidMaxInFlight));
         }
         assert!(Slots::new(MAX_SLOTS).is_ok());
         Ok(())
     }
 
     #[test]
-    fn free_slots_are_used_again_the_last_one_first() -> io::Result<()> {
+    fn free_slots_are_used_again_the_last_one_first() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let [a, b, c] = [slots.vacant()?.operation(true), slots.vacant()?.operation(true), slots.vacant()?.operation(true)];
         [b, a, c].into_iter().for_each(|token| free(&mut slots, token));
@@ -664,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_that_is_not_in_use_has_an_id_that_nothing_names() -> io::Result<()> {
+    fn a_slot_that_is_not_in_use_has_an_id_that_nothing_names() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let (used, unused) = (slots.vacant()?.operation(true), slots.vacant()?.token());
         free(&mut slots, used);
@@ -686,7 +698,7 @@ mod tests {
     // Leaks on purpose, which miri reports.
     #[cfg_attr(miri, ignore)]
     #[test]
-    fn closing_never_frees_what_the_kernel_may_use() -> io::Result<()> {
+    fn closing_never_frees_what_the_kernel_may_use() -> Result<(), RingError> {
         let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let running = slots.vacant()?.operation(true);

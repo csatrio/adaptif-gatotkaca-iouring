@@ -60,7 +60,7 @@ fn p2_an_operation_that_cannot_start_hands_its_buffer_back() -> Test {
     drop(ring);
     let mut op = handle.start(Read(SharedFd::new(OwnedFd::from(reader)), vec![7u8; 3]));
     let Poll::Ready((Err(error), buf)) = poll_once(&mut op) else { panic!("not rejected") };
-    assert_eq!((error.to_string().as_str(), buf), ("the io_uring ring was dropped", vec![7u8; 3]));
+    assert_eq!((error.kind(), error.raw_os_error(), buf), (ErrorKind::NotConnected, None, vec![7u8; 3]));
     Ok(())
 }
 

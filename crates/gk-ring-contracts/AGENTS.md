@@ -1,12 +1,12 @@
 # AGENTS.md: `gk-ring-contracts`
 
 Scope: `crates/gk-ring-contracts/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q20, Q21, Q23 and Q25.
+Decisions: `docs/QA.md` Q20, Q21, Q23, Q25 and Q29.
 
 ## What the crate is
 The interfaces between the gk-ring crates: traits, and the plain data that goes through them. One module per subject: `buf`
 (buffers), `target` (how an operation names its file), `completion` (what the kernel answered, and who is told), `work` (what
-completions leave to do, and where the ring puts it), `builder` (`GkRingBuilder`, every setting and its default).
+completions leave to do, and where the ring puts it), `errors` (`RingError`, why a ring refuses something), `builder` (`GkRingBuilder`, every setting and its default).
 
 ## Dependencies
 None, of any kind: not even a dev-dependency or another crate of this workspace. `just check` refuses one.
@@ -19,6 +19,8 @@ None, of any kind: not even a dev-dependency or another crate of this workspace.
 - `GkRingBuilder` is the one place for a default, and each is a concrete value, never `None` (Q25). A new setting gets a public field that documents what it does, its default and
   its limits, a setter, and a test in `gk-ring-scheduler/tests/settings.rs`. It is data: whoever reads it checks the values and
   returns an error for a wrong one.
+- A new error is a variant of `RingError`. If a running program can meet it, it converts to a constant (an `ErrorKind` or an errno,
+  no text), and the documentation of the function says when it comes. Only what building a ring meets keeps a text.
 - A type that needs `io-uring` in its definition stays in `gk-ring-core` (`Operation`, `with_target!`). So does one whose private
   fields guard something, such as `Token`.
 - A change here changes every crate: `just verify` builds them all.

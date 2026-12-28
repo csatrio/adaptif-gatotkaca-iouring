@@ -44,7 +44,7 @@ pub unsafe trait Operation: Unpin + 'static {
     /// result, handed on after the last one came.
     fn complete(self, result: io::Result<u32>, flags: u32) -> Self::Output;
 
-    /// The entry never reached the kernel: the queue stayed full, or the ring was dropped.
+    /// The entry never reached the kernel, mostly for a reason of [`RingError`](super::RingError).
     fn rejected(self, error: io::Error) -> Self::Output
     where
         Self: Sized,
@@ -97,7 +97,7 @@ impl<O: Operation> Op<O> {
     pub(super) fn start(shared: Rc<Shared>, mut operation: O) -> Self {
         // Code of the operation: called while the ring's state is not borrowed.
         let entry = operation.entry();
-        let stage = match shared.start_operation(entry, O::CANCEL_ON_DROP) {
+        let stage = match shared.start_operation(&entry, O::CANCEL_ON_DROP) {
             Ok(token) => Stage::Started(token, operation),
             Err(error) => Stage::Refused(operation, error),
         };

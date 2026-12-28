@@ -143,6 +143,10 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
 - No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be
   another is a field of `GkRingBuilder`, with its default there only and a test in `gk-ring-scheduler/tests/settings.rs`.
   A constant stays in the code if another value would be wrong, and its comment says why.
+- An error that the crates make themselves is a variant of `RingError` in `gk-ring-contracts/src/errors.rs`, for all crates (Q29,
+  the user's rule). It becomes an `io::Error` without the heap, and only where it is handed to the caller: inside, a function
+  returns `RingError`. What is only known when it happens stays as it comes: the errno of the kernel, `last_os_error`. `just
+  check` refuses `io::Error::new` and `other` elsewhere.
 - **Hard rule: no unwrap** (Q23, Q24, the user's rule). No `unwrap()` and no `expect()`, anywhere: library, tests, examples. Nor
   `unwrap_err`, `expect_err` or `unwrap_unchecked`. A comment does not make one acceptable. A failure is handled with conditional logic: `match`, `if let`, `let ... else`, or `?` to hand it
   to the caller. `just check` refuses them; do not silence it.

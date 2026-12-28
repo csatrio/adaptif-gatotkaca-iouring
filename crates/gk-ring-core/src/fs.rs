@@ -20,24 +20,20 @@ use crate::{
     BufResult,
     buf::{IoBuf, IoBufMut},
     entry_len,
-    ring::{AsTarget, Handle, Op, Operation, SharedFd, opened},
+    ring::{AsTarget, Handle, Op, Operation, RingError, SharedFd, opened},
     with_target,
 };
 
 /// The offset that stands for the file's own position, as `read(2)` and `write(2)` use it.
 const FILE_POSITION: u64 = u64::MAX;
 
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
 /// Offsets are signed in the kernel, and -1 means something else.
 fn check_offset(offset: u64) -> io::Result<()> {
-    if i64::try_from(offset).is_err() { Err(invalid("a file offset past i64::MAX")) } else { Ok(()) }
+    if i64::try_from(offset).is_err() { Err(RingError::InvalidArgument.into()) } else { Ok(()) }
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).map_err(|_| invalid("a path with a NUL byte"))
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| RingError::InvalidArgument.into())
 }
 
 /// Start `operation`, unless `checked` is an error already.
@@ -59,7 +55,8 @@ pub struct Read<F, B, By = ()> {
 
 /// Read at `offset`, from the start of `buf` and up to its room. The file's own position is not used.
 ///
-/// Returns how many bytes were read, 0 at the end of the file. Then `buf` holds exactly those.
+/// Returns how many bytes were read, 0 at the end of the file. Then `buf` holds exactly those. An `offset` past `i64::MAX` is refused
+/// with `InvalidInput`.
 pub fn read_at<F: AsTarget + Clone, B: IoBufMut<By>, By: 'static>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Read<F, B, By>> {
     start(ring, check_offset(offset), Read { file: file.clone(), buf, offset, by: PhantomData })
 }
@@ -101,7 +98,8 @@ pub struct Write<F, B, By = ()> {
 
 /// Write the initialized bytes of `buf` at `offset`. The file's own position is not used.
 ///
-/// Returns how many bytes were written, which can be fewer than there are.
+/// Returns how many bytes were written, which can be fewer than there are. An `offset` past `i64::MAX` is refused with
+/// `InvalidInput`.
 pub fn write_at<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Write<F, B, By>> {
     start(ring, check_offset(offset), Write { file: file.clone(), buf, offset, by: PhantomData })
 }
@@ -127,7 +125,10 @@ unsafe impl<F: AsTarget, B: IoBuf<By>, By: 'static> Operation for Write<F, B, By
     }
 }
 
-/// How to open a file. The same options and rules as [`std::fs::OpenOptions`].
+/// How to open a file. The same options and rules as [`std::fs::OpenOptions`]. Refused with `InvalidInput`:
+/// - none of `read`, `write` and `append`;
+/// - `truncate`, `create` or `create_new` without `write` or `append`;
+/// - `append` with `truncate`, unless `create_new` is set.
 #[derive(Clone, Debug)]
 pub struct OpenOptions {
     read: bool,
@@ -188,13 +189,13 @@ impl OpenOptions {
             (true, true, false) => libc::O_RDWR,
             (false, _, true) => libc::O_WRONLY | libc::O_APPEND,
             (true, _, true) => libc::O_RDWR | libc::O_APPEND,
-            (false, false, false) => return Err(invalid("neither read, write nor append")),
+            (false, false, false) => return Err(RingError::InvalidArgument.into()),
         };
         if !self.write && !self.append && (self.truncate || self.create || self.create_new) {
-            return Err(invalid("creating or truncating needs write or append"));
+            return Err(RingError::InvalidArgument.into());
         }
         if self.append && self.truncate && !self.create_new {
-            return Err(invalid("append and truncate exclude each other"));
+            return Err(RingError::InvalidArgument.into());
         }
         let creation = match (self.create, self.truncate, self.create_new) {
             (_, _, true) => libc::O_CREAT | libc::O_EXCL,

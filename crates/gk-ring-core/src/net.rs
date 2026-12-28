@@ -24,7 +24,7 @@ use crate::{
     BufResult,
     buf::{IoBuf, IoBufMut},
     entry_len,
-    ring::{AsTarget, Handle, Op, Operation, SharedFd, opened},
+    ring::{AsTarget, Handle, Op, Operation, RingError, SharedFd, opened},
     with_target,
 };
 
@@ -199,7 +199,7 @@ impl RawAddress {
                 }
                 UNIX_PATH_OFFSET + start + name.len() + end
             }
-            Address::Other(_) => return Err(io::Error::from_raw_os_error(libc::EAFNOSUPPORT)),
+            Address::Other(_) => return Err(RingError::AddressFamily.into()),
         } as libc::socklen_t;
         Ok(raw)
     }

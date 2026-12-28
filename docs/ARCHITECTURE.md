@@ -19,6 +19,7 @@ there is no executor and no global state.
 | `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it and asks for room; `Steps`, what makes room; `Wait` |
+| `gk-ring-contracts/src/errors.rs` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun` |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
@@ -107,6 +108,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   1000 in flight at once 126 against 142, one at a time 376 against 386; entries with an owner 122 against 125, where the ranges
   overlap. The bare `io-uring` crate takes 92 (medians of five alternating runs of 9 rounds of 320,000). A cache line of its own
   for each slot (64 bytes) made no difference.
+- Errors as constants (QA.md Q29): to refuse an operation because the ring is closed took 8 ns against 48, because too much is in
+  flight 10 against 49; the instructions went from 651 to 99 and from 688 to 142. A full queue took 15 against 11, as the way to
+  ask for room is out of line now. What succeeds is the same: a NOP 129 ns against 130, an owner 122 against 120, within noise
+  (medians of three alternating runs of 9 rounds of 320,000).
 
 ## Invariants
 

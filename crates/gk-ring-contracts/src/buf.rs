@@ -40,6 +40,8 @@ use std::{
     sync::Arc,
 };
 
+use crate::errors::RingError;
+
 /// A result and the buffer the operation used, which comes back in every case.
 pub type BufResult<T, B> = (io::Result<T>, B);
 
@@ -147,7 +149,7 @@ impl<T, By> Slice<T, By> {
 
 /// The range given to [`IoBuf::into_slice`] or [`IoBufMut::into_slice_mut`] does not fit the buffer, which is in here.
 ///
-/// It turns into an [`io::Error`] of the kind `InvalidInput`, which drops the buffer.
+/// It turns into an [`io::Error`] of the kind `InvalidInput`, which drops the buffer and the text.
 pub struct OutOfRange<T> {
     buf: T,
     begin: usize,
@@ -180,8 +182,8 @@ impl<T> fmt::Debug for OutOfRange<T> {
 impl<T> std::error::Error for OutOfRange<T> {}
 
 impl<T> From<OutOfRange<T>> for io::Error {
-    fn from(error: OutOfRange<T>) -> Self {
-        Self::new(io::ErrorKind::InvalidInput, error.to_string())
+    fn from(_: OutOfRange<T>) -> Self {
+        RingError::InvalidArgument.into()
     }
 }
 

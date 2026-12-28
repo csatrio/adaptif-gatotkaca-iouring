@@ -13,7 +13,7 @@ mod op;
 mod slots;
 
 use std::{
-    cell::{Cell, RefCell, RefMut},
+    cell::{Cell, RefCell},
     fmt, io,
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
@@ -24,23 +24,27 @@ use std::{
 pub use gk_ring_contracts::{
     builder::{GkRingBuilder, TaskRun},
     completion::{Completion, Completions, Ends},
+    errors::{self, RingError},
     target::{AsTarget, Target},
     work::{Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
     IoUring, Submitter, opcode,
-    squeue::Entry,
+    squeue::{Entry, SubmissionQueue},
     types::{SubmitArgs, Timespec},
 };
 
 #[cfg(any(feature = "fs", feature = "net"))]
 pub(crate) use self::fd::opened;
-use self::slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, entry_user_data};
+use self::slots::{IGNORED, MAX_ENTRIES, Slots, State, Vacant, entry_user_data};
 pub use self::{
     fd::{Close, SharedFd},
     op::{Op, Operation},
     slots::Token,
 };
+
+// The contracts know the numbers of Linux without `libc`.
+const _: () = assert!(errors::EBUSY == libc::EBUSY && errors::EAFNOSUPPORT == libc::EAFNOSUPPORT);
 
 /// What the ring and its handles share.
 struct Shared {
@@ -61,18 +65,23 @@ struct Core {
     slots: Slots,
 }
 
-fn closed() -> io::Error {
-    io::Error::other("the io_uring ring was dropped")
-}
-
-/// The submission queue has no room.
-fn busy() -> io::Error {
-    io::Error::from_raw_os_error(libc::EBUSY)
-}
-
 impl Core {
-    fn uring(&mut self) -> io::Result<&mut IoUring> {
-        self.uring.as_mut().ok_or_else(closed)
+    fn uring(&mut self) -> Result<&mut IoUring, RingError> {
+        self.uring.as_mut().ok_or(RingError::Closed)
+    }
+
+    /// The submission queue, if it has room for `entries` more.
+    #[inline]
+    fn room(uring: &mut IoUring, entries: usize) -> Result<SubmissionQueue<'_>, RingError> {
+        let queue = uring.submission();
+        if entries <= queue.capacity() - queue.len() {
+            Ok(queue)
+        } else if entries <= queue.capacity() {
+            Err(RingError::QueueFull)
+        } else {
+            // It can never have it.
+            Err(RingError::InvalidArgument)
+        }
     }
 
     /// Take every completion off the queue. Runs none of the work: that goes to `queue`.
@@ -86,32 +95,39 @@ impl Core {
         count
     }
 
-    /// Queue `entries` back to back, for the slot that is handed out: the caller fills it at once. All or none: `EBUSY` if they do
-    /// not fit.
+    /// Queue `entries` back to back, for the slot that is handed out: the caller fills it at once. All or none.
     ///
     /// # Safety
     /// As for [`Handle::start_entries`].
-    unsafe fn queue<const N: usize>(&mut self, entries: &mut [Entry; N]) -> io::Result<Vacant<'_>> {
+    #[inline]
+    unsafe fn queue<const N: usize>(&mut self, entries: &[Entry; N]) -> Result<Vacant<'_>, RingError> {
         let uring = match &mut self.uring {
             Some(uring) if !self.closing => uring,
-            _ => return Err(closed()),
+            _ => return Err(RingError::Closed),
         };
+        let mut queue = Self::room(uring, N)?;
         let vacant = self.slots.vacant()?;
         let token = vacant.token();
-        for (number, entry) in entries.iter_mut().enumerate() {
-            entry.set_user_data(entry_user_data(token, number));
+        for (number, entry) in entries.iter().enumerate() {
+            let entry = entry.clone().user_data(entry_user_data(token, number));
+            // SAFETY: the caller's promise. There is room for all, so that this ends with all of them queued.
+            unsafe { queue.push(&entry) }.map_err(|_| RingError::QueueFull)?;
         }
-        // SAFETY: the caller's promise.
-        unsafe { uring.submission().push_multiple(entries) }.map_err(|_| busy())?;
         Ok(vacant)
     }
 
-    fn cancel(&mut self, token: Token) -> io::Result<()> {
-        for entry in 0..self.slots.cancel_count(token) {
+    /// Queue a cancel for each entry of `token`. All or none.
+    fn cancel(&mut self, token: Token) -> Result<(), RingError> {
+        let entries = self.slots.cancel_count(token);
+        if entries == 0 {
+            return Ok(());
+        }
+        let mut queue = Self::room(self.uring()?, entries.into())?;
+        for entry in 0..entries {
             // The answer is of no use: the cancelled entry has its own completion.
             let cancel = opcode::AsyncCancel::new(entry_user_data(token, entry.into())).build().user_data(IGNORED);
             // SAFETY: a cancel points to no memory.
-            unsafe { self.uring()?.submission().push(&cancel) }.map_err(|_| busy())?;
+            unsafe { queue.push(&cancel) }.map_err(|_| RingError::QueueFull)?;
         }
         Ok(())
     }
@@ -138,46 +154,57 @@ impl Core {
 }
 
 impl Shared {
-    /// The state, with room for `entries` more in the submission queue. What does not fit after the scheduler was asked for room is
-    /// refused by [`Core::queue`].
+    /// Queue `entries` and put `state` in the slot for their completions. If the queue is full, the scheduler is asked for room,
+    /// once.
+    ///
+    /// On an error `state` is dropped after the borrow of the core is over, as a parameter is: an owner can be in it.
+    ///
+    /// # Safety
+    /// As for [`Handle::start_entries`]; what the entries need lives in `state` or in the [`Op`].
     #[inline]
-    fn with_room(&self, entries: usize) -> io::Result<RefMut<'_, Core>> {
+    unsafe fn start<const N: usize>(&self, entries: &[Entry; N], state: State, cancellable: bool) -> io::Result<Token> {
         let mut core = self.core.borrow_mut();
-        let queue = core.uring()?.submission();
-        let (room, capacity) = (queue.capacity() - queue.len(), queue.capacity());
-        drop(queue);
-        if entries <= room {
-            return Ok(core);
+        // SAFETY: the caller's promise.
+        match unsafe { core.queue(entries) } {
+            Ok(vacant) => return Ok(vacant.fill(state, cancellable)),
+            Err(RingError::QueueFull) => {}
+            Err(error) => return Err(error.into()),
         }
         drop(core);
-        self.ask_for_room(entries, capacity)?;
-        Ok(self.core.borrow_mut())
+        // SAFETY: the caller's promise.
+        unsafe { self.start_with_room(entries, state, cancellable) }
     }
 
-    /// Ask the scheduler for room, once.
+    /// The rest of [`start`](Self::start) when the queue is full. Apart, so that the ordinary way stays short.
+    ///
+    /// # Safety
+    /// As for `start`.
     #[cold]
-    fn ask_for_room(&self, entries: usize, capacity: usize) -> io::Result<()> {
-        if entries > capacity {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "more entries than the submission queue holds"));
-        }
-        self.queue.make_room(self, entries)
+    #[inline(never)]
+    unsafe fn start_with_room<const N: usize>(&self, entries: &[Entry; N], state: State, cancellable: bool) -> io::Result<Token> {
+        self.queue.make_room(self, N)?;
+        let mut core = self.core.borrow_mut();
+        // SAFETY: the caller's promise.
+        let vacant = unsafe { core.queue(entries) }?;
+        Ok(vacant.fill(state, cancellable))
     }
 
-    fn start_operation(&self, entry: Entry, cancellable: bool) -> io::Result<Token> {
-        let mut core = self.with_room(1)?;
+    fn start_operation(&self, entry: &Entry, cancellable: bool) -> io::Result<Token> {
         // SAFETY: `Operation` is unsafe to implement: the pointers are valid while the operation lives. It lives in the
         // `Op`, then in the slot, and is leaked if neither can wait for the kernel.
-        let vacant = unsafe { core.queue(&mut [entry]) }?;
-        Ok(vacant.operation(cancellable))
+        unsafe { self.start(std::array::from_ref(entry), State::Started, cancellable) }
     }
 
     fn cancel(&self, token: Token) -> io::Result<()> {
-        let entries = self.core.borrow_mut().slots.cancel_count(token);
-        if entries == 0 {
-            return Ok(());
+        let first = self.core.borrow_mut().cancel(token);
+        if first != Err(RingError::QueueFull) {
+            return Ok(first?);
         }
+        let entries = self.core.borrow_mut().slots.cancel_count(token);
+        self.queue.make_room(self, entries.into())?;
         // Making room can have reaped its completion: the core counts anew.
-        self.with_room(entries.into())?.cancel(token)
+        let second = self.core.borrow_mut().cancel(token);
+        Ok(second?)
     }
 }
 
@@ -224,7 +251,8 @@ impl Handle {
     /// Start entries whose completions all go to `owner`: a multishot operation, a zero-copy send, a linked chain.
     ///
     /// The entries are queued back to back and never split over two submits, so a chain stays whole. Their `user_data` is
-    /// set here. `owner` is kept until the last completion that `ends` tells of. On an error nothing was started.
+    /// set here. `owner` is kept until the last completion that `ends` tells of. On an error nothing was started: `InvalidInput` is for
+    /// more entries than the submission queue holds, the others are those of [`RingError`].
     ///
     /// # Safety
     /// - Every pointer in the entries must stay valid until the last completion, for as long as `owner` lives, also if it
@@ -232,18 +260,10 @@ impl Handle {
     /// - The files the entries name must stay open that long.
     /// - `ends` must be true of the entries. If the ring took an earlier completion for the last one, it would let go of
     ///   `owner` too early.
-    pub unsafe fn start_entries<const N: usize>(
-        &self,
-        mut entries: [Entry; N],
-        ends: Ends,
-        owner: Rc<dyn Completions>,
-    ) -> io::Result<Token> {
+    pub unsafe fn start_entries<const N: usize>(&self, entries: [Entry; N], ends: Ends, owner: Rc<dyn Completions>) -> io::Result<Token> {
         const { assert!(N > 0 && N <= MAX_ENTRIES, "between 1 and 127 entries can be started together") };
-        let mut core = self.shared.with_room(N)?;
-        // SAFETY: the caller's promise; the slot keeps the owner until the last completion. On an error the owner is dropped after
-        // `core`, as a parameter is.
-        let vacant = unsafe { core.queue(&mut entries) }?;
-        Ok(vacant.owned(owner, N as u8, ends))
+        // SAFETY: the caller's promise; the slot keeps the owner until the last completion.
+        unsafe { self.shared.start(&entries, State::owned(owner, N as u8, ends), true) }
     }
 
     /// Ask the kernel to stop what `token` names. Its last completion still comes, often with `ECANCELED`.
@@ -256,9 +276,9 @@ impl Handle {
     pub fn open_inbox(&self, owner: Rc<dyn Completions>) -> io::Result<Token> {
         let mut core = self.shared.core.borrow_mut();
         if core.closing || core.uring.is_none() {
-            return Err(closed());
+            return Err(RingError::Closed.into());
         }
-        Ok(core.slots.vacant()?.inbox(owner))
+        Ok(core.slots.vacant()?.fill(State::Inbox(owner), false))
     }
 
     /// Close an inbox and let go of its owner. What still arrives for it is ignored.
@@ -278,7 +298,7 @@ impl Handle {
     /// If `f` uses the ring in any other way than through its argument.
     pub fn with_submitter<R>(&self, f: impl FnOnce(&Submitter<'_>) -> R) -> io::Result<R> {
         let core = self.shared.core.borrow();
-        let uring = core.uring.as_ref().ok_or_else(closed)?;
+        let uring = core.uring.as_ref().ok_or(RingError::Closed)?;
         Ok(f(&uring.submitter()))
     }
 }
@@ -342,7 +362,7 @@ impl Ring {
             params.is_feature_min_timeout(),
         ];
         if needed.contains(&false) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel's io_uring is too old: Linux 6.13 or newer is needed"));
+            return Err(RingError::KernelTooOld.into());
         }
         let fd = Cell::new(uring.as_raw_fd());
         let core = RefCell::new(Core { uring: Some(uring), closing: false, slots });
