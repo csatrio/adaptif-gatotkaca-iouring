@@ -42,6 +42,26 @@ fn p6_a_time_out_is_a_normal_return() -> Test {
     Ok(())
 }
 
+/// The kernel takes more seconds than an `i64` holds for a time that is over.
+#[test]
+fn a_timeout_without_an_end_waits_for_the_completion() -> Test {
+    for timeout in [Duration::from_secs(i64::MAX as u64), Duration::from_secs(1 << 63), Duration::MAX] {
+        let ring = Scheduler::new(4)?;
+        let (reader, mut writer) = pipe()?;
+        let mut read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), Vec::with_capacity(1)));
+        assert!(poll_once(&mut read).is_pending());
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            std::io::Write::write_all(&mut writer, b"x")
+        });
+        ring.park_timeout(timeout)?;
+        assert!(poll_once(&mut read).is_ready(), "{timeout:?}");
+        let Ok(written) = late.join() else { panic!("the writer panicked") };
+        written?;
+    }
+    Ok(())
+}
+
 #[test]
 fn p7_a_signal_is_a_normal_return() -> Test {
     extern "C" fn nothing(_: libc::c_int) {}

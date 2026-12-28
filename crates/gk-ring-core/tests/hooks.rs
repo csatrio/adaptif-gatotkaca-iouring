@@ -20,7 +20,7 @@ use gk_ring_core::{
         squeue::{Entry, Flags},
         types::{Fd, Timespec},
     },
-    ring::{Ends, Operation, SharedFd},
+    ring::{Ends, GkRingBuilder, Operation, SharedFd},
 };
 use gk_ring_scheduler::Scheduler;
 
@@ -137,7 +137,8 @@ fn a_quiet_chain_completes_once() -> Test {
 
 #[test]
 fn p14_completions_come_in_order_and_a_chain_is_never_split() -> Test {
-    let ring = Scheduler::new(4)?;
+    // Few enough completions fit that the kernel has to hold some back.
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8), ())?;
     // The queue holds four: most chains find it partly full. Split over two submits, a chain would lose its link, and
     // what follows the failure would succeed.
     let owners: Vec<_> = (0..50)

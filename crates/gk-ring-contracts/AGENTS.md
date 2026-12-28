@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-contracts`
 
 Scope: `crates/gk-ring-contracts/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q20, Q21 and Q23.
+Decisions: `docs/QA.md` Q20, Q21, Q23 and Q25.
 
 ## What the crate is
 The interfaces between the gk-ring crates: traits, and the plain data that goes through them. One module per subject: `buf`
@@ -16,7 +16,7 @@ None, of any kind: not even a dev-dependency or another crate of this workspace.
   from here; `gk-ring-core` re-exports those its own signatures name, for its users.
 - No implementation goes here: no state, no I/O, no decision. The buffers of the standard library are the exception, because
   only the crate of a trait may implement it for them.
-- `GkRingBuilder` is the one place for a default. A new setting gets a public field that documents what it does, its default and
+- `GkRingBuilder` is the one place for a default, and each is a concrete value, never `None` (Q25). A new setting gets a public field that documents what it does, its default and
   its limits, a setter, and a test in `gk-ring-scheduler/tests/settings.rs`. It is data: whoever reads it checks the values and
   returns an error for a wrong one.
 - A type that needs `io-uring` in its definition stays in `gk-ring-core` (`Operation`, `with_target!`). So does one whose private

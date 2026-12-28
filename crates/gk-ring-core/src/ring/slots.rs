@@ -1,7 +1,11 @@
 //! The table of what is in flight, and what each completion means for it. No I/O and no foreign code: whatever may run code
 //! of a caller (a waker, an owner, dropped data) is handed out as [`Work`], to be run once the table is not borrowed.
 
-use std::{io, rc::Rc, task::Waker};
+use std::{
+    io,
+    rc::Rc,
+    task::{Poll, Waker},
+};
 
 use gk_ring_contracts::{
     completion::{Completion, Completions, Ends, F_MORE, more},
@@ -47,12 +51,18 @@ pub(super) fn entry_user_data(token: Token, entry: usize) -> u64 {
     token.0 | (entry as u64) << ENTRY_SHIFT
 }
 
-enum State {
+/// What a slot is used for.
+pub(super) enum State {
     Free,
-    /// An operation whose future lives. `first`: its first completion, while more follow.
+    /// An operation whose future lives and was not polled yet. `first`: its first completion, while more follow.
+    Started {
+        first: Poll<(i32, u32)>,
+        cancellable: bool,
+    },
+    /// An operation a task waits for.
     Running {
-        waker: Option<Waker>,
-        first: Option<(i32, u32)>,
+        waker: Waker,
+        first: Poll<(i32, u32)>,
         cancellable: bool,
     },
     /// The kernel is done; the future has not looked yet.
@@ -60,7 +70,7 @@ enum State {
     /// The future was dropped before the kernel was done.
     Dropped {
         data: Box<dyn Abandoned>,
-        first: Option<(i32, u32)>,
+        first: Poll<(i32, u32)>,
         cancellable: bool,
     },
     /// Entries with an owner. `left`: last completions still to come.
@@ -92,8 +102,9 @@ pub(super) enum Polled {
 
 /// What [`Slots::abandon`] did with a dropped operation.
 pub(super) enum Dropped {
-    /// The data is in the table. `waker` is to be dropped, and `cancel` says whether a cancel makes sense.
-    Kept { waker: Option<Waker>, cancel: bool },
+    /// The data is in the table. `was` is to be dropped while the table is not borrowed, as a waker can be in it. `cancel` says
+    /// whether a cancel makes sense.
+    Kept { was: State, cancel: bool },
     /// The operation was done: discard its data with this result.
     Done(Box<dyn Abandoned>, i32, u32),
     /// The data must be leaked.
@@ -114,10 +125,8 @@ pub(super) struct Slots {
 }
 
 impl Slots {
-    /// A table for at most `limit` at once; `None` for as many as there are numbers for.
-    pub(super) fn new(limit: Option<u32>) -> io::Result<Self> {
-        // UNWRAP: does not panic. Without a limit, the numbers there are for slots are the limit.
-        let limit = limit.unwrap_or(MAX_SLOTS);
+    /// A table for at most `limit` at once.
+    pub(super) fn new(limit: u32) -> io::Result<Self> {
         if !(1..=MAX_SLOTS).contains(&limit) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "max_in_flight must be between 1 and 2^24"));
         }
@@ -135,6 +144,7 @@ impl Slots {
     }
 
     /// The slot `user_data` names, if it still means the same thing.
+    // OPTION: an old token or a late completion names no slot, and a stand-in for one could be written to by mistake.
     fn get(&mut self, user_data: u64) -> Option<&mut Slot> {
         if user_data >> 63 != 0 {
             return None;
@@ -157,61 +167,56 @@ impl Slots {
         std::mem::replace(&mut slot.state, State::Free)
     }
 
-    /// Take back what was inserted for entries that never reached the queue. The caller drops what it gets once the table
-    /// is not borrowed.
-    pub(super) fn withdraw(&mut self, token: Token) -> Option<Rc<dyn Completions>> {
-        self.get(token.0)?;
-        match self.release(token) {
-            State::Owned { owner, .. } | State::Inbox(owner) => Some(owner),
-            _ => None,
+    /// Take back what was inserted for entries that never reached the queue. The caller drops what it gets, with an owner in it,
+    /// once the table is not borrowed.
+    pub(super) fn withdraw(&mut self, token: Token) -> State {
+        if self.get(token.0).is_some() { self.release(token) } else { State::Free }
+    }
+
+    /// Close an inbox. What it hands out, with the owner in it, is to be dropped once the table is not borrowed.
+    pub(super) fn close_inbox(&mut self, token: Token) -> State {
+        match self.get(token.0) {
+            Some(Slot { state: State::Inbox(_), .. }) => self.release(token),
+            _ => State::Free,
         }
     }
 
-    /// Close an inbox. Its owner is to be dropped once the table is not borrowed.
-    pub(super) fn close_inbox(&mut self, token: Token) -> Option<Rc<dyn Completions>> {
-        match self.get(token.0)?.state {
-            State::Inbox(_) => self.withdraw(token),
-            _ => None,
-        }
-    }
-
-    /// A completion arrived.
-    pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32) -> Option<Work> {
-        let slot = self.get(user_data)?;
+    /// A completion arrived. What it leaves to do, if anything, goes to `queue`.
+    pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32, queue: impl FnOnce(Work)) {
+        let Some(slot) = self.get(user_data) else { return };
         let more = more(flags);
         match &mut slot.state {
-            State::Running { first, .. } | State::Dropped { first, .. } if more => {
-                first.get_or_insert((res, flags & !F_MORE));
-                None
+            State::Started { first, .. } | State::Running { first, .. } | State::Dropped { first, .. } if more => {
+                if first.is_pending() {
+                    *first = Poll::Ready((res, flags & !F_MORE));
+                }
             }
-            State::Running { waker, first, .. } => {
-                // UNWRAP: does not panic. Without an earlier completion, this one is the result.
-                let (res, flags) = first.take().unwrap_or((res, flags));
-                let waker = waker.take();
-                slot.state = State::Done(res, flags);
-                waker.map(|waker| Work::Wake(waker, res))
+            State::Started { first, .. } | State::Running { first, .. } => {
+                let (res, flags) = earliest(*first, (res, flags));
+                if let State::Running { waker, .. } = std::mem::replace(&mut slot.state, State::Done(res, flags)) {
+                    queue(Work::Wake(waker, res));
+                }
             }
             State::Dropped { first, .. } => {
-                // UNWRAP: does not panic. As for `Running`.
-                let (res, flags) = first.take().unwrap_or((res, flags));
-                // It is the state matched here, so there is always work.
-                let State::Dropped { data, .. } = self.release(Token(user_data)) else { return None };
-                Some(Work::Discard(data, res, flags))
+                let (res, flags) = earliest(*first, (res, flags));
+                // Always: it is the state matched here.
+                if let State::Dropped { data, .. } = self.release(Token(user_data)) {
+                    queue(Work::Discard(data, res, flags));
+                }
             }
             State::Owned { owner, left, .. } => {
                 *left -= u8::from(!more);
                 let last = *left == 0;
                 let completion = Completion { res, flags, entry: (user_data >> ENTRY_SHIFT) as u8, last };
                 if !last {
-                    return Some(Work::Deliver(owner.clone(), completion));
+                    queue(Work::Deliver(owner.clone(), completion));
+                } else if let State::Owned { owner, .. } = self.release(Token(user_data)) {
+                    queue(Work::Deliver(owner, completion));
                 }
-                // As above.
-                let State::Owned { owner, .. } = self.release(Token(user_data)) else { return None };
-                Some(Work::Deliver(owner, completion))
             }
-            State::Inbox(owner) => Some(Work::Deliver(owner.clone(), Completion { res, flags, entry: 0, last: false })),
+            State::Inbox(owner) => queue(Work::Deliver(owner.clone(), Completion { res, flags, entry: 0, last: false })),
             // The kernel posts nothing after the last completion.
-            State::Done(..) | State::Lost | State::Free => None,
+            State::Done(..) | State::Lost | State::Free => {}
         }
     }
 
@@ -222,19 +227,19 @@ impl Slots {
                 self.release(token);
                 Polled::Ready(res, flags)
             }
-            Some(State::Running { waker: Some(known), .. }) if known.will_wake(waker) => Polled::Waiting,
-            Some(State::Running { .. }) => Polled::NeedsWaker,
+            Some(State::Running { waker: known, .. }) if known.will_wake(waker) => Polled::Waiting,
+            Some(State::Started { .. } | State::Running { .. }) => Polled::NeedsWaker,
             // `Lost`: the buffer can never be handed back, so there is no result.
             _ => Polled::Waiting,
         }
     }
 
-    /// Store the waker of an operation; returns the one to drop. `Err` if it completed meanwhile: poll again.
-    pub(super) fn set_waker(&mut self, token: Token, new: Waker) -> Result<Option<Waker>, Waker> {
-        match self.get(token.0).map(|slot| &mut slot.state) {
-            Some(State::Running { waker, .. }) => Ok(waker.replace(new)),
-            _ => Err(new),
-        }
+    /// Store the waker of an operation. Hands out the state it had, to be dropped while the table is not borrowed, as a waker can
+    /// be in it. `Err` if it completed meanwhile: poll again.
+    pub(super) fn set_waker(&mut self, token: Token, new: Waker) -> Result<State, Waker> {
+        let Some(slot) = self.get(token.0) else { return Err(new) };
+        let (State::Started { first, cancellable } | State::Running { first, cancellable, .. }) = slot.state else { return Err(new) };
+        Ok(std::mem::replace(&mut slot.state, State::Running { waker: new, first, cancellable }))
     }
 
     /// The future of an operation is dropped.
@@ -242,16 +247,15 @@ impl Slots {
         let Some(slot) = self.get(token.0) else {
             return Dropped::Lost(data);
         };
-        match &mut slot.state {
-            &mut State::Done(res, flags) => {
+        match slot.state {
+            State::Done(res, flags) => {
                 self.release(token);
                 Dropped::Done(data, res, flags)
             }
-            State::Running { waker, first, cancellable } => {
-                let (waker, first, cancellable) = (waker.take(), first.take(), *cancellable);
-                slot.state = State::Dropped { data, first, cancellable };
+            State::Started { first, cancellable } | State::Running { first, cancellable, .. } => {
+                let was = std::mem::replace(&mut slot.state, State::Dropped { data, first, cancellable });
                 // With a first completion the work is done and only the release of the memory is awaited.
-                Dropped::Kept { waker, cancel: cancellable && first.is_none() }
+                Dropped::Kept { was, cancel: cancellable && first.is_pending() }
             }
             _ => Dropped::Lost(data),
         }
@@ -260,7 +264,7 @@ impl Slots {
     /// How many entries of `token` a cancel has to name; 0 if there is nothing to cancel.
     pub(super) fn cancel_count(&mut self, token: Token) -> u8 {
         match self.get(token.0).map(|slot| &slot.state) {
-            Some(State::Running { .. } | State::Dropped { .. }) => 1,
+            Some(State::Started { .. } | State::Running { .. } | State::Dropped { .. }) => 1,
             Some(State::Owned { entries, .. }) => *entries,
             _ => 0,
         }
@@ -271,7 +275,7 @@ impl Slots {
         let (mut count, mut cancel) = (0, Vec::new());
         for (index, slot) in (0..).zip(&self.slots) {
             let cancellable = match slot.state {
-                State::Running { cancellable, .. } | State::Dropped { cancellable, .. } => cancellable,
+                State::Started { cancellable, .. } | State::Running { cancellable, .. } | State::Dropped { cancellable, .. } => cancellable,
                 State::Owned { .. } => true,
                 _ => continue,
             };
@@ -295,7 +299,8 @@ impl Slots {
         let (mut owners, mut wakers) = (Vec::new(), Vec::new());
         for slot in &mut self.slots {
             match std::mem::replace(&mut slot.state, State::Lost) {
-                State::Running { waker, .. } => wakers.extend(waker),
+                State::Started { .. } => {}
+                State::Running { waker, .. } => wakers.push(waker),
                 State::Dropped { data, .. } => std::mem::forget(data),
                 State::Owned { owner, .. } => std::mem::forget(owner),
                 State::Inbox(owner) => owners.push(owner),
@@ -307,9 +312,17 @@ impl Slots {
     }
 }
 
+/// The result of an operation: its first completion, or this last one if none came before.
+fn earliest(first: Poll<(i32, u32)>, last: (i32, u32)) -> (i32, u32) {
+    match first {
+        Poll::Ready(first) => first,
+        Poll::Pending => last,
+    }
+}
+
 impl Vacant<'_> {
     pub(super) fn operation(self, cancellable: bool) -> Token {
-        self.fill(State::Running { waker: None, first: None, cancellable })
+        self.fill(State::Started { first: Poll::Pending, cancellable })
     }
 
     pub(super) fn owned(self, owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> Token {
@@ -388,27 +401,32 @@ mod tests {
         }
     }
 
-    fn run(work: Option<Work>) {
-        if let Some(work) = work {
-            work.run(|waker, _| waker.wake());
-        }
+    /// What a completion leaves to do: one piece of work or none.
+    fn complete(slots: &mut Slots, user_data: u64, res: i32, flags: u32) -> Vec<Work> {
+        let mut work = Vec::new();
+        slots.complete(user_data, res, flags, |found| work.push(found));
+        work
+    }
+
+    fn run(work: Vec<Work>) {
+        work.into_iter().for_each(|work| work.run(|waker, _| waker.wake()));
     }
 
     #[test]
     fn a_result_is_handed_out_once_and_wakes_the_last_task_that_asked() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let token = slots.vacant()?.operation(true);
         let (first, second) = (Arc::new(Count::default()), Arc::new(Count::default()));
         let (a, b) = (Waker::from(first.clone()), Waker::from(second.clone()));
         assert!(matches!(slots.poll(token, &a), Polled::NeedsWaker));
-        assert!(matches!(slots.set_waker(token, a.clone()), Ok(None)));
+        assert!(matches!(slots.set_waker(token, a.clone()), Ok(State::Started { .. })));
         // `will_wake` is best effort: miri makes it say no even here.
         assert_eq!(matches!(slots.poll(token, &a), Polled::Waiting), a.clone().will_wake(&a));
         assert!(matches!(slots.poll(token, &b), Polled::NeedsWaker));
         assert_eq!(Arc::strong_count(&first), 3, "one here, one in `a`, one stored");
-        assert!(matches!(slots.set_waker(token, b.clone()), Ok(Some(_))));
+        assert!(matches!(slots.set_waker(token, b.clone()), Ok(State::Running { .. })));
         assert_eq!(Arc::strong_count(&first), 2, "the replaced waker is handed out");
-        let Some(Work::Wake(woken, 7)) = slots.complete(token.0, 7, 0) else { panic!("no wake") };
+        let Some(Work::Wake(woken, 7)) = complete(&mut slots, token.0, 7, 0).pop() else { panic!("no wake") };
         woken.wake();
         assert_eq!((first.0.load(Relaxed), second.0.load(Relaxed)), (0, 1));
         assert!(slots.set_waker(token, a.clone()).is_err());
@@ -419,66 +437,66 @@ mod tests {
 
     #[test]
     fn the_first_result_counts_and_the_last_completion_ends() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let token = slots.vacant()?.operation(true);
-        assert!(slots.complete(token.0, 100, MORE).is_none());
+        assert!(complete(&mut slots, token.0, 100, MORE).is_empty());
         assert!(matches!(slots.poll(token, Waker::noop()), Polled::NeedsWaker));
-        assert!(slots.complete(token.0, 0, 0).is_none());
+        assert!(complete(&mut slots, token.0, 0, 0).is_empty());
         assert!(matches!(slots.poll(token, Waker::noop()), Polled::Ready(100, 0)));
         Ok(())
     }
 
     #[test]
     fn dropped_data_lives_until_the_last_completion() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let token = slots.vacant()?.operation(true);
         let (boxed, discarded, alive) = data();
-        assert!(matches!(slots.abandon(token, boxed), Dropped::Kept { waker: None, cancel: true }));
-        run(slots.complete(token.0, 5, MORE));
+        assert!(matches!(slots.abandon(token, boxed), Dropped::Kept { was: State::Started { .. }, cancel: true }));
+        run(complete(&mut slots, token.0, 5, MORE));
         assert_eq!((discarded.get(), Rc::strong_count(&alive)), (None, 2));
-        run(slots.complete(token.0, 0, 0));
+        run(complete(&mut slots, token.0, 0, 0));
         assert_eq!((discarded.get(), Rc::strong_count(&alive)), (Some(5), 1));
         Ok(())
     }
 
     #[test]
     fn dropping_says_when_a_cancel_makes_sense() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let never = slots.vacant()?.operation(false);
         assert!(matches!(slots.abandon(never, data().0), Dropped::Kept { cancel: false, .. }));
         let half = slots.vacant()?.operation(true);
-        assert!(slots.complete(half.0, 1, MORE).is_none());
+        assert!(complete(&mut slots, half.0, 1, MORE).is_empty());
         assert!(matches!(slots.abandon(half, data().0), Dropped::Kept { cancel: false, .. }));
         let done = slots.vacant()?.operation(true);
-        assert!(slots.complete(done.0, -9, 0).is_none());
+        assert!(complete(&mut slots, done.0, -9, 0).is_empty());
         assert!(matches!(slots.abandon(done, data().0), Dropped::Done(_, -9, 0)));
-        run(slots.complete(never.0, 0, 0));
-        run(slots.complete(half.0, 0, 0));
+        run(complete(&mut slots, never.0, 0, 0));
+        run(complete(&mut slots, half.0, 0, 0));
         Ok(())
     }
 
     #[test]
     fn a_stale_token_reaches_nothing() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let old = slots.vacant()?.operation(true);
-        assert!(slots.complete(old.0, 1, 0).is_none());
+        assert!(complete(&mut slots, old.0, 1, 0).is_empty());
         assert!(matches!(slots.poll(old, Waker::noop()), Polled::Ready(1, 0)));
         let new = slots.vacant()?.operation(true);
         assert_eq!(index(new.0), index(old.0), "the slot is used again");
-        assert!(slots.complete(old.0, 2, 0).is_none());
+        assert!(complete(&mut slots, old.0, 2, 0).is_empty());
         assert_eq!((slots.cancel_count(old), slots.cancel_count(new)), (0, 1));
-        assert!(slots.complete(IGNORED, 3, 0).is_none());
+        assert!(complete(&mut slots, IGNORED, 3, 0).is_empty());
         assert!(matches!(slots.poll(new, Waker::noop()), Polled::NeedsWaker));
         Ok(())
     }
 
     #[test]
     fn an_owner_hears_of_every_completion_and_of_the_last_one() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let token = slots.vacant()?.owned(log.clone(), 2, Ends::Each);
         for (entry, res, flags) in [(0, 1, MORE), (1, 2, 0), (0, 3, MORE), (0, 4, 0)] {
-            run(slots.complete(entry_user_data(token, entry), res, flags));
+            run(complete(&mut slots, entry_user_data(token, entry), res, flags));
         }
         let seen: Vec<_> = log.0.borrow().iter().map(|c| (c.entry, c.res, c.last)).collect();
         assert_eq!(seen, [(0, 1, false), (1, 2, false), (0, 3, false), (0, 4, true)]);
@@ -488,11 +506,11 @@ mod tests {
 
     #[test]
     fn a_quiet_chain_ends_with_its_one_completion() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let token = slots.vacant()?.owned(log.clone(), 3, Ends::Once);
         assert_eq!(slots.cancel_count(token), 3);
-        run(slots.complete(entry_user_data(token, 1), -5, 0));
+        run(complete(&mut slots, entry_user_data(token, 1), -5, 0));
         assert_eq!(log.0.borrow()[..], [Completion { res: -5, flags: 0, entry: 1, last: true }]);
         assert_eq!(slots.cancel_count(token), 0);
         Ok(())
@@ -500,21 +518,21 @@ mod tests {
 
     #[test]
     fn an_inbox_stays_open_until_it_is_closed() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let token = slots.vacant()?.inbox(log.clone());
-        run(slots.complete(token.0, 1, 0));
-        run(slots.complete(token.0, 2, 0));
+        run(complete(&mut slots, token.0, 1, 0));
+        run(complete(&mut slots, token.0, 2, 0));
         assert_eq!(slots.in_flight().0, 0, "the kernel owes it nothing");
         drop(slots.close_inbox(token));
-        run(slots.complete(token.0, 3, 0));
+        run(complete(&mut slots, token.0, 3, 0));
         assert_eq!((log.0.borrow().len(), Rc::strong_count(&log)), (2, 1));
         Ok(())
     }
 
     #[test]
     fn a_late_message_to_a_closed_inbox_never_completes_an_operation() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let inbox = slots.vacant()?.inbox(Rc::new(Log::default()));
         drop(slots.close_inbox(inbox));
         // Where a generation of 24 bits would be that of the inbox again, and where one of 32 bits ends.
@@ -522,7 +540,7 @@ mod tests {
             slots.slots[0].generation = generation;
             let running = slots.vacant()?.operation(true);
             assert_eq!(running.0, u64::from(generation) << 24, "in the slot of the inbox");
-            assert!(slots.complete(inbox.0, 42, 0).is_none());
+            assert!(complete(&mut slots, inbox.0, 42, 0).is_empty());
             assert!(matches!(slots.poll(running, Waker::noop()), Polled::NeedsWaker));
             slots.withdraw(running);
         }
@@ -531,16 +549,16 @@ mod tests {
 
     #[test]
     fn a_slot_is_given_up_when_its_generations_are_used_up() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         slots.vacant()?.operation(true);
         slots.slots[0].generation = u32::MAX;
         let last = token(0, u32::MAX);
         assert_eq!(slots.cancel_count(last), 1);
-        assert!(slots.complete(entry_user_data(last, 126), 7, 0).is_none());
+        assert!(complete(&mut slots, entry_user_data(last, 126), 7, 0).is_empty());
         assert!(matches!(slots.poll(last, Waker::noop()), Polled::Ready(7, 0)));
         let next = slots.vacant()?.operation(true);
         assert_eq!(next, token(1, 0), "a new slot");
-        assert!(slots.complete(last.0, 8, 0).is_none());
+        assert!(complete(&mut slots, last.0, 8, 0).is_empty());
         assert_eq!((slots.cancel_count(last), slots.cancel_count(next)), (0, 1));
         assert_eq!(slots.in_flight(), (1, vec![next]));
         Ok(())
@@ -548,7 +566,7 @@ mod tests {
 
     #[test]
     fn the_limit_counts_what_is_open_and_not_what_was_given_up() -> io::Result<()> {
-        let mut slots = Slots::new(Some(2))?;
+        let mut slots = Slots::new(2)?;
         for _ in 0..5 {
             let (a, b) = (slots.vacant()?.operation(true), slots.vacant()?.inbox(Rc::new(Log::default())));
             assert_eq!(slots.vacant().err().map(|error| error.kind()), Some(io::ErrorKind::OutOfMemory));
@@ -560,9 +578,9 @@ mod tests {
         }
         assert!(slots.retired >= 2);
         for wrong in [0, MAX_SLOTS + 1] {
-            assert_eq!(Slots::new(Some(wrong)).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
+            assert_eq!(Slots::new(wrong).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
         }
-        assert!(Slots::new(Some(MAX_SLOTS)).is_ok());
+        assert!(Slots::new(MAX_SLOTS).is_ok());
         Ok(())
     }
 
@@ -570,7 +588,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn closing_never_frees_what_the_kernel_may_use() -> io::Result<()> {
-        let mut slots = Slots::new(None)?;
+        let mut slots = Slots::new(MAX_SLOTS)?;
         let log = Rc::new(Log::default());
         let running = slots.vacant()?.operation(true);
         let (dropped, owned) = (slots.vacant()?.operation(true), slots.vacant()?.owned(log.clone(), 1, Ends::Each));
@@ -581,7 +599,7 @@ mod tests {
         let (owners, wakers) = slots.close();
         assert_eq!((owners.len(), wakers.len()), (1, 0));
         drop(owners);
-        assert!(slots.close_inbox(inbox).is_none());
+        assert!(matches!(slots.close_inbox(inbox), State::Free));
         assert!(matches!(slots.poll(running, Waker::noop()), Polled::Waiting));
         let (late, _, late_alive) = data();
         let Dropped::Lost(late) = slots.abandon(running, late) else { panic!("not lost") };

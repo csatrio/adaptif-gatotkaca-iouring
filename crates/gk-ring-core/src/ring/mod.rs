@@ -52,7 +52,7 @@ struct Shared {
 }
 
 struct Core {
-    /// `None` once the ring is closed.
+    // OPTION: closing the ring takes it away, while handles that outlive the ring still share this state.
     uring: Option<IoUring>,
     /// The ring is shut down: nothing new is started.
     closing: bool,
@@ -82,9 +82,7 @@ impl Core {
         let mut count = 0;
         for cqe in uring.completion() {
             count += 1;
-            if let Some(work) = self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()) {
-                self.queue.push(work);
-            }
+            self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags(), |work| self.queue.push(work));
         }
         count
     }
@@ -145,16 +143,18 @@ impl Core {
         Ok(())
     }
 
-    /// Sleep until `want` completions are there, `timeout` is over or a signal comes.
-    fn sleep(&mut self, wait: Wait, timeout: Option<Duration>) -> io::Result<()> {
-        let timeout = timeout.map(Timespec::from);
+    /// Sleep until the completions `wait` asks for are there, `timeout` is over or a signal comes.
+    fn sleep(&mut self, wait: Wait, timeout: Duration) -> io::Result<()> {
+        // The kernel counts the seconds with a sign: it would take more than that for a time that is over.
+        let limited = i64::try_from(timeout.as_secs()).is_ok();
+        let timeout = Timespec::from(timeout);
         let mut args = SubmitArgs::new();
         if !wait.at_most.is_zero() {
             // UNWRAP: does not panic. More microseconds than the kernel can be told (71 minutes) become the most it can.
             args = args.min_wait_usec(u32::try_from(wait.at_most.as_micros()).unwrap_or(u32::MAX).max(1));
         }
-        if let Some(timeout) = &timeout {
-            args = args.timespec(timeout);
+        if limited {
+            args = args.timespec(&timeout);
         }
         match self.uring()?.submitter().submit_with_args(wait.completions.max(1) as usize, &args) {
             Err(error) if is_errno(&error, &[libc::ETIME, libc::EINTR]) => Ok(()),
@@ -230,9 +230,9 @@ impl Handle {
         // SAFETY: the caller's promise; the slot keeps the owner until the last completion.
         let pushed = unsafe { core.push(&entries) };
         if let Err(error) = pushed {
-            let owner = core.slots.withdraw(token);
+            let withdrawn = core.slots.withdraw(token);
             drop(core);
-            drop(owner);
+            drop(withdrawn);
             return Err(error);
         }
         Ok(token)
@@ -252,8 +252,8 @@ impl Handle {
 
     /// Close an inbox and let go of its owner. What still arrives for it is ignored.
     pub fn close_inbox(&self, token: Token) {
-        let owner = self.shared.core.borrow_mut().slots.close_inbox(token);
-        drop(owner);
+        let closed = self.shared.core.borrow_mut().slots.close_inbox(token);
+        drop(closed);
     }
 
     /// What the ring was built with. An operation of another crate can read it, as those of `fs` and `net` do.
@@ -317,9 +317,7 @@ impl Ring {
         if settings.submit_all {
             builder.setup_submit_all();
         }
-        if let Some(completions) = settings.completions {
-            builder.setup_cqsize(completions);
-        }
+        builder.setup_cqsize(settings.completions);
         let uring = builder.build(settings.entries)?;
         let params = uring.params();
         let needed = [
@@ -353,8 +351,8 @@ impl Ring {
     }
 
     /// Hand the queued entries to the kernel and sleep: until the completions `wait` asks for are there, `timeout` is over or a
-    /// signal comes. None of these is an error.
-    pub fn submit_and_wait(&self, wait: Wait, timeout: Option<Duration>) -> io::Result<()> {
+    /// signal comes. None of these is an error. `Duration::MAX` is no limit.
+    pub fn submit_and_wait(&self, wait: Wait, timeout: Duration) -> io::Result<()> {
         self.handle.shared.core.borrow_mut().sleep(wait, timeout)
     }
 

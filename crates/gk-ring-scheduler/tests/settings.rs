@@ -99,6 +99,15 @@ fn the_queue_sizes_are_those_asked_for() -> Test {
     };
     assert_eq!(sizes(GkRingBuilder::new().entries(8))?, (true, false));
     assert_eq!(sizes(GkRingBuilder::new().entries(16))?, (true, true));
+    // More entries bring more completions with them, and never fewer than were asked for.
+    let queues = |settings: GkRingBuilder| (settings.entries, settings.completions);
+    assert_eq!(queues(GkRingBuilder::new()), (1024, 2048));
+    assert_eq!(queues(GkRingBuilder::new().entries(4)), (4, 2048));
+    assert_eq!(queues(GkRingBuilder::new().entries(4096)), (4096, 8192));
+    assert_eq!(queues(GkRingBuilder::new().completions(50_000).entries(4096)), (4096, 50_000));
+    assert_eq!(queues(GkRingBuilder::new().entries(16).completions(16)), (16, 16));
+    // As large as the kernel has them.
+    assert_eq!(sizes(GkRingBuilder::new().entries(32_768))?, (true, true));
     // The kernel refuses a completion queue smaller than the submission queue.
     assert!(Scheduler::build(&GkRingBuilder::new().entries(16).completions(4), ()).is_err());
     Ok(())

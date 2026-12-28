@@ -85,7 +85,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
   path.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
-  `scripts/check_unwrap.sh`: the check of the no-unwrap rule.
+  `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule.
 - `Cargo.toml`: members, dependency versions, lint levels. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
 
 # Commands (`just`)
@@ -148,6 +148,14 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   - Every other call with `unwrap` in its name (`Rc::try_unwrap`, `GkRingArc::try_unwrap`, `unwrap_or`, `unwrap_or_else`,
     `unwrap_or_default`) never panics, and is used only with a comment directly above it, in tests too: `// UNWRAP: <why>`,
     which says what happens when there is no value. `just check` (`scripts/check_unwrap.sh`) refuses one without it.
+- **No `Option` in the ring core, unless it is a must** (Q25, the user's rule). It holds for the libraries `gk-ring-contracts`,
+  `gk-ring-core` and `gk-ring-scheduler`: for fields, parameters and return types.
+  - A setting has a concrete default in `GkRingBuilder`, which a setter only changes. A parameter takes a value that says it
+    all: `Duration::MAX` is no limit.
+  - What can be missing is a state with a name: a variant of an enum that says what is the case instead.
+  - It is a must if there is truly nothing and no value or state says so better. Then a comment is directly above it:
+    `// OPTION: <why>`. `just check` (`scripts/check_option.sh`) refuses one without it.
+  - Free: what the standard library returns, matched where it arrives, and tests.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

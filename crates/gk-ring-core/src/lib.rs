@@ -13,7 +13,7 @@
 //!
 //! ```
 //! # #[cfg(feature = "fs")] {
-//! use std::{cell::RefCell, pin::Pin, rc::Rc, task::{Context, Poll, Waker}};
+//! use std::{cell::RefCell, pin::Pin, rc::Rc, task::{Context, Poll, Waker}, time::Duration};
 //! use gk_ring_core::{fs, ring::{GkRingBuilder, Ring, Wait, Work, WorkQueue}};
 //!
 //! /// Keeps what completions leave to do.
@@ -29,7 +29,7 @@
 //! let later = Rc::new(Later::default());
 //! let ring = Ring::build(&GkRingBuilder::new(), later.clone())?;
 //! let mut open = fs::open(&ring, "Cargo.toml", &fs::OpenOptions::new().read(true));
-//! ring.submit_and_wait(Wait::default(), None)?;
+//! ring.submit_and_wait(Wait::default(), Duration::MAX)?;
 //! ring.reap();
 //! for work in later.0.take() {
 //!     work.run(|waker, _result| waker.wake());

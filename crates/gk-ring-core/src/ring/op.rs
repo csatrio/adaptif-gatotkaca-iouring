@@ -4,7 +4,7 @@ use std::{
     fmt, io,
     pin::Pin,
     rc::Rc,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker, ready},
 };
 
 use gk_ring_contracts::{completion::to_result, work::Abandoned};
@@ -80,66 +80,53 @@ impl<O: Operation> Abandoned for Unawaited<O> {
 #[must_use = "dropping an operation cancels it"]
 pub struct Op<O: Operation> {
     shared: Rc<Shared>,
-    /// `None` once the future ended.
-    operation: Option<O>,
-    state: Started,
+    stage: Stage<O>,
 }
 
-enum Started {
-    Yes(Token),
-    /// The entry could not be queued. `None` once reported.
-    No(Option<io::Error>),
+/// How far an [`Op`] is.
+enum Stage<O> {
+    /// The ring has it: the slot of the token waits for the kernel, which may be using what the operation owns.
+    Started(Token, O),
+    /// The entry could not be queued, which was not reported yet.
+    Refused(O, io::Error),
+    /// The future ended, and the operation is gone.
+    Ended,
 }
 
 impl<O: Operation> Op<O> {
     pub(super) fn start(shared: Rc<Shared>, mut operation: O) -> Self {
         // Code of the operation: called while the ring's state is not borrowed.
         let entry = operation.entry();
-        let state = match shared.start_operation(entry, O::CANCEL_ON_DROP) {
-            Ok(token) => Started::Yes(token),
-            Err(error) => Started::No(Some(error)),
+        let stage = match shared.start_operation(entry, O::CANCEL_ON_DROP) {
+            Ok(token) => Stage::Started(token, operation),
+            Err(error) => Stage::Refused(operation, error),
         };
-        Self { shared, operation: Some(operation), state }
+        Self { shared, stage }
     }
 
     pub(super) fn rejected(shared: Rc<Shared>, operation: O, error: io::Error) -> Self {
-        Self { shared, operation: Some(operation), state: Started::No(Some(error)) }
+        Self { shared, stage: Stage::Refused(operation, error) }
     }
 
-    /// End the future with what `output` makes of the operation. If it ended before, the operation is gone: pending.
-    fn end(&mut self, output: impl FnOnce(O) -> O::Output) -> Poll<O::Output> {
-        match self.operation.take() {
-            Some(operation) => Poll::Ready(output(operation)),
-            None => Poll::Pending,
-        }
+    /// End the future, and hand out how far it was.
+    fn end(&mut self) -> Stage<O> {
+        std::mem::replace(&mut self.stage, Stage::Ended)
     }
 }
 
-impl<O: Operation> Future for Op<O> {
-    type Output = O::Output;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<O::Output> {
-        let this = &mut *self;
-        let token = match &mut this.state {
-            Started::Yes(token) => *token,
-            Started::No(error) => {
-                return match error.take() {
-                    Some(error) => this.end(|operation| operation.rejected(error)),
-                    None => Poll::Pending,
-                };
-            }
-        };
-        // Once the future ended, the token names nothing, and the table answers `Waiting`.
+impl Shared {
+    /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there.
+    fn poll(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
         loop {
-            let polled = this.shared.core.borrow_mut().slots.poll(token, cx.waker());
+            let polled = self.core.borrow_mut().slots.poll(token, waker);
             match polled {
-                Polled::Ready(res, flags) => return this.end(|operation| operation.complete(to_result(res), flags)),
+                Polled::Ready(res, flags) => return Poll::Ready((res, flags)),
                 Polled::Waiting => return Poll::Pending,
                 Polled::NeedsWaker => {
                     // Cloning and dropping a waker is code of the executor: done while the state is not borrowed. If the
                     // operation completed meanwhile, look again.
-                    let waker = cx.waker().clone();
-                    let stored = this.shared.core.borrow_mut().slots.set_waker(token, waker);
+                    let waker = waker.clone();
+                    let stored = self.core.borrow_mut().slots.set_waker(token, waker);
                     if stored.is_ok() {
                         return Poll::Pending;
                     }
@@ -149,23 +136,36 @@ impl<O: Operation> Future for Op<O> {
     }
 }
 
+impl<O: Operation> Future for Op<O> {
+    type Output = O::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<O::Output> {
+        let Stage::Started(token, _) = self.stage else {
+            return match self.end() {
+                Stage::Refused(operation, error) => Poll::Ready(operation.rejected(error)),
+                _ => Poll::Pending,
+            };
+        };
+        // The operation stays in its place until the kernel is done, also if the code of a waker panics.
+        let (res, flags) = ready!(self.shared.poll(token, cx.waker()));
+        match self.end() {
+            Stage::Started(_, operation) => Poll::Ready(operation.complete(to_result(res), flags)),
+            _ => Poll::Pending,
+        }
+    }
+}
+
 impl<O: Operation> Drop for Op<O> {
     fn drop(&mut self) {
-        let Some(operation) = self.operation.take() else { return };
-        let token = match &mut self.state {
-            Started::Yes(token) => *token,
-            Started::No(error) => {
-                if let Some(error) = error.take() {
-                    drop(operation.rejected(error));
-                }
-                return;
-            }
+        let (token, operation) = match self.end() {
+            Stage::Started(token, operation) => (token, Box::new(Unawaited(operation))),
+            Stage::Refused(operation, error) => return drop(operation.rejected(error)),
+            Stage::Ended => return,
         };
-        let operation = Box::new(Unawaited(operation));
         let dropped = self.shared.core.borrow_mut().slots.abandon(token, operation);
         match dropped {
-            Dropped::Kept { waker, cancel } => {
-                drop(waker);
+            Dropped::Kept { was, cancel } => {
+                drop(was);
                 if cancel {
                     // Without room for the cancel the operation runs to its own end.
                     let _ = self.shared.cancel(token);

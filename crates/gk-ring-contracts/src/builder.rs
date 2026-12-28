@@ -7,12 +7,14 @@ use crate::work::Wait;
 /// The settings of a ring. `Ring::build` of `gk-ring-core` and `Scheduler::build` of `gk-ring-scheduler` take it, and so can a
 /// scheduler of your own: the fields are public. Each has a setter of the same name. One can build many rings.
 ///
+/// Every field has a value from the start; a setter only changes it.
+///
 /// ```
 /// use std::time::Duration;
 /// use gk_ring_contracts::builder::GkRingBuilder;
 ///
 /// let settings = GkRingBuilder::new().entries(256).max_in_flight(10_000).shutdown_wait(Duration::from_secs(30));
-/// assert_eq!((settings.entries, settings.max_in_flight), (256, Some(10_000)));
+/// assert_eq!((settings.entries, settings.max_in_flight), (256, 10_000));
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -20,16 +22,17 @@ pub struct GkRingBuilder {
     /// The size of the submission queue: how many entries fit between two submits. The kernel rounds it up to a power of two.
     /// Default: 1024.
     pub entries: u32,
-    /// The size of the completion queue. Default: `None`, which is twice the submission queue.
-    pub completions: Option<u32>,
+    /// The size of the completion queue. The kernel refuses one smaller than the submission queue. Default: 2048, and at least
+    /// twice what the setter [`entries`](Self::entries) is given.
+    pub completions: u32,
     /// When the kernel finishes the work of completions. Default: [`TaskRun::Deferred`].
     pub task_run: TaskRun,
     /// Whether the kernel goes on with the entries behind one that it refuses. If not, they go with the next submit.
     /// Default: true.
     pub submit_all: bool,
     /// How many operations, started groups of entries and inboxes can be open at once. One more is refused with `OutOfMemory`.
-    /// Default: `None`, which is as many as there are ids for: 2^24. It cannot be more, nor zero.
-    pub max_in_flight: Option<u32>,
+    /// Default: 2^24, as many as there are ids for. It cannot be more, nor zero.
+    pub max_in_flight: u32,
     /// How often a full submission queue is submitted to make room for an operation, before that ends with `EBUSY`. Zero: starting
     /// an operation never enters the kernel. Default: 8.
     pub full_queue_submits: u32,
@@ -58,10 +61,10 @@ impl Default for GkRingBuilder {
     fn default() -> Self {
         Self {
             entries: 1024,
-            completions: None,
+            completions: 2048,
             task_run: TaskRun::Deferred,
             submit_all: true,
-            max_in_flight: None,
+            max_in_flight: 1 << 24,
             full_queue_submits: 8,
             open_close_on_exec: true,
             accept_close_on_exec: true,
@@ -79,7 +82,7 @@ macro_rules! setters {
         #[doc = concat!("Set the field [`", stringify!($name), "`](#structfield.", stringify!($name), ").")]
         #[must_use]
         pub fn $name(mut self, $name: $ty) -> Self {
-            self.$name = $name.into();
+            self.$name = $name;
             self
         }
     )*};
@@ -91,8 +94,16 @@ impl GkRingBuilder {
         Self::default()
     }
 
+    /// Set the field [`entries`](#structfield.entries), and raise [`completions`](#structfield.completions) to twice as many if it
+    /// is less. For a smaller completion queue, set that one afterwards.
+    #[must_use]
+    pub fn entries(mut self, entries: u32) -> Self {
+        self.entries = entries;
+        self.completions = self.completions.max(entries.saturating_mul(2));
+        self
+    }
+
     setters! {
-        entries: u32,
         completions: u32,
         task_run: TaskRun,
         submit_all: bool,

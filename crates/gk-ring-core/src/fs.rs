@@ -277,18 +277,22 @@ unsafe impl<F: AsTarget> Operation for Fsync<F> {
 
 /// The operation of [`statx`] and [`statx_path`].
 pub struct Statx {
-    /// The file asked about, by descriptor or by path.
-    file: Option<SharedFd>,
-    path: CString,
+    subject: Subject,
     flags: i32,
     answer: Box<libc::statx>,
 }
 
+/// What a [`Statx`] asks about.
+enum Subject {
+    File(SharedFd),
+    Path(CString),
+}
+
 impl Statx {
-    fn new(file: Option<SharedFd>, path: CString, flags: i32) -> Self {
+    fn new(subject: Subject, flags: i32) -> Self {
         // SAFETY: `statx` is made of integers only, for which zero is a value.
         let answer = Box::new(unsafe { std::mem::zeroed() });
-        Self { file, path, flags, answer }
+        Self { subject, flags, answer }
     }
 }
 
@@ -297,26 +301,29 @@ impl Statx {
 /// The field `stx_mask` tells which fields are filled. It takes a [`SharedFd`]: the kernel does not do this for registered
 /// files.
 pub fn statx(ring: &Handle, file: &SharedFd) -> Op<Statx> {
-    ring.start(Statx::new(Some(file.clone()), CString::default(), libc::AT_EMPTY_PATH))
+    ring.start(Statx::new(Subject::File(file.clone()), libc::AT_EMPTY_PATH))
 }
 
 /// Like [`statx`], for the file at `path`, relative to the working directory. `flags` are `AT_*` flags: 0, or
 /// `AT_SYMLINK_NOFOLLOW` to ask about a symbolic link itself.
 pub fn statx_path(ring: &Handle, path: impl AsRef<Path>, flags: i32) -> Op<Statx> {
     match c_path(path.as_ref()) {
-        Ok(path) => ring.start(Statx::new(None, path, flags)),
-        Err(error) => ring.reject(Statx::new(None, CString::default(), 0), error),
+        Ok(path) => ring.start(Statx::new(Subject::Path(path), flags)),
+        Err(error) => ring.reject(Statx::new(Subject::Path(CString::default()), 0), error),
     }
 }
 
-// SAFETY: the path and the answer are on the heap; the value holds the file.
+// SAFETY: the path is on the heap or static, the answer on the heap; the value holds the file.
 unsafe impl Operation for Statx {
     type Output = io::Result<libc::statx>;
 
     fn entry(&mut self) -> Entry {
-        let directory = self.file.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+        let (directory, path) = match &self.subject {
+            Subject::File(file) => (file.as_raw_fd(), c"".as_ptr()),
+            Subject::Path(path) => (libc::AT_FDCWD, path.as_ptr()),
+        };
         let answer: *mut libc::statx = &mut *self.answer;
-        opcode::Statx::new(Fd(directory), self.path.as_ptr(), answer.cast()).flags(self.flags).mask(libc::STATX_ALL).build()
+        opcode::Statx::new(Fd(directory), path, answer.cast()).flags(self.flags).mask(libc::STATX_ALL).build()
     }
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<libc::statx> {

@@ -43,13 +43,13 @@ fn one_round() -> Test {
     assert!(!ring.needs_submit());
     let mut nop = ring.start(Nop);
     assert!(ring.needs_submit() && poll_once(&mut nop).is_pending());
-    ring.submit_and_wait(Wait::default(), None)?;
+    ring.submit_and_wait(Wait::default(), Duration::MAX)?;
     assert!(poll_once(&mut nop).is_pending(), "nothing is taken off the queue before `reap`");
     assert_eq!((ring.reap(), list.run()), (1, 1));
     assert!(matches!(poll_once(&mut nop), Poll::Ready(Ok(0))));
     assert_eq!(ring.reap(), 0);
     // Nothing is in flight: the time ends the wait.
-    ring.submit_and_wait(Wait::default(), Some(Duration::from_millis(1)))?;
+    ring.submit_and_wait(Wait::default(), Duration::from_millis(1))?;
     Ok(())
 }
 
@@ -61,7 +61,7 @@ fn shutting_down_and_closing() -> Test {
     let Poll::Ready(refused) = poll_once(&mut ring.start(Nop)) else { panic!("not refused") };
     assert!(refused.is_err());
     while ring.shut_down() > 0 {
-        ring.submit_and_wait(Wait::default(), Some(Duration::from_secs(5)))?;
+        ring.submit_and_wait(Wait::default(), Duration::from_secs(5))?;
         ring.reap();
         list.run();
     }

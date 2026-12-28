@@ -15,6 +15,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - Buffer traits that another crate can implement for foreign types such as `bytes::BytesMut`.
 - `into_slice` and `into_slice_mut` return an error with the buffer in it for a range that does not fit. No `unwrap` or `expect` in
   any crate (Q23), and a reason beside each call that only has `unwrap` in its name (Q24).
+- Every setting of `GkRingBuilder` has a concrete default, and a timeout is a `Duration`: no `Option` in the interface of the ring, and
+  two inside it (Q25).
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
 
 ### Fixed against the source

@@ -126,15 +126,12 @@ impl<X: Extension> Scheduler<X> {
     ///
     /// With nothing in flight nothing ends the sleep, unless an [`Extension`] arranges for it.
     pub fn park(&self) -> io::Result<()> {
-        self.park_for(None)
+        self.park_timeout(Duration::MAX)
     }
 
-    /// Like [`park`](Self::park), but sleep at most for `timeout`. That the time is over is not an error.
+    /// Like [`park`](Self::park), but sleep at most for `timeout`; `Duration::MAX` is no limit. That the time is over is not an
+    /// error.
     pub fn park_timeout(&self, timeout: Duration) -> io::Result<()> {
-        self.park_for(Some(timeout))
-    }
-
-    fn park_for(&self, timeout: Option<Duration>) -> io::Result<()> {
         let may_sleep = self.pending.is_empty() && self.extension.before_sleep(&self.ring);
         self.extension.before_enter(&self.ring);
         if !may_sleep {
@@ -181,7 +178,7 @@ impl<X: Extension> Scheduler<X> {
                 // Messages to an inbox count as nothing in flight: this lets those that were sent come in. If it fails, they
                 // are lost with the ring.
                 let _ = self.ring.submit();
-            } else if self.ring.submit_and_wait(Wait::default(), Some(shutdown_poll.min(time_left))).is_err() {
+            } else if self.ring.submit_and_wait(Wait::default(), shutdown_poll.min(time_left)).is_err() {
                 // Not to spin on an error that stays.
                 std::thread::sleep(shutdown_error_pause.min(time_left));
             }

@@ -74,6 +74,8 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   read the same (439 against 445, the ranges overlap; six alternating runs).
 - The settings, read from the ring instead of compiled in, and the limit in flight: the same NOP took 148 ns against 146 (six
   alternating runs of 9 rounds of 320,000).
+- States instead of `Option`s in `Op` and the slot table (QA.md Q25): the NOP took 148 ns against 151 with `submit` and 150.5 against
+  152.5 with `park` (medians of six alternating runs of 9 rounds of 320,000), and an `Op` is 8 bytes smaller.
 
 ## Invariants
 
