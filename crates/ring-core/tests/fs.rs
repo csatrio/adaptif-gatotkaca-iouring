@@ -11,12 +11,12 @@ use std::{
     time::Duration,
 };
 
-use adaptif_gatotkaca_iouring::{
+use common::*;
+use ring_core::{
     buf::IoBufMut,
     fs::{self, OpenOptions},
     ring::{Ring, SharedFd},
 };
-use common::*;
 
 /// A path of its own for each test, removed at the end.
 struct Temp(PathBuf);

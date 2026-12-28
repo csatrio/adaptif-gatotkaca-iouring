@@ -1,30 +1,27 @@
-[package]
-name = "adaptif-gatotkaca-iouring"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+# Used by path or git. On crates.io the name `ring_core` belongs to somebody else.
+publish = false
 
-# The standard library first: another dependency is the user's decision (docs/QA.md Q8).
-[dependencies]
+# Every version in one place. The standard library first: another dependency is the user's decision (docs/QA.md Q8).
+[workspace.dependencies]
+ring-core = { path = "crates/ring-core", default-features = false }
+# Any 1.x, so that it is the same crate as that of the callers: its types are what `ring-bytes` is about.
+bytes = "1"
 io-uring = "0.7.17"
 libc = "0.2"
 
-# Only to prove that another crate can plug its buffers in (tests/bytes.rs): this crate does not depend on it.
-[dev-dependencies]
-bytes = "1"
-
-[features]
-default = ["fs", "net"]
-# Operations on files: open, read, write, fsync, statx.
-fs = []
-# Operations on sockets: recv, send, accept, connect.
-net = []
-
-# Lint levels live here; the gate denies warnings.
-[lints.rust]
+# Lint levels live here; the gate denies warnings. Each crate takes them with `lints.workspace = true`.
+[workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"

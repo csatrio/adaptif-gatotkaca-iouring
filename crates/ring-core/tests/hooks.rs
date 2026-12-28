@@ -17,7 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use adaptif_gatotkaca_iouring::{
+use common::*;
+use ring_core::{
     io_uring::{
         cqueue, opcode,
         squeue::{Entry, Flags},
@@ -25,7 +26,6 @@ use adaptif_gatotkaca_iouring::{
     },
     ring::{AsTarget, Completion, Completions, Ends, Extension, Handle, Operation, Ring, SharedFd, Target, Wait},
 };
-use common::*;
 
 /// An owner that writes down what it hears, and keeps `T` alive for the kernel.
 struct Log<T = ()> {

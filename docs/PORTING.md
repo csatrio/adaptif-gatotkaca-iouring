@@ -5,10 +5,10 @@ a ring core with hooks. Out of scope: every module marked `drop` or `later` in t
 
 | Id | Rule | Why | Who |
 |---|---|---|---|
-| R1 | The new code is a library crate in this repository. | [QA.md](QA.md) Q1 | user |
+| R1 | The new code is the library crate `ring-core` of this workspace. | [QA.md](QA.md) Q14 | user |
 | R2 | A behaviour gets its row in [PARITY.md](PARITY.md) before it is ported. | A port is done when the table says so. | agent |
 | R3 | Copied source code keeps the source's `LICENSE-*` and `NOTICE`. | The source is a fork under MIT OR Apache-2.0. | agent |
-| R4 | Scope, layout and dependencies: QA Q2 to Q8. | | user |
+| R4 | Scope, layout and dependencies: QA Q2 to Q5, Q7, Q8 and Q14. | | user |
 | R5 | Clear bugs are fixed, quirks are not kept. Behaviour is standard per the io_uring documentation (the man pages), and every deviation from it is asked about first. | "fix clear bugs, do not keep quirks, make sure the behavior is standard per uring documentation, and for any deviation ask me" | user |
 | R6 | The port reshapes as it goes instead of copying first. The run beside the source at the end carries the proof. | Q5 and Q9 remove what the source's code hangs on, so there is no faithful intermediate step. | agent |
 | R7 | Kept things keep their names where the shape allows (`IoBuf`, `IoBufMut` and their methods, `SharedFd`). | A caller moves with few edits. | agent |

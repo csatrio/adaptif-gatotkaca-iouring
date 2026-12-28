@@ -9,7 +9,7 @@
 //! traits have the parameter `By`: put a type of your own there.
 //!
 //! ```
-//! use adaptif_gatotkaca_iouring::buf::IoBuf;
+//! use ring_core::buf::IoBuf;
 //! # mod bytes { pub struct Bytes(pub Vec<u8>); impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { &self.0 } } }
 //!
 //! /// Whose implementation it is. It has no other use.
@@ -28,7 +28,7 @@
 //! ```
 //!
 //! A caller does not see it: `send(&ring, &socket, bytes, 0)` finds the implementation by itself, as long as there is one
-//! for that type. The buffers of the standard library are implemented here, with `By` left at `()`.
+//! for that type. For `bytes` it exists: the crate `ring-bytes`. The buffers of the standard library are implemented here, with `By` left at `()`.
 
 use std::{
     fmt,

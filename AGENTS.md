@@ -11,11 +11,11 @@ Correct a document of ours that lost because it had gone stale, in the same chan
 
 # Description
 
-A Rust library, one crate at the repository root: an io_uring core without an executor, ported from the driver of
-`monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at
-`../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays small, and advanced features go in
-crates on top of its hooks (`docs/QA.md` Q3); a new dependency is asked for first (Q8); the source repository is read,
-never edited, from work here.
+A Cargo workspace of Rust libraries: `ring-core`, an io_uring core without an executor, and crates on top of it. The core is
+ported from the driver of `monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of
+bytedance/monoio), checked out at `../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays
+small, and advanced features go in crates on top of its hooks (`docs/QA.md` Q3); a new dependency is asked for first (Q8);
+the source repository is read, never edited, from work here.
 
 ## Taking a request
 
@@ -65,11 +65,15 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
 
 # Layout
 
-- `src/lib.rs`: the crate root. `src/ring/`: the core. `src/fs.rs`, `src/net.rs`: the features. Files:
-  `docs/ARCHITECTURE.md`. `tests/`: on a real ring; `tests/hooks.rs` builds each advanced feature on the hooks.
+- `crates/ring-core/`: the ring (`src/ring/`) and the features (`src/fs.rs`, `src/net.rs`). Files: `docs/ARCHITECTURE.md`.
+  `tests/`: on a real ring; `hooks.rs` builds each advanced feature on the hooks, `common/` is the executor of the tests.
+- `crates/ring-bytes/`: the buffers of `bytes`.
+- A new crate goes in `crates/ring-<what>/`, depends on `ring-core`, never the other way round, and takes its versions and
+  lints from the root `Cargo.toml`. A crate that needs a feature of `ring-core` gets a line of its own in `just check`: the
+  workspace build hides a missing one.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
-- `Cargo.toml`: lint levels (`[lints]`). `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
+- `Cargo.toml`: members, dependency versions, lint levels. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
 
 # Commands (`just`)
 

@@ -3,15 +3,6 @@
 version = 4
 
 [[package]]
-name = "adaptif-gatotkaca-iouring"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "io-uring",
- "libc",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -45,3 +36,19 @@ name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
+name = "ring-bytes"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "ring-core",
+]
+
+[[package]]
+name = "ring-core"
+version = "0.1.0"
+dependencies = [
+ "io-uring",
+ "libc",
+]

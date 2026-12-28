@@ -1,61 +1,12 @@
-//! The buffers of the `bytes` crate, plugged in from outside: this file stands for another crate, and the library does not
-//! know `bytes`. Rows P57 to P59 of docs/PARITY.md. The two implementations can be taken over as they are.
+//! `Bytes` and `BytesMut` as buffers: rows P57 to P59 of docs/PARITY.md.
 
+#[path = "../../ring-core/tests/common/mod.rs"]
 mod common;
 
-use adaptif_gatotkaca_iouring::buf::{IoBuf, IoBufMut};
 use bytes::{Bytes, BytesMut};
-
-/// Marks the implementations of this crate.
-enum ForBytes {}
-
-// SAFETY: the bytes are static, on the heap, or an owner's that `Bytes` keeps on the heap. Nobody can change them while
-// this handle exists.
-unsafe impl IoBuf<ForBytes> for Bytes {
-    fn read_ptr(&self) -> *const u8 {
-        self.as_ptr()
-    }
-
-    fn bytes_init(&self) -> usize {
-        self.len()
-    }
-}
-
-// SAFETY: the bytes are on the heap, and only this handle reaches them.
-unsafe impl IoBuf<ForBytes> for BytesMut {
-    fn read_ptr(&self) -> *const u8 {
-        self.as_ptr()
-    }
-
-    fn bytes_init(&self) -> usize {
-        self.len()
-    }
-}
-
-// SAFETY: the room is `capacity` bytes on the heap that no other handle reaches, also when the allocation is shared with
-// parts split off.
-unsafe impl IoBufMut<ForBytes> for BytesMut {
-    fn write_ptr(&mut self) -> *mut u8 {
-        // Not `as_mut_ptr`: that is the pointer of a slice of the initialized bytes, and may not be used past them. The
-        // spare room of an empty buffer is all of it.
-        let len = self.len();
-        // SAFETY: zero bytes are always initialized.
-        unsafe { self.set_len(0) };
-        let ptr = self.spare_capacity_mut().as_mut_ptr().cast();
-        // SAFETY: as before; nothing was written.
-        unsafe { self.set_len(len) };
-        ptr
-    }
-
-    fn bytes_total(&mut self) -> usize {
-        self.capacity()
-    }
-
-    unsafe fn set_init(&mut self, len: usize) {
-        // SAFETY: the caller promises `len` initialized bytes inside the capacity.
-        unsafe { self.set_len(len) }
-    }
-}
+use ring_core::buf::{IoBuf, IoBufMut};
+// All that a program needs which takes the types from `bytes` itself.
+use ring_bytes as _;
 
 /// Write `bytes` the way the kernel would. Generic over the implementation, as the operations are.
 fn fill<B: IoBufMut<By>, By>(buf: &mut B, bytes: &[u8]) {
@@ -112,10 +63,10 @@ fn p57_p59_bytes_keep_their_own_slice() {
     assert_eq!((read(&*moved), moved.read_ptr()), (&[1u8, 2, 3][..], before));
 }
 
-#[cfg(all(feature = "fs", feature = "net", not(miri)))] // io_uring is a system call miri does not know.
+#[cfg(not(miri))] // io_uring is a system call miri does not know.
 #[test]
 fn p57_p58_bytes_travel_without_a_copy() {
-    use adaptif_gatotkaca_iouring::{
+    use ring_core::{
         fs, net,
         ring::{Ring, SharedFd},
     };

@@ -14,11 +14,11 @@ use std::{
     time::Duration,
 };
 
-use adaptif_gatotkaca_iouring::{
+use common::*;
+use ring_core::{
     net::{self, Address},
     ring::{Ring, SharedFd},
 };
-use common::*;
 
 fn socket(family: i32) -> SharedFd {
     // SAFETY: a plain call; the result is checked and nobody else has it.
