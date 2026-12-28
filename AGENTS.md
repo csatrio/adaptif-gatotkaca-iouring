@@ -132,6 +132,9 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   when to enter the kernel, how long to sleep or in which order to run work, goes in `gk-ring-scheduler`. Where the core
   has to hand something on, it does so through a trait of `gk-ring-contracts`. `just check` refuses a `VecDeque` in the
   core.
+- The core retries nothing (Q26, the user's rule). It is the bridge between the kernel and its user: it submits and reaps when
+  told, once, and reports what the kernel answered. Trying again, making room in a full queue and passing over an error such as
+  `EINTR` go in `gk-ring-scheduler`. `just check` refuses `loop` and `while` in the core.
 - What crosses crates goes in `gk-ring-contracts`, which has no dependencies of any kind (Q20, the user's rule). `just
   check` refuses one.
 - No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be

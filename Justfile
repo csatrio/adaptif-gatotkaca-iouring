@@ -19,6 +19,7 @@ check: check-shell
     @[[ "$(cargo tree -q -p gk-ring-contracts -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-ring-contracts has a dependency (docs/QA.md Q20)"; exit 1; }
     scripts/check_unwrap.sh
     scripts/check_option.sh
+    @! grep -rnE '^[^/"]*\b(loop|while)\b' crates/gk-ring-core/src --include='*.rs' || { echo "gk-ring-core does each step once: trying again is for gk-ring-scheduler (docs/QA.md Q26)"; exit 1; }
     cargo clippy -q --all-targets --message-format=short -- -D warnings
     cargo clippy -q --lib --message-format=short -- -D warnings -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
     cargo clippy -q -p gk-ring-core --lib --no-default-features --message-format=short -- -D warnings

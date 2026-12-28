@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q25. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q26. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -13,8 +13,10 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
 - What is to be done later goes to a `WorkQueue`. No `VecDeque` here: `clippy.toml` refuses it. Another container used as a queue
   of things to do breaks the rule just as much.
 - A method of `Ring` does one step and returns. No loop that waits, no deadline, no `thread::sleep`.
-- `submit` and `push` do loop, but only to make room: while the kernel refuses entries, completions are reaped. Without it an
-  operation could not be started. How often is the setting `full_queue_submits`.
+- Nothing is tried again (Q26): no `loop` and no `while`. An error of the kernel goes to the caller as it is. The one exception is
+  `ETIME` of `submit_and_wait`, the answer to the caller's own timeout.
+- If the submission queue is full, `Shared::with_room` asks `WorkQueue::make_room` once, while the state is free. What does not fit
+  then is refused with `EBUSY`.
 - `gk-ring-scheduler` is a dev-dependency, to drive the ring in the tests, and never more.
 
 ## Dependencies

@@ -17,6 +17,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   any crate (Q23), and a reason beside each call that only has `unwrap` in its name (Q24).
 - Every setting of `GkRingBuilder` has a concrete default, and a timeout is a `Duration`: no `Option` in the interface of the ring, and
   two inside it (Q25).
+- The core retries nothing; `gk-ring-scheduler` makes room in a full queue and tries again (Q26).
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
 
 ### Fixed against the source
@@ -24,6 +25,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## Retired decisions
 
+- A sentence of Q19 (2026-12-28, agent): the core submits a full submission queue by itself. Replaced by Q26 the same day.
 - Q5 (2026-12-28, user): no executor; the ring has submit and park. Q19 keeps the first half and moves submit and park to
   `gk-ring-scheduler`.
 - Q11 (2026-12-28, user): send, open and accept always set `MSG_NOSIGNAL`, `O_CLOEXEC` and `SOCK_CLOEXEC`. Q22 keeps that as the

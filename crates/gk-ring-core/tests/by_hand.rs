@@ -4,7 +4,7 @@
 mod common;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io,
     os::fd::{AsRawFd, OwnedFd},
     rc::Rc,
@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::{Hour, Nop, Read, Test, Tracked, errno, pipe, poll_once};
-use gk_ring_core::ring::{GkRingBuilder, Ring, SharedFd, TaskRun, Wait, Work, WorkQueue};
+use gk_ring_core::ring::{GkRingBuilder, Ring, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
 
 /// Keeps the work in a list.
 #[derive(Default)]
@@ -100,5 +100,57 @@ fn only_a_deferred_completion_waits_to_be_asked_for() -> Test {
         ring.reap();
         assert!(!ring.needs_submit());
     }
+    Ok(())
+}
+
+#[test]
+fn a_full_queue_refuses_and_nothing_is_submitted_unasked() -> Test {
+    let (ring, list) = ring()?;
+    let mut hours: Vec<_> = (0..4).map(|_| ring.start(Hour::new())).collect();
+    assert_eq!(ring.room(), 0);
+    let Poll::Ready(refused) = poll_once(&mut ring.start(Nop)) else { panic!("not refused") };
+    assert_eq!(errno(refused), Some(libc::EBUSY));
+    // Without room for the cancel it is dropped, and the timer goes on.
+    drop(hours.pop());
+    assert_eq!((ring.room(), ring.shut_down()), (0, 4), "nothing left the queue");
+    // Room comes only when the caller submits: first the timers go, then their cancels.
+    ring.submit()?;
+    assert_eq!((ring.room(), ring.shut_down(), ring.room()), (4, 4, 0));
+    while ring.shut_down() > 0 {
+        ring.submit_and_wait(Wait::default(), Duration::from_secs(5))?;
+        ring.reap();
+        list.run();
+    }
+    Ok(())
+}
+
+/// Makes room when asked, and counts how often that is.
+#[derive(Default)]
+struct Roomy(List, Cell<usize>);
+
+impl WorkQueue for Roomy {
+    fn push(&self, work: Work) {
+        self.0.push(work);
+    }
+
+    fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
+        assert!(ring.room() < entries);
+        self.1.set(self.1.get() + 1);
+        ring.submit()?;
+        // The state of the ring is free, and one step does one thing.
+        assert_eq!((ring.room(), ring.reap()), (4, 4));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_full_queue_asks_for_room_once() -> Test {
+    let queue = Rc::new(Roomy::default());
+    let ring = Ring::build(&GkRingBuilder::new().entries(4), queue.clone())?;
+    let mut nops: Vec<_> = (0..12).map(|_| ring.start(Nop)).collect();
+    assert_eq!(queue.1.get(), 2);
+    ring.submit()?;
+    ring.reap();
+    assert!(nops.iter_mut().all(|nop| matches!(poll_once(nop), Poll::Ready(Ok(0)))));
     Ok(())
 }

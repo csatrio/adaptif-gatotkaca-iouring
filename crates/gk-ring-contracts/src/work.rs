@@ -1,6 +1,6 @@
 //! What completions leave to do. The ring finds it, a scheduler does it.
 
-use std::{rc::Rc, task::Waker, time::Duration};
+use std::{io, rc::Rc, task::Waker, time::Duration};
 
 use crate::completion::{Completion, Completions};
 
@@ -35,11 +35,33 @@ pub trait Abandoned {
     fn discard(self: Box<Self>, res: i32, flags: u32);
 }
 
-/// Where the ring puts the work it finds. A scheduler implements it, and does the work later, in the order it came.
+/// The steps of a ring that make room in its submission queue. Each does one thing once and says how it went: whether to try
+/// again is for the caller.
+pub trait Steps {
+    /// How many more entries fit in the submission queue. None once the ring is closed.
+    fn room(&self) -> usize;
+    /// Hand the queued entries to the kernel, without waiting. On an error those it did not take stay queued.
+    fn submit(&self) -> io::Result<()>;
+    /// Take every completion off the queue, and [`push`](WorkQueue::push) what it leaves to do. Returns how many there were.
+    fn reap(&self) -> usize;
+}
+
+/// What the ring hands on: the work it finds, and what to do when the submission queue is full. A scheduler implements it, and
+/// does the work later, in the order it came.
 pub trait WorkQueue {
     /// Keep `work` for later. Called while the ring's state is borrowed, also while an operation is started: running the work
     /// or using the ring from here panics.
     fn push(&self, work: Work);
+
+    /// `entries` more are to be queued, for something that is started or cancelled, and the submission queue has not that much
+    /// room. Make some with the steps of `ring`, or do nothing, as this does unless implemented: what does not fit after the call
+    /// is refused with `EBUSY`. An error refuses it too.
+    ///
+    /// Called once for each, while the ring's state is free.
+    fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
+        let _ = (ring, entries);
+        Ok(())
+    }
 }
 
 /// How to wait for completions.

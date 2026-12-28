@@ -33,8 +33,8 @@ pub struct GkRingBuilder {
     /// How many operations, started groups of entries and inboxes can be open at once. One more is refused with `OutOfMemory`.
     /// Default: 2^24, as many as there are ids for. It cannot be more, nor zero.
     pub max_in_flight: u32,
-    /// How often a full submission queue is submitted to make room for an operation, before that ends with `EBUSY`. Zero: starting
-    /// an operation never enters the kernel. Default: 8.
+    /// How often a scheduler submits a full submission queue to make room for an operation, before that ends with `EBUSY`. Zero:
+    /// starting an operation never enters the kernel. Default: 8.
     pub full_queue_submits: u32,
     /// Whether `fs::open` always adds `O_CLOEXEC`. If not, a program this process starts inherits the file, unless the options ask
     /// for the flag. Default: true, the safe choice.

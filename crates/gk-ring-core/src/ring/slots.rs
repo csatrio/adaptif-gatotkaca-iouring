@@ -235,7 +235,7 @@ impl Slots {
     }
 
     /// Store the waker of an operation. Hands out the state it had, to be dropped while the table is not borrowed, as a waker can
-    /// be in it. `Err` if it completed meanwhile: poll again.
+    /// be in it. `Err` if it completed meanwhile, and its result is there to poll.
     pub(super) fn set_waker(&mut self, token: Token, new: Waker) -> Result<State, Waker> {
         let Some(slot) = self.get(token.0) else { return Err(new) };
         let (State::Started { first, cancellable } | State::Running { first, cancellable, .. }) = slot.state else { return Err(new) };

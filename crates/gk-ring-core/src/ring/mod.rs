@@ -6,14 +6,14 @@
 //! | multishot operations, zero-copy sends, linked chains | [`Completions`], [`Handle::start_entries`] |
 //! | registered buffers and files, buffer rings | [`Handle::with_submitter`], [`AsTarget`] |
 //! | messages from other rings | [`Handle::open_inbox`] |
-//! | a scheduler: when to enter, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
+//! | a scheduler: when to enter, try again, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
 
 mod fd;
 mod op;
 mod slots;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
     fmt, io,
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
@@ -25,7 +25,7 @@ pub use gk_ring_contracts::{
     builder::{GkRingBuilder, TaskRun},
     completion::{Completion, Completions, Ends},
     target::{AsTarget, Target},
-    work::{Wait, Work, WorkQueue},
+    work::{Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
     IoUring, Submitter, opcode,
@@ -46,6 +46,8 @@ pub use self::{
 struct Shared {
     /// Never borrowed while code of a caller runs, except in [`Handle::with_submitter`].
     core: RefCell<Core>,
+    /// Takes what the reaped completions leave to do, in the order they came, and is asked for room in a full queue.
+    queue: Rc<dyn WorkQueue>,
     /// -1 once the ring is closed.
     fd: Cell<RawFd>,
     settings: GkRingBuilder,
@@ -57,18 +59,10 @@ struct Core {
     /// The ring is shut down: nothing new is started.
     closing: bool,
     slots: Slots,
-    /// How often a full queue is submitted before starting an operation gives up.
-    full_queue_submits: u32,
-    /// Takes what the reaped completions leave to do, in the order they came.
-    queue: Rc<dyn WorkQueue>,
 }
 
 fn closed() -> io::Error {
     io::Error::other("the io_uring ring was dropped")
-}
-
-fn is_errno(error: &io::Error, errnos: &[i32]) -> bool {
-    error.raw_os_error().is_some_and(|errno| errnos.contains(&errno))
 }
 
 impl Core {
@@ -77,55 +71,24 @@ impl Core {
     }
 
     /// Take every completion off the queue. Runs none of the work: that goes to `queue`.
-    fn reap(&mut self) -> usize {
+    fn reap(&mut self, queue: &dyn WorkQueue) -> usize {
         let Some(uring) = &mut self.uring else { return 0 };
         let mut count = 0;
         for cqe in uring.completion() {
             count += 1;
-            self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags(), |work| self.queue.push(work));
+            self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags(), |work| queue.push(work));
         }
         count
     }
 
-    /// Hand the queued entries to the kernel, without waiting. If it has no room (`EBUSY`) or memory (`EAGAIN`), reap and
-    /// try again, for as long as that brings something.
-    fn flush(&mut self) -> io::Result<()> {
-        loop {
-            match self.uring()?.submit() {
-                Err(error) if is_errno(&error, &[libc::EAGAIN, libc::EBUSY]) => {
-                    if self.reap() == 0 {
-                        return Err(error);
-                    }
-                }
-                // A signal: what was not taken stays queued.
-                Err(error) if is_errno(&error, &[libc::EINTR]) => return Ok(()),
-                result => return result.map(drop),
-            }
-        }
-    }
-
-    /// Queue `entries` back to back, submitting a full queue first. All or none.
+    /// Queue `entries` back to back. All or none: `EBUSY` if they do not fit.
     ///
     /// # Safety
     /// As for [`Handle::start_entries`]; the slot their `user_data` names must exist.
     unsafe fn push(&mut self, entries: &[Entry]) -> io::Result<()> {
-        let mut submits = self.full_queue_submits;
-        loop {
-            let mut queue = self.uring()?.submission();
-            // SAFETY: the caller's promise.
-            if unsafe { queue.push_multiple(entries) }.is_ok() {
-                return Ok(());
-            }
-            if entries.len() > queue.capacity() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "more entries than the submission queue holds"));
-            }
-            drop(queue);
-            if submits == 0 {
-                return Err(io::Error::from_raw_os_error(libc::EBUSY));
-            }
-            submits -= 1;
-            self.flush()?;
-        }
+        let mut queue = self.uring()?.submission();
+        // SAFETY: the caller's promise.
+        unsafe { queue.push_multiple(entries) }.map_err(|_| io::Error::from_raw_os_error(libc::EBUSY))
     }
 
     /// Room for something new, if it can be started.
@@ -143,7 +106,7 @@ impl Core {
         Ok(())
     }
 
-    /// Sleep until the completions `wait` asks for are there, `timeout` is over or a signal comes.
+    /// Sleep until the completions `wait` asks for are there or `timeout` is over. A signal is the error `EINTR`.
     fn sleep(&mut self, wait: Wait, timeout: Duration) -> io::Result<()> {
         // The kernel counts the seconds with a sign: it would take more than that for a time that is over.
         let limited = i64::try_from(timeout.as_secs()).is_ok();
@@ -157,15 +120,34 @@ impl Core {
             args = args.timespec(&timeout);
         }
         match self.uring()?.submitter().submit_with_args(wait.completions.max(1) as usize, &args) {
-            Err(error) if is_errno(&error, &[libc::ETIME, libc::EINTR]) => Ok(()),
+            // The time the caller gave.
+            Err(error) if error.raw_os_error() == Some(libc::ETIME) => Ok(()),
             result => result.map(drop),
         }
     }
 }
 
 impl Shared {
-    fn start_operation(&self, entry: Entry, cancellable: bool) -> io::Result<Token> {
+    /// The state, with room for `entries` more in the submission queue. If there is not enough, the scheduler is asked for it,
+    /// once, and what does not fit then is refused by [`Core::push`].
+    fn with_room(&self, entries: usize) -> io::Result<RefMut<'_, Core>> {
         let mut core = self.core.borrow_mut();
+        let queue = core.uring()?.submission();
+        let (room, capacity) = (queue.capacity() - queue.len(), queue.capacity());
+        drop(queue);
+        if entries <= room {
+            return Ok(core);
+        }
+        if entries > capacity {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "more entries than the submission queue holds"));
+        }
+        drop(core);
+        self.queue.make_room(self, entries)?;
+        Ok(self.core.borrow_mut())
+    }
+
+    fn start_operation(&self, entry: Entry, cancellable: bool) -> io::Result<Token> {
+        let mut core = self.with_room(1)?;
         let token = core.vacant()?.operation(cancellable);
         // SAFETY: `Operation` is unsafe to implement: the pointers are valid while the operation lives. It lives in the
         // `Op`, then in the slot, and is leaked if neither can wait for the kernel.
@@ -178,7 +160,29 @@ impl Shared {
     }
 
     fn cancel(&self, token: Token) -> io::Result<()> {
-        self.core.borrow_mut().cancel(token)
+        let entries = self.core.borrow_mut().slots.cancel_count(token);
+        if entries == 0 {
+            return Ok(());
+        }
+        // Making room can have reaped its completion: the core counts anew.
+        self.with_room(entries.into())?.cancel(token)
+    }
+}
+
+impl Steps for Shared {
+    fn room(&self) -> usize {
+        let mut core = self.core.borrow_mut();
+        let Ok(uring) = core.uring() else { return 0 };
+        let queue = uring.submission();
+        queue.capacity() - queue.len()
+    }
+
+    fn submit(&self) -> io::Result<()> {
+        self.core.borrow_mut().uring()?.submit().map(drop)
+    }
+
+    fn reap(&self) -> usize {
+        self.core.borrow_mut().reap(&*self.queue)
     }
 }
 
@@ -191,7 +195,8 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Start an operation. It reaches the kernel when the ring is next driven, or when the queue is full.
+    /// Start an operation. It reaches the kernel when the ring is next driven. If the queue is full, the scheduler can make
+    /// room ([`WorkQueue::make_room`]).
     ///
     /// If it cannot be started, the future tells so: it ends with what [`Operation::rejected`] makes of the error.
     pub fn start<O: Operation>(&self, operation: O) -> Op<O> {
@@ -222,7 +227,7 @@ impl Handle {
         owner: Rc<dyn Completions>,
     ) -> io::Result<Token> {
         const { assert!(N > 0 && N <= MAX_ENTRIES, "between 1 and 127 entries can be started together") };
-        let mut core = self.shared.core.borrow_mut();
+        let mut core = self.shared.with_room(N)?;
         let token = core.vacant()?.owned(owner, N as u8, ends);
         for (number, entry) in entries.iter_mut().enumerate() {
             entry.set_user_data(entry_user_data(token, number));
@@ -287,8 +292,9 @@ impl fmt::Debug for Handle {
 
 /// An io_uring ring: what drives it. It derefs to the [`Handle`] that starts operations.
 ///
-/// It decides nothing: when to enter the kernel, how long to sleep, when the work of completions is done and how long to wait
-/// at the end is for a scheduler, such as that of `gk-ring-scheduler`. One round is [`submit`](Self::submit) or
+/// It is the bridge between the kernel and its user, and decides nothing: when to enter the kernel, whether to try again after an
+/// error, how long to sleep, when the work of completions is done and how long to wait at the end is for a scheduler, such as
+/// that of `gk-ring-scheduler`. One round is [`submit`](Self::submit) or
 /// [`submit_and_wait`](Self::submit_and_wait), then [`reap`](Self::reap), then the work in the [`WorkQueue`].
 ///
 /// Dropping it closes it at once. Memory the kernel might still use is leaked, and an operation in flight never ends: call
@@ -331,9 +337,8 @@ impl Ring {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel's io_uring is too old: Linux 6.13 or newer is needed"));
         }
         let fd = Cell::new(uring.as_raw_fd());
-        let full_queue_submits = settings.full_queue_submits;
-        let core = RefCell::new(Core { uring: Some(uring), closing: false, slots, full_queue_submits, queue });
-        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, fd, settings: settings.clone() }) } })
+        let core = RefCell::new(Core { uring: Some(uring), closing: false, slots });
+        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, queue, fd, settings: settings.clone() }) } })
     }
 
     /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back.
@@ -344,34 +349,38 @@ impl Ring {
         !queue.is_empty() || queue.taskrun() || queue.cq_overflow()
     }
 
-    /// Hand the queued entries to the kernel, without waiting. While it has no room for them, completions are reaped to make
-    /// some.
+    /// Hand the queued entries to the kernel, once and without waiting. On an error those it did not take stay queued: after
+    /// `EBUSY` or `EAGAIN` there can be room for them once completions were reaped, and after `EINTR` at once.
     pub fn submit(&self) -> io::Result<()> {
-        self.handle.shared.core.borrow_mut().flush()
+        self.handle.shared.submit()
     }
 
-    /// Hand the queued entries to the kernel and sleep: until the completions `wait` asks for are there, `timeout` is over or a
-    /// signal comes. None of these is an error. `Duration::MAX` is no limit.
+    /// Hand the queued entries to the kernel and sleep: until the completions `wait` asks for are there, or `timeout` is
+    /// over, which is no error. `Duration::MAX` is no limit. A signal is the error `EINTR`; otherwise as [`submit`](Self::submit).
     pub fn submit_and_wait(&self, wait: Wait, timeout: Duration) -> io::Result<()> {
         self.handle.shared.core.borrow_mut().sleep(wait, timeout)
     }
 
     /// Take every completion off the queue and put what it leaves to do in the [`WorkQueue`]. Returns how many there were.
     pub fn reap(&self) -> usize {
-        self.handle.shared.core.borrow_mut().reap()
+        self.handle.shared.reap()
     }
 
     /// Start nothing new from now on, and ask the kernel to cancel what is in flight. Returns how many operations and owners it
     /// is not done with: wait, reap and call this again until there are none.
     pub fn shut_down(&self) -> usize {
-        let mut core = self.handle.shared.core.borrow_mut();
-        core.closing = true;
-        let (left, cancel) = core.slots.in_flight();
+        let shared = &self.handle.shared;
+        let (left, cancel) = {
+            let mut core = shared.core.borrow_mut();
+            core.closing = true;
+            core.slots.in_flight()
+        };
         for token in cancel {
-            // One that could not be queued is tried again by the next call.
-            if core.cancel(token).is_ok() {
-                core.slots.mark_cancelled(token);
+            // Where one finds no room the others do not either. They stay unmarked, for the next call.
+            if shared.cancel(token).is_err() {
+                break;
             }
+            shared.core.borrow_mut().slots.mark_cancelled(token);
         }
         left
     }
@@ -386,6 +395,20 @@ impl Ring {
         shared.fd.set(-1);
         drop(uring);
         drop(let_go);
+    }
+}
+
+impl Steps for Ring {
+    fn room(&self) -> usize {
+        self.handle.shared.room()
+    }
+
+    fn submit(&self) -> io::Result<()> {
+        self.handle.shared.submit()
+    }
+
+    fn reap(&self) -> usize {
+        self.handle.shared.reap()
     }
 }
 

@@ -117,21 +117,19 @@ impl<O: Operation> Op<O> {
 impl Shared {
     /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there.
     fn poll(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
-        loop {
-            let polled = self.core.borrow_mut().slots.poll(token, waker);
-            match polled {
-                Polled::Ready(res, flags) => return Poll::Ready((res, flags)),
-                Polled::Waiting => return Poll::Pending,
-                Polled::NeedsWaker => {
-                    // Cloning and dropping a waker is code of the executor: done while the state is not borrowed. If the
-                    // operation completed meanwhile, look again.
-                    let waker = waker.clone();
-                    let stored = self.core.borrow_mut().slots.set_waker(token, waker);
-                    if stored.is_ok() {
-                        return Poll::Pending;
-                    }
-                }
+        let mut polled = self.core.borrow_mut().slots.poll(token, waker);
+        if matches!(polled, Polled::NeedsWaker) {
+            // Cloning and dropping a waker is code of the executor: done while the state is not borrowed.
+            let waker = waker.clone();
+            let stored = self.core.borrow_mut().slots.set_waker(token, waker);
+            if let Err(waker) = stored {
+                // That code drove the ring, and the operation completed.
+                polled = self.core.borrow_mut().slots.poll(token, &waker);
             }
+        }
+        match polled {
+            Polled::Ready(res, flags) => Poll::Ready((res, flags)),
+            Polled::Waiting | Polled::NeedsWaker => Poll::Pending,
         }
     }
 }

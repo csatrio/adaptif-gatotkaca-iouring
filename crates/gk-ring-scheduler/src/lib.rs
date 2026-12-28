@@ -1,5 +1,5 @@
-//! The scheduler of a ring: it decides when a [`Ring`] of [`gk_ring_core`] enters the kernel, how long it sleeps, and does what
-//! completions leave to do, in the order they came. There is no executor: tasks are woken, not run.
+//! The scheduler of a ring: it decides when a [`Ring`] of [`gk_ring_core`] enters the kernel, whether to try again when the kernel
+//! or a queue has no room, how long to sleep, and does what completions leave to do, in the order they came. There is no executor: tasks are woken, not run.
 //!
 //! # Example
 //!
@@ -51,22 +51,59 @@ use std::{
 
 pub use extension::Extension;
 pub use gk_ring_contracts::builder::{GkRingBuilder, TaskRun};
-use gk_ring_contracts::work::{Wait, Work, WorkQueue};
+use gk_ring_contracts::work::{Steps, Wait, Work, WorkQueue};
 use gk_ring_core::ring::{Handle, Ring};
 
-/// What the reaped completions leave to do, in the order they came.
-#[derive(Default)]
-struct Pending(RefCell<VecDeque<Work>>);
+/// What the ring hands on.
+struct Pending {
+    /// What the reaped completions leave to do, in the order they came.
+    work: RefCell<VecDeque<Work>>,
+    /// The setting of that name.
+    full_queue_submits: u32,
+}
 
 impl WorkQueue for Pending {
     fn push(&self, work: Work) {
-        self.0.borrow_mut().push_back(work);
+        self.work.borrow_mut().push_back(work);
+    }
+
+    fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
+        for _ in 0..self.full_queue_submits {
+            submit_all(ring)?;
+            if ring.room() >= entries {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.work.borrow().is_empty()
+    }
+}
+
+/// Hand the queued entries to the kernel, without waiting. If it has no room (`EBUSY`) or memory (`EAGAIN`), reap and try again,
+/// for as long as that brings something.
+fn submit_all(ring: &(impl Steps + ?Sized)) -> io::Result<()> {
+    loop {
+        match ring.submit() {
+            Err(error) if is_out_of_room(&error) => {
+                if ring.reap() == 0 {
+                    return Err(error);
+                }
+            }
+            result => return unless_signal(result),
+        }
+    }
+}
+
+/// A signal is no error: what the kernel did not take stays queued, for the next time.
+fn unless_signal(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(()),
+        result => result,
     }
 }
 
@@ -96,7 +133,7 @@ impl Scheduler {
 impl<X: Extension> Scheduler<X> {
     /// Build a ring and drive it with an extension; `()` is none.
     pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
-        let pending = Rc::new(Pending::default());
+        let pending = Rc::new(Pending { work: RefCell::default(), full_queue_submits: settings.full_queue_submits });
         let this = Self { ring: Ring::build(settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
         Ok(this)
@@ -115,7 +152,7 @@ impl<X: Extension> Scheduler<X> {
     }
 
     fn submit_queued(&self) -> io::Result<()> {
-        let result = if self.ring.needs_submit() { self.ring.submit() } else { Ok(()) };
+        let result = if self.ring.needs_submit() { submit_all(&self.ring) } else { Ok(()) };
         self.ring.reap();
         self.deliver();
         self.extension.after_reap(&self.ring);
@@ -142,7 +179,7 @@ impl<X: Extension> Scheduler<X> {
         if !self.pending.is_empty() {
             return self.submit_queued();
         }
-        let mut result = self.ring.submit_and_wait(wait, timeout);
+        let mut result = unless_signal(self.ring.submit_and_wait(wait, timeout));
         self.extension.after_wait(&self.ring);
         let reaped = self.ring.reap();
         if reaped > 0 && matches!(&result, Err(error) if is_out_of_room(error)) {
@@ -158,9 +195,9 @@ impl<X: Extension> Scheduler<X> {
     /// the ring, and a panic in one leaves the others for the next call.
     fn deliver(&self) {
         // Only what is there now, so that work which makes more work cannot keep the loop here.
-        let count = self.pending.0.borrow().len();
+        let count = self.pending.work.borrow().len();
         for _ in 0..count {
-            let Some(work) = self.pending.0.borrow_mut().pop_front() else { return };
+            let Some(work) = self.pending.work.borrow_mut().pop_front() else { return };
             work.run(|waker, res| self.extension.wake(waker, res));
         }
     }
@@ -177,8 +214,8 @@ impl<X: Extension> Scheduler<X> {
             if finished {
                 // Messages to an inbox count as nothing in flight: this lets those that were sent come in. If it fails, they
                 // are lost with the ring.
-                let _ = self.ring.submit();
-            } else if self.ring.submit_and_wait(Wait::default(), shutdown_poll.min(time_left)).is_err() {
+                let _ = submit_all(&self.ring);
+            } else if unless_signal(self.ring.submit_and_wait(Wait::default(), shutdown_poll.min(time_left))).is_err() {
                 // Not to spin on an error that stays.
                 std::thread::sleep(shutdown_error_pause.min(time_left));
             }
@@ -219,5 +256,80 @@ impl<X: Extension> Deref for Scheduler<X> {
 impl<X: Extension> fmt::Debug for Scheduler<X> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Scheduler").field("ring", &self.ring).finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind::{self, Interrupted, InvalidInput, ResourceBusy, WouldBlock};
+
+    use super::*;
+
+    /// A ring that answers as it is told: each submit with the next error or with success, each reap with the next number.
+    struct Script {
+        submits: RefCell<VecDeque<Result<(), ErrorKind>>>,
+        reaps: RefCell<VecDeque<usize>>,
+        /// The room there is after each submit.
+        room: usize,
+    }
+
+    impl Steps for Script {
+        fn room(&self) -> usize {
+            self.room
+        }
+
+        fn submit(&self) -> io::Result<()> {
+            let Some(answer) = self.submits.borrow_mut().pop_front() else { panic!("one submit too many") };
+            answer.map_err(io::Error::from)
+        }
+
+        fn reap(&self) -> usize {
+            let Some(count) = self.reaps.borrow_mut().pop_front() else { panic!("one reap too many") };
+            count
+        }
+    }
+
+    fn script(room: usize, submits: &[Result<(), ErrorKind>], reaps: &[usize]) -> Script {
+        Script { submits: RefCell::new(submits.iter().copied().collect()), reaps: RefCell::new(reaps.iter().copied().collect()), room }
+    }
+
+    fn pending(full_queue_submits: u32) -> Pending {
+        Pending { work: RefCell::default(), full_queue_submits }
+    }
+
+    impl Script {
+        /// The whole script was played.
+        fn done(&self) -> bool {
+            self.submits.borrow().is_empty() && self.reaps.borrow().is_empty()
+        }
+    }
+
+    #[test]
+    fn p3_a_submit_is_tried_again_only_while_reaping_brings_something() {
+        for (submits, reaps, expected) in [
+            (&[Ok(())][..], &[][..], Ok(())),
+            (&[Err(ResourceBusy), Err(WouldBlock), Ok(())], &[3, 1], Ok(())),
+            (&[Err(ResourceBusy), Err(ResourceBusy)], &[3, 0], Err(ResourceBusy)),
+            (&[Err(WouldBlock)], &[0], Err(WouldBlock)),
+            (&[Err(Interrupted)], &[], Ok(())),
+            (&[Err(InvalidInput)], &[], Err(InvalidInput)),
+        ] {
+            let ring = script(0, submits, reaps);
+            assert_eq!((submit_all(&ring).map_err(|error| error.kind()), ring.done()), (expected, true), "{submits:?}");
+        }
+    }
+
+    #[test]
+    fn p2_room_is_made_only_as_often_as_set() {
+        for (allowed, room, submits, expected) in [
+            (0, 0, &[][..], Ok(())),
+            (8, 2, &[Ok(())], Ok(())),
+            (3, 1, &[Ok(()), Ok(()), Ok(())], Ok(())),
+            (3, 2, &[Err(InvalidInput)], Err(InvalidInput)),
+        ] {
+            let ring = script(room, submits, &[]);
+            let made = pending(allowed).make_room(&ring, 2).map_err(|error| error.kind());
+            assert_eq!((made, ring.done()), (expected, true), "{allowed} {submits:?}");
+        }
     }
 }

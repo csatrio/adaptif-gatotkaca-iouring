@@ -11,7 +11,7 @@ use std::{
 use gk_ring_contracts::target::{AsTarget, Target};
 use io_uring::{opcode, squeue::Entry, types};
 
-use super::{Handle, Op, Operation, is_errno};
+use super::{Handle, Op, Operation};
 
 /// Build an entry for a [`Target`]: `with_target!(file.target(), |fd| opcode::Read::new(fd, ptr, len).build())`.
 ///
@@ -91,7 +91,7 @@ impl Close {
     /// The kernel looked at the close. A cancelled one did not happen; any other result means that the descriptor is gone,
     /// as with `close(2)`.
     fn finish(self, result: io::Result<u32>) -> io::Result<()> {
-        let cancelled = matches!(&result, Err(error) if is_errno(error, &[libc::ECANCELED]));
+        let cancelled = matches!(&result, Err(error) if error.raw_os_error() == Some(libc::ECANCELED));
         if !cancelled {
             // Not to be closed again: the number may belong to another file by now.
             let _ = self.fd.into_raw_fd();
