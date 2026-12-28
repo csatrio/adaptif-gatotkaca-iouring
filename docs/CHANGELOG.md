@@ -38,6 +38,11 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `gk-ring-streams`: `read_file`, and `Pool` with `recv` and `read`, which bring files, sockets, pipes and terminals as chunks in `BytesMut`,
   one by one or to a handler (`for_each`). The settings `file_chunk`, `pool_buffers`, `pool_ready` and `pool_buffer_size` (Q40, Q41).
 - `IoBufMut::into_spare`, to receive behind what a buffer holds; `advanced::read_multi`; `Handle::cancel_or_later`, for a `drop`.
+- `gk_ring_streams::net`: `TcpListener`, `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`, which behave like those of
+  the standard library (Q42), and the setting `send_retry` (Q43).
+- `gk_ring_core::net`: `recv_from`, `send_to`, `recv_vectored` and `send_vectored`. `Op::cancel` stops an operation and still tells what it
+  did. `RingError` has `WouldBlock`, `TimedOut` and `Cancelled`. A Unix path that fills its whole field is cut by a byte, as in the standard
+  library, and was `Address::Other` before.
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

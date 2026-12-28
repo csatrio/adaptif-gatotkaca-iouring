@@ -1,0 +1,658 @@
+//! The sockets of the standard library, on the ring: the same names, methods, results and errors.
+//!
+//! | Here | In the standard library |
+//! |---|---|
+//! | [`TcpListener`], [`TcpStream`], [`UdpSocket`] | [`std::net`] |
+//! | [`UnixListener`], [`UnixStream`], [`UnixDatagram`] | [`std::os::unix::net`] |
+//!
+//! What can wait is `async` here and goes through the ring. What cannot, such as `bind`, `local_addr`, `shutdown` or an option, is the
+//! method of the standard library itself, called at once. So is `connect` of a socket for messages, which only notes the address.
+//!
+//! ```
+//! # #[path = "../../../gk-ring-core/tests/common/mod.rs"] mod common;
+//! use gk_ring_core::ring::Handle;
+//! use gk_ring_streams::net::{TcpListener, TcpStream};
+//!
+//! async fn hello(ring: &Handle) -> std::io::Result<Vec<u8>> {
+//!     let listener = TcpListener::bind(ring, "127.0.0.1:0")?;
+//!     let client = TcpStream::connect(ring, listener.local_addr()?).await?;
+//!     let (server, _address) = listener.accept().await?;
+//!     client.write_all("hello").await.0?;
+//!     let (count, buf) = server.read(Vec::with_capacity(4096)).await;
+//!     assert_eq!(count?, buf.len());
+//!     Ok(buf)
+//! }
+//! # let ring = gk_ring_scheduler::Scheduler::new(8)?;
+//! # assert_eq!(common::block_on(&ring, hello(&ring))?, b"hello");
+//! # Ok::<(), std::io::Error>(())
+//! ```
+//!
+//! # What is different
+//!
+//! - What makes a socket takes the ring as its first argument, and it belongs to the thread of that ring.
+//! - A buffer is handed over and comes back with the result, also after an error. What is received takes the place of what was in it, up to
+//!   its whole room: hand in [`into_spare`](gk_ring_contracts::buf::IoBufMut::into_spare) to append, or
+//!   [`into_slice_mut(..n)`](gk_ring_contracts::buf::IoBufMut::into_slice_mut) for a limit.
+//! - [`Clone`] gives another handle of the same socket, for another task. `try_clone` duplicates the file descriptor, as in the standard
+//!   library.
+//! - The socket is closed when its last handle is gone, and what is in flight on it holds one: after a future was dropped, that is when the
+//!   ring is next driven.
+//! - A future that is dropped before it ended is cancelled. What it had received or accepted by then is lost, and nobody knows how much of
+//!   a write was sent. For a limit of time use `set_read_timeout` and `set_write_timeout`, which lose nothing.
+//! - A read of zero bytes on a TCP stream that finds nothing before the time limit is over ends with `WouldBlock`, not with 0.
+//! - An address given as a name is looked up as there, and that blocks the thread of the ring. Look names up elsewhere.
+//! - A time limit and the non-blocking mode are noted here when they are set, as the kernel does not look at them for io_uring. So set them
+//!   with the methods of these types, not through the file descriptor.
+//!
+//! # As a stream of chunks
+//!
+//! [`Pool::recv`](crate::Pool::recv) takes each of these sockets, and then receives into buffers it shares: the way for many connections.
+//! It does not look at the time limit or the non-blocking mode.
+
+mod tcp;
+mod udp;
+mod unix;
+
+use std::{
+    cell::Cell,
+    fmt,
+    future::poll_fn,
+    io, mem,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    pin::Pin,
+    rc::Rc,
+    task::Poll,
+    time::{Duration, Instant},
+};
+
+use gk_ring_contracts::{
+    buf::{BufResult, IoBuf, IoBufMut},
+    errors::RingError,
+};
+use gk_ring_core::{
+    io_uring::{opcode, squeue::Entry, types::Timespec},
+    net::{self, Address},
+    ring::{AsTarget, Handle, Op, Operation, Target},
+    with_target,
+};
+
+pub use self::{
+    tcp::{TcpIncoming, TcpListener, TcpStream},
+    udp::UdpSocket,
+    unix::{UnixDatagram, UnixIncoming, UnixListener, UnixStream},
+};
+
+/// A socket of the standard library and its ring. Each type of this module is one.
+struct Socket<S>(Rc<Shared<S>>);
+
+struct Shared<S> {
+    ring: Handle,
+    std: S,
+    modes: Rc<Modes>,
+}
+
+/// What the kernel notes for the open socket, and so for all its descriptors: `try_clone` shares it.
+struct Modes {
+    /// `Duration::MAX`: no limit.
+    read_limit: Cell<Duration>,
+    write_limit: Cell<Duration>,
+    non_blocking: Cell<bool>,
+}
+
+impl Modes {
+    /// Those of a new socket.
+    fn new() -> Rc<Self> {
+        Rc::new(Self { read_limit: Cell::new(Duration::MAX), write_limit: Cell::new(Duration::MAX), non_blocking: Cell::new(false) })
+    }
+}
+
+/// As the standard library tells a limit of time.
+fn limit(told: Option<Duration>) -> Duration {
+    // UNWRAP: does not panic. Without a limit it is the longest time.
+    told.unwrap_or(Duration::MAX)
+}
+
+impl<S> Clone for Socket<S> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+// SAFETY: the value holds the open socket, which nothing here replaces.
+unsafe impl<S: AsRawFd + 'static> AsTarget for Socket<S> {
+    fn target(&self) -> Target {
+        Target::Fd(self.0.std.as_raw_fd())
+    }
+}
+
+impl<S> Socket<S> {
+    /// One that was just made.
+    fn new(ring: &Handle, std: S) -> Self {
+        Self::with(ring, std, Modes::new())
+    }
+
+    fn with(ring: &Handle, std: S, modes: Rc<Modes>) -> Self {
+        Self(Rc::new(Shared { ring: ring.clone(), std, modes }))
+    }
+
+    /// One that can have been set up elsewhere.
+    fn adopt(ring: &Handle, std: S) -> io::Result<Self>
+    where
+        S: AsRawFd,
+    {
+        // SAFETY: a plain call on an open file.
+        let flags = unsafe { libc::fcntl(std.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let socket = Self::new(ring, std);
+        socket.0.modes.non_blocking.set(flags & libc::O_NONBLOCK != 0);
+        Ok(socket)
+    }
+
+    fn into_std(self) -> Result<S, Self> {
+        // UNWRAP: does not panic. If this is not the only handle, it comes back as the error.
+        Rc::try_unwrap(self.0).map(|shared| shared.std).map_err(Self)
+    }
+}
+
+impl<S: AsRawFd + 'static> Socket<S> {
+    fn non_blocking(&self) -> bool {
+        self.0.modes.non_blocking.get()
+    }
+
+    /// Run a receive or send with the `flags` that the mode of the socket adds, and with its limit of time.
+    async fn run<O: Operation<Output = BufResult<T, B>>, T, B>(
+        &self,
+        limit: &Cell<Duration>,
+        flags: i32,
+        start: impl FnOnce(&Handle, i32) -> Op<O>,
+    ) -> BufResult<T, B> {
+        let ring = &self.0.ring;
+        if self.non_blocking() {
+            return start(ring, flags | libc::MSG_DONTWAIT).await;
+        }
+        let ((result, buf), stopped) = within(ring, limit.get(), RingError::WouldBlock, |ring| start(ring, flags)).await;
+        (stopped.tell(result), buf)
+    }
+
+    /// Run a send of one message, with the limit of time. `start` is called with a flag to send with.
+    ///
+    /// The send itself never waits: if a Unix socket finds the queue of its peer full, the kernel (Linux 7.0) has already copied the
+    /// message, has nothing left when it tries again, and sends an empty one. So the waiting is done here, and each try is a new one.
+    async fn send_message<O: Operation<Output = BufResult<usize, B>>, B>(
+        &self,
+        mut buf: B,
+        start: impl Fn(&Handle, B, i32) -> Op<O>,
+    ) -> BufResult<usize, B> {
+        let (ring, limit) = (&self.0.ring, self.0.modes.write_limit.get());
+        let (mut began, mut looked) = (None, false);
+        loop {
+            let (result, back) = start(ring, buf, libc::MSG_DONTWAIT).await;
+            buf = back;
+            match result {
+                Err(error) if error.raw_os_error() == Some(libc::EAGAIN) && !self.non_blocking() => {}
+                result => return (result, buf),
+            }
+            let left = limit.saturating_sub(began.get_or_insert_with(Instant::now).elapsed());
+            if left.is_zero() {
+                return (Err(RingError::WouldBlock.into()), buf);
+            }
+            let waited = if looked {
+                // The socket has room, and still it did not fit: a peer that this one is not connected to is full. Nothing tells of that.
+                let pause = left.min(ring.settings().send_retry);
+                ring.start(Timer::new(pause)).await.map(drop).or_else(|error| if is(&error, libc::ETIME) { Ok(()) } else { Err(error) })
+            } else {
+                let (result, stopped) = within(ring, left, RingError::WouldBlock, |ring| ring.start(Room(self.clone()))).await;
+                stopped.tell(result)
+            };
+            if let Err(error) = waited {
+                return (Err(error), buf);
+            }
+            looked = !looked;
+        }
+    }
+
+    async fn recv<B: IoBufMut<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<usize, B> {
+        self.run(&self.0.modes.read_limit, flags, |ring, flags| net::recv(ring, self, buf, flags)).await
+    }
+
+    async fn recv_from<B: IoBufMut<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<(usize, Address), B> {
+        self.run(&self.0.modes.read_limit, flags, |ring, flags| net::recv_from(ring, self, buf, flags)).await
+    }
+
+    async fn recv_vectored<B: IoBufMut<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
+        self.run(&self.0.modes.read_limit, 0, |ring, flags| net::recv_vectored(ring, self, bufs, flags)).await
+    }
+
+    async fn send<B: IoBuf<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<usize, B> {
+        self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send(ring, self, buf, flags)).await
+    }
+
+    async fn send_one<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<usize, B> {
+        self.send_message(buf, |ring, buf, flags| net::send(ring, self, buf, flags)).await
+    }
+
+    async fn send_to<B: IoBuf<By>, By: 'static>(&self, buf: B, address: &Address) -> BufResult<usize, B> {
+        self.send_message(buf, |ring, buf, flags| net::send_to(ring, self, buf, address.clone(), flags)).await
+    }
+
+    async fn send_vectored<B: IoBuf<By>, By: 'static>(&self, bufs: Vec<B>, flags: i32) -> BufResult<usize, Vec<B>> {
+        self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
+    }
+
+    /// Accept a connection, as the type `T` of the standard library.
+    async fn accept<T: From<OwnedFd>>(&self) -> io::Result<(Socket<T>, Address)> {
+        loop {
+            match net::accept(&self.0.ring, self, 0).await {
+                Ok((fd, peer)) => {
+                    // The handle is new, and so the only one.
+                    let fd = fd.try_into_owned().map_err(|_| RingError::InvalidArgument)?;
+                    return Ok((Socket::new(&self.0.ring, fd.into()), peer));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// The flag that makes a write what it is with `write(2)`, which waits until all is taken: io_uring would tell at once what fitted.
+const WHOLE: i32 = libc::MSG_WAITALL;
+
+/// The methods of a stream of bytes.
+impl<S: AsRawFd + 'static> Socket<S> {
+    async fn read_exact<B: IoBufMut<By> + IoBuf<By>, By: 'static>(&self, mut buf: B) -> BufResult<(), B> {
+        let (mut done, room) = (0, buf.bytes_total());
+        while done < room {
+            let part = match buf.into_slice_mut(done..room) {
+                Ok(part) => part,
+                Err(error) => return (Err(RingError::InvalidArgument.into()), error.into_inner()),
+            };
+            let (result, part) = self.recv(part, 0).await;
+            buf = part.into_inner();
+            match result {
+                Ok(0) => return (Err(ended()), buf),
+                Ok(n) => done += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return (Err(error), buf),
+            }
+        }
+        (Ok(()), buf)
+    }
+
+    async fn read_to_end(&self, mut buf: Vec<u8>) -> BufResult<usize, Vec<u8>> {
+        let before = buf.len();
+        loop {
+            if buf.capacity() == buf.len() {
+                // As much as a chunk of a pool has. A `Vec` at least doubles.
+                buf.reserve(self.0.ring.settings().pool_buffer_size.max(1) as usize);
+            }
+            let (result, spare) = self.recv(buf.into_spare(), 0).await;
+            buf = spare.into_inner();
+            match result {
+                Ok(0) => return (Ok(buf.len() - before), buf),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return (Err(error), buf),
+            }
+        }
+    }
+
+    async fn write_all<B: IoBuf<By>, By: 'static>(&self, mut buf: B) -> BufResult<(), B> {
+        let (mut done, len) = (0, buf.bytes_init());
+        while done < len {
+            let part = match buf.into_slice(done..len) {
+                Ok(part) => part,
+                Err(error) => return (Err(RingError::InvalidArgument.into()), error.into_inner()),
+            };
+            let (result, part) = self.send(part, WHOLE).await;
+            buf = part.into_inner();
+            match result {
+                Ok(0) => return (Err(nothing_taken()), buf),
+                Ok(n) => done += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return (Err(error), buf),
+            }
+        }
+        (Ok(()), buf)
+    }
+}
+
+// Errors of the standard library with a text of their own, which only it can make without the heap: so taken from there. The other arm of
+// each is never reached.
+
+/// For no address at all.
+fn no_address() -> io::Error {
+    match std::net::TcpStream::connect(&[][..] as &[std::net::SocketAddr]) {
+        Err(error) => error,
+        Ok(_) => RingError::InvalidArgument.into(),
+    }
+}
+
+/// For a `read_exact` when the stream has ended.
+fn ended() -> io::Error {
+    match io::Read::read_exact(&mut io::empty(), &mut [0]) {
+        Err(error) => error,
+        Ok(()) => RingError::InvalidArgument.into(),
+    }
+}
+
+/// For a `write_all` when nothing is taken.
+fn nothing_taken() -> io::Error {
+    match io::Write::write_all(&mut (&mut [][..]), &[0]) {
+        Err(error) => error,
+        Ok(()) => RingError::InvalidArgument.into(),
+    }
+}
+
+/// A new socket, closed on `exec` as those of the standard library, which makes none that is not connected or bound yet.
+fn open(family: i32, kind: i32) -> io::Result<OwnedFd> {
+    // SAFETY: a plain call.
+    let fd = unsafe { libc::socket(family, kind | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: it was just made, and nobody else has it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn is(error: &io::Error, errno: i32) -> bool {
+    error.raw_os_error() == Some(errno)
+}
+
+/// Waits until a socket has room for what it sends. If it is connected, its peer has room too.
+struct Room<S>(Socket<S>);
+
+// SAFETY: the value holds the socket, and there is no pointer.
+unsafe impl<S: AsRawFd + 'static> Operation for Room<S> {
+    type Output = io::Result<()>;
+
+    fn entry(&mut self) -> Entry {
+        with_target!(self.0.target(), |fd| opcode::PollAdd::new(fd, libc::POLLOUT as u32).build())
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
+        result.map(drop)
+    }
+}
+
+/// Ends with `ETIME` when the time is over.
+struct Timer(Box<Timespec>);
+
+impl Timer {
+    fn new(time: Duration) -> Self {
+        Self(Box::new(Timespec::from(time)))
+    }
+}
+
+// SAFETY: the time is on the heap and lives as long as the value. There is no file.
+unsafe impl Operation for Timer {
+    type Output = io::Result<u32>;
+
+    fn entry(&mut self) -> Entry {
+        opcode::Timeout::new(&*self.0).build()
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<u32> {
+        result
+    }
+}
+
+/// Whether an operation was stopped, and why.
+enum Stopped {
+    No,
+    Because(io::Error),
+}
+
+impl Stopped {
+    /// The result of the operation. That it was stopped is no reason of its own.
+    fn tell<T>(self, result: io::Result<T>) -> io::Result<T> {
+        match (self, result) {
+            // A worker of the kernel that waited in it ends with `EINTR`.
+            (Self::Because(why), Err(error)) if is(&error, libc::ECANCELED) || is(&error, libc::EINTR) => Err(why),
+            (_, result) => result,
+        }
+    }
+}
+
+/// Run an operation, and stop it when `limit` is over, because of `why`. It then still tells what it did: a receive can be done just before
+/// it is stopped, and a send can have sent a part.
+///
+/// A timer and a cancel, not a linked timeout: that would need a chain, which cannot wait for a slot of the ring.
+async fn within<O: Operation>(
+    ring: &Handle,
+    limit: Duration,
+    why: RingError,
+    start: impl FnOnce(&Handle) -> Op<O>,
+) -> (O::Output, Stopped) {
+    // The kernel counts the seconds with a sign. Longer than that is no limit, as `Duration::MAX`.
+    if i64::try_from(limit.as_secs()).is_err() {
+        return (start(ring).await, Stopped::No);
+    }
+    // First, so that it runs also while the operation waits for a slot.
+    let mut timer = ring.start(Timer::new(limit));
+    let mut operation = start(ring);
+    let mut stopped = Stopped::No;
+    poll_fn(|cx| {
+        loop {
+            if let Poll::Ready(output) = Pin::new(&mut operation).poll(cx) {
+                return Poll::Ready((output, mem::replace(&mut stopped, Stopped::No)));
+            }
+            if let Stopped::Because(_) = stopped {
+                return Poll::Pending;
+            }
+            match Pin::new(&mut timer).poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) if !is(&error, libc::ETIME) => stopped = Stopped::Because(error),
+                Poll::Ready(_) => stopped = Stopped::Because(why.into()),
+            }
+            // And look again: one that waited for a slot is over now.
+            operation.cancel();
+        }
+    })
+    .await
+}
+
+impl<S: fmt::Debug> fmt::Debug for Socket<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.std.fmt(f)
+    }
+}
+
+/// Methods that are those of the standard library.
+macro_rules! as_std {
+    ($std:ty: $($name:ident($($arg:ident: $ty:ty),*) -> $ok:ty;)*) => {$(
+        #[doc = concat!("The method [`", stringify!($name), "`](", stringify!($std), "::", stringify!($name), ") of the standard library.")]
+        pub fn $name(&self, $($arg: $ty),*) -> std::io::Result<$ok> {
+            self.0.0.std.$name($($arg),*)
+        }
+    )*};
+}
+
+/// What every type has: `$name` around the type `$std`, which `$adopt` takes over.
+macro_rules! socket {
+    ($name:ident, $std:ty, $address:ty, $adopt:path) => {
+        impl $name {
+            /// Take over a socket of the standard library.
+            pub fn from_std(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<Self> {
+                $adopt(ring, socket).map(Self)
+            }
+
+            /// The socket of the standard library, or this handle again if it is not the only one: another holder, or an operation in
+            /// flight, still needs it.
+            pub fn into_std(self) -> Result<$std, Self> {
+                self.0.into_std().map_err(Self)
+            }
+
+            /// Another file descriptor for the same socket, as in the standard library. They share its time limits and modes. For
+            /// another handle [`Clone`] is enough, and costs no system call.
+            pub fn try_clone(&self) -> std::io::Result<Self> {
+                let shared = &self.0.0;
+                Ok(Self($crate::net::Socket::with(&shared.ring, shared.std.try_clone()?, shared.modes.clone())))
+            }
+
+            /// Whether what would have to wait fails with `WouldBlock` instead, as in the standard library. Not what a socket needs to
+            /// be used with a ring: nothing here blocks the thread.
+            pub fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+                self.0.0.std.set_nonblocking(nonblocking)?;
+                self.0.0.modes.non_blocking.set(nonblocking);
+                Ok(())
+            }
+
+            as_std! { $std: local_addr() -> $address; take_error() -> Option<std::io::Error>; }
+        }
+
+        /// Another handle of the same socket.
+        impl Clone for $name {
+            fn clone(&self) -> Self {
+                Self(self.0.clone())
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+
+        // SAFETY: that of `Socket`.
+        unsafe impl gk_ring_core::ring::AsTarget for $name {
+            fn target(&self) -> gk_ring_core::ring::Target {
+                self.0.target()
+            }
+        }
+
+        impl std::os::fd::AsFd for $name {
+            fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+                self.0.0.std.as_fd()
+            }
+        }
+
+        impl std::os::fd::AsRawFd for $name {
+            fn as_raw_fd(&self) -> std::os::fd::RawFd {
+                self.0.0.std.as_raw_fd()
+            }
+        }
+    };
+}
+
+/// What all but the listeners have: limits of time.
+macro_rules! limited {
+    ($name:ident, $std:ty, $address:ty) => {
+        impl $name {
+            /// How long a receive waits, `None` for as long as it takes: after that it ends with `WouldBlock`, as in the standard library,
+            /// and nothing that came is lost. Zero is an error. It counts from the first poll, for what starts after this call.
+            pub fn set_read_timeout(&self, limit: Option<std::time::Duration>) -> std::io::Result<()> {
+                self.0.0.std.set_read_timeout(limit)?;
+                // As the kernel rounded it.
+                self.0.0.modes.read_limit.set($crate::net::limit(self.0.0.std.read_timeout()?));
+                Ok(())
+            }
+
+            /// The same for a send. One that sent a part by then tells how much.
+            pub fn set_write_timeout(&self, limit: Option<std::time::Duration>) -> std::io::Result<()> {
+                self.0.0.std.set_write_timeout(limit)?;
+                self.0.0.modes.write_limit.set($crate::net::limit(self.0.0.std.write_timeout()?));
+                Ok(())
+            }
+
+            fn adopt(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<$crate::net::Socket<$std>> {
+                let (read, write) = (socket.read_timeout()?, socket.write_timeout()?);
+                let socket = $crate::net::Socket::adopt(ring, socket)?;
+                socket.0.modes.read_limit.set($crate::net::limit(read));
+                socket.0.modes.write_limit.set($crate::net::limit(write));
+                Ok(socket)
+            }
+
+            as_std! { $std:
+                read_timeout() -> Option<std::time::Duration>;
+                write_timeout() -> Option<std::time::Duration>;
+                peer_addr() -> $address;
+            }
+        }
+    };
+}
+
+/// The methods of `Read` and `Write`, for a stream of bytes.
+macro_rules! stream {
+    ($name:ident) => {
+        impl $name {
+            /// Receive what is there, or wait for something, as `Read::read`. Returns how many bytes came, 0 once the peer has ended the
+            /// stream. A buffer without room gives 0 too.
+            pub async fn read<B: IoBufMut<By>, By: 'static>(&self, buf: B) -> BufResult<usize, B> {
+                self.0.recv(buf, 0).await
+            }
+
+            /// As [`read`](Self::read) into several buffers, each after the one before is full, as `Read::read_vectored`. Those that nothing
+            /// came for are empty then.
+            pub async fn read_vectored<B: IoBufMut<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
+                self.0.recv_vectored(bufs).await
+            }
+
+            /// Fill the whole room of `buf`, as `Read::read_exact`. If the stream ends before, that is the error `UnexpectedEof`. What came
+            /// before an error is in the buffer.
+            ///
+            /// A `Vec` or `BytesMut` can have more room than it was asked for: say how much with `buf.into_slice_mut(..n)`.
+            pub async fn read_exact<B: IoBufMut<By> + IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<(), B> {
+                self.0.read_exact(buf).await
+            }
+
+            /// Append all that comes until the stream ends, as `Read::read_to_end`. Returns how much that was. What came before an error is
+            /// in the buffer.
+            pub async fn read_to_end(&self, buf: Vec<u8>) -> BufResult<usize, Vec<u8>> {
+                self.0.read_to_end(buf).await
+            }
+
+            /// Send the bytes of `buf`, as `Write::write`. Returns how many were taken: all, unless an error or the time limit came between,
+            /// or the socket is in non-blocking mode.
+            pub async fn write<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<usize, B> {
+                self.0.send(buf, $crate::net::WHOLE).await
+            }
+
+            /// As [`write`](Self::write), from several buffers one after the other, as `Write::write_vectored`.
+            pub async fn write_vectored<B: IoBuf<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
+                self.0.send_vectored(bufs, $crate::net::WHOLE).await
+            }
+
+            /// Send all bytes of `buf`, as `Write::write_all`. After an error nothing tells how many were taken.
+            pub async fn write_all<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<(), B> {
+                self.0.write_all(buf).await
+            }
+        }
+    };
+}
+
+use {as_std, limited, socket, stream};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_operation_that_was_stopped_ends_for_that_reason() {
+        let because = || Stopped::Because(RingError::WouldBlock.into());
+        let told =
+            |stopped: Stopped, errno| stopped.tell::<()>(Err(io::Error::from_raw_os_error(errno))).map_err(|error| error.raw_os_error());
+        for errno in [libc::ECANCELED, libc::EINTR] {
+            assert_eq!(told(because(), errno), Err(Some(libc::EAGAIN)));
+            assert_eq!(told(Stopped::No, errno), Err(Some(errno)));
+        }
+        assert_eq!(told(because(), libc::ECONNRESET), Err(Some(libc::ECONNRESET)), "an error of its own counts");
+        assert!(matches!(because().tell(Ok(7)), Ok(7)), "and so does what it did");
+    }
+
+    #[test]
+    fn the_errors_of_the_standard_library_are_those_it_has() {
+        let seen = [no_address(), ended(), nothing_taken()].map(|error| (error.kind(), error.to_string()));
+        let said = |kind, text: &str| (kind, text.to_owned());
+        assert_eq!(
+            seen,
+            [
+                said(io::ErrorKind::InvalidInput, "could not resolve to any addresses"),
+                said(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"),
+                said(io::ErrorKind::WriteZero, "failed to write whole buffer"),
+            ]
+        );
+    }
+}

@@ -79,6 +79,9 @@ pub struct GkRingBuilder {
     pub pool_ready: u16,
     /// How large each of these buffers is, and so how large a chunk is at most. At least one byte is used. Default: 16 KiB.
     pub pool_buffer_size: u32,
+    /// How long a socket for messages of `gk_ring_streams::net` waits before it tries again to send to a peer without room that it is not
+    /// connected to: only for a connected one the kernel tells when there is some. Default: 1 ms.
+    pub send_retry: Duration,
     /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
     pub wait: Wait,
     /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
@@ -108,6 +111,7 @@ impl Default for GkRingBuilder {
             pool_buffers: 1024,
             pool_ready: 16,
             pool_buffer_size: 16 * 1024,
+            send_retry: Duration::from_millis(1),
             wait: Wait::default(),
             shutdown_wait: Duration::from_secs(2),
             shutdown_poll: Duration::from_millis(10),
@@ -157,6 +161,7 @@ impl GkRingBuilder {
         pool_buffers: u16,
         pool_ready: u16,
         pool_buffer_size: u32,
+        send_retry: Duration,
         wait: Wait,
         shutdown_wait: Duration,
         shutdown_poll: Duration,

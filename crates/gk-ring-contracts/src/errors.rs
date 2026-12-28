@@ -8,6 +8,10 @@ use std::{error, fmt, io};
 pub const EBUSY: i32 = 16;
 /// The errno of [`RingError::AddressFamily`].
 pub const EAFNOSUPPORT: i32 = 97;
+/// The errno of [`RingError::WouldBlock`].
+pub const EAGAIN: i32 = 11;
+/// The errno of [`RingError::Cancelled`].
+pub const ECANCELED: i32 = 125;
 
 /// Why a ring refuses something. Plain data: to make one, copy it and compare it costs nothing.
 ///
@@ -15,8 +19,7 @@ pub const EAFNOSUPPORT: i32 = 97;
 /// text of such an error is that of its kind, as an [`io::Error`] with a text of its own needs the heap. What only
 /// building a ring can meet keeps its text.
 ///
-/// An errno of the kernel has a [`raw_os_error`](io::Error::raw_os_error). These have none, except
-/// [`QueueFull`](Self::QueueFull) and [`AddressFamily`](Self::AddressFamily).
+/// An errno of the kernel has a [`raw_os_error`](io::Error::raw_os_error). These have none, except those that name one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RingError {
@@ -30,6 +33,12 @@ pub enum RingError {
     InvalidArgument,
     /// An address of a family that the crates do not know. The errno `EAFNOSUPPORT`.
     AddressFamily,
+    /// The time limit of a socket is over, as the standard library tells it. The errno `EAGAIN`, whose kind is `WouldBlock`.
+    WouldBlock,
+    /// A time limit is over. The kind `TimedOut`.
+    TimedOut,
+    /// It was cancelled before the kernel saw it. The errno `ECANCELED`, as for one that the kernel stopped.
+    Cancelled,
     /// The kernel lacks something a ring needs. The kind `Unsupported`, with a text.
     KernelTooOld,
 }
@@ -42,6 +51,9 @@ impl fmt::Display for RingError {
             Self::TooManyInFlight => "too much is in flight on the io_uring ring",
             Self::InvalidArgument => "an argument is invalid",
             Self::AddressFamily => "the address family is not supported",
+            Self::WouldBlock => "nothing came within the time limit of the socket",
+            Self::TimedOut => "the time limit is over",
+            Self::Cancelled => "the operation was cancelled",
             Self::KernelTooOld => "this kernel's io_uring is too old: Linux 6.13 or newer is needed",
         })
     }
@@ -58,6 +70,9 @@ impl From<RingError> for io::Error {
             RingError::TooManyInFlight => io::ErrorKind::OutOfMemory.into(),
             RingError::InvalidArgument => io::ErrorKind::InvalidInput.into(),
             RingError::AddressFamily => Self::from_raw_os_error(EAFNOSUPPORT),
+            RingError::WouldBlock => Self::from_raw_os_error(EAGAIN),
+            RingError::TimedOut => io::ErrorKind::TimedOut.into(),
+            RingError::Cancelled => Self::from_raw_os_error(ECANCELED),
             RingError::KernelTooOld => with_text(io::ErrorKind::Unsupported, error),
         }
     }
@@ -71,7 +86,7 @@ fn with_text(kind: io::ErrorKind, error: RingError) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::io::ErrorKind::{InvalidInput, NotConnected, OutOfMemory, ResourceBusy, Unsupported};
+    use std::io::ErrorKind::{InvalidInput, NotConnected, OutOfMemory, ResourceBusy, TimedOut, Unsupported, WouldBlock};
 
     use super::*;
 
@@ -83,6 +98,9 @@ mod tests {
             (RingError::TooManyInFlight, OutOfMemory, None, false),
             (RingError::InvalidArgument, InvalidInput, None, false),
             (RingError::AddressFamily, io::Error::from_raw_os_error(EAFNOSUPPORT).kind(), Some(EAFNOSUPPORT), false),
+            (RingError::WouldBlock, WouldBlock, Some(EAGAIN), false),
+            (RingError::TimedOut, TimedOut, None, false),
+            (RingError::Cancelled, io::Error::from_raw_os_error(ECANCELED).kind(), Some(ECANCELED), false),
             (RingError::KernelTooOld, Unsupported, None, true),
         ] {
             let made = io::Error::from(error);

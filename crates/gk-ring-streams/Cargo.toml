@@ -1,6 +1,6 @@
 [package]
 name = "gk-ring-streams"
-description = "Files and sockets as streams of chunks in BytesMut: multishot receives, and reads ahead."
+description = "The sockets of the standard library on io_uring, and files and sockets as streams of chunks in BytesMut."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -370,3 +370,32 @@ fn a_pool_has_the_buffers_that_were_set() -> Test {
     assert_eq!(kind(Pool::new(&refused, 0)), Some(ErrorKind::InvalidInput));
     Ok(())
 }
+
+#[test]
+fn a_full_peer_is_tried_again_so_often() -> Test {
+    use std::os::unix::net::UnixDatagram as Std;
+    for (retry, waits) in [(1, false), (300, true)] {
+        let ring = build(GkRingBuilder::new().send_retry(Duration::from_millis(retry)))?;
+        let path = std::env::temp_dir().join(format!("gk-send-retry-{}-{retry}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let receiver = Std::bind(&path)?;
+        // Several senders: one alone would be full with what it sent itself.
+        for _ in 0..8 {
+            let sender = Std::unbound()?;
+            sender.set_nonblocking(true)?;
+            while sender.send_to(b"x", &path).is_ok() {}
+        }
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            receiver.recv(&mut [0]).map(|_| receiver)
+        });
+        let sender = gk_ring_streams::net::UnixDatagram::unbound(&ring)?;
+        let mut sent = Ok(0);
+        let took = timed(|| sent = block_on(&ring, async { sender.send_to("x", &path).await.0 }));
+        std::fs::remove_file(&path)?;
+        assert_eq!(sent?, 1);
+        assert_eq!(took >= Duration::from_millis(250), waits, "{took:?}");
+        drop(join(thread)??);
+    }
+    Ok(())
+}

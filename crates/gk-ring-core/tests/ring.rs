@@ -6,7 +6,9 @@ mod common;
 use std::{
     io::{ErrorKind, Read as _, Write as _},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    task::Poll,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -197,5 +199,47 @@ fn p32_a_close_that_the_ring_cannot_take_still_tells_of_an_error() -> Test {
     assert_eq!(unsafe { libc::close(fd) }, 0);
     let Poll::Ready(result) = poll_once(&mut close) else { panic!("not ended") };
     assert_eq!(errno(result), Some(libc::EBADF));
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_operation_still_tells_what_it_did_and_hands_back_its_buffer() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(2).completions(2), ())?;
+    let (reader, mut writer) = pipe()?;
+    let reader = SharedFd::new(OwnedFd::from(reader));
+    // In flight, with nothing to read.
+    let mut read = ring.start(Read(reader.clone(), Vec::with_capacity(8)));
+    ring.submit()?;
+    read.cancel();
+    let (result, buf) = block_on(&ring, &mut read);
+    assert_eq!((errno(result), buf.capacity() >= 8), (Some(libc::ECANCELED), true));
+    read.cancel(); // Over: nothing happens.
+    // It was done just before: nothing is lost.
+    let mut read = ring.start(Read(reader.clone(), Vec::with_capacity(8)));
+    ring.submit()?;
+    writer.write_all(b"kept")?;
+    // The kernel does the read now, and nobody has looked yet.
+    ring.submit()?;
+    read.cancel();
+    let (result, buf) = block_on(&ring, &mut read);
+    assert_eq!((result?, buf), (4, b"kept".to_vec()));
+    // It waits for a slot: it is over at once, and those behind it are not held up.
+    let (hour, _other) = (ring.start(Hour::new()), ring.start(Hour::new()));
+    let mut read = ring.start(Read(reader.clone(), b"mine".to_vec()));
+    let task = Arc::new(Flag::default());
+    assert!(Pin::new(&mut read).poll(&mut Context::from_waker(&Waker::from(task.clone()))).is_pending());
+    let mut behind = ring.start(Nop);
+    assert!(poll_once(&mut behind).is_pending());
+    read.cancel();
+    assert_eq!(Arc::strong_count(&task), 1, "nobody in the line knows its task any more");
+    let Poll::Ready((result, buf)) = poll_once(&mut read) else { panic!("it is over") };
+    assert_eq!((errno(result), buf), (Some(libc::ECANCELED), b"mine".to_vec()));
+    // One slot for the one behind: it would go to the cancelled one, if that still stood in line.
+    drop(hour);
+    assert_eq!(block_on(&ring, behind)?, 0);
+    // One that was refused tells why, not that it was cancelled.
+    let mut refused = ring.reject(Nop, ErrorKind::InvalidInput.into());
+    refused.cancel();
+    assert_eq!(kind(block_on(&ring, refused)), Some(ErrorKind::InvalidInput));
     Ok(())
 }

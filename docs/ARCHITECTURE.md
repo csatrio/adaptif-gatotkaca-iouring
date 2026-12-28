@@ -8,7 +8,7 @@ A workspace of library crates for Linux 6.13 or newer:
 | `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc` |
 | `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core` |
 | `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-contracts`, `bytes` |
-| `crates/gk-ring-streams` | files and sockets as streams of chunks in `BytesMut` | `gk-ring-contracts`, `gk-ring-core`, `gk-ring-bytes`, `bytes`, `libc` |
+| `crates/gk-ring-streams` | the sockets of the standard library, and files and sockets as streams of chunks in `BytesMut` | `gk-ring-contracts`, `gk-ring-core`, `gk-ring-bytes`, `bytes`, `libc` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
 
 The tests of the core use the scheduler to drive the ring; the core itself never does. One thread owns a ring and drives it;
@@ -37,6 +37,7 @@ there is no executor and no global state.
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`: one multishot entry for a socket, a pipe or a terminal |
+| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs` |
 | `gk-ring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
 ## The path of an operation
@@ -140,6 +141,22 @@ memory is then used again; what the caller took out of it (`split`, `take`) stay
 - Without a free buffer (`ENOBUFS`) or a free slot, and always with `SqPoll`, a chunk is an ordinary read into memory of the stream. So a
   stream never waits for a chunk that another task holds.
 
+## Sockets
+
+`gk_ring_streams::net` puts the sockets of the standard library on the ring (QA.md Q42). Each type is a counted pointer to the ring, the
+socket of the standard library and what the kernel notes for it but does not look at for io_uring: the time limits and the non-blocking mode.
+`try_clone` shares these, as the kernel does.
+
+- What cannot wait is called on the socket of the standard library. What can is an operation of `gk_ring_core::net`.
+- A time limit is a timer beside the operation (`within`). When it ends first, the operation is cancelled (`Op::cancel`) but still awaited:
+  its own result counts, so a receive that was just done is not lost and a partial send tells its count.
+- A write carries `MSG_WAITALL`: `write(2)` waits until all is taken, and a send of io_uring would not.
+- In non-blocking mode a transfer carries `MSG_DONTWAIT`, and an accept is that of the standard library.
+- A message is sent with `MSG_DONTWAIT` always. After `EAGAIN` the socket is polled for room and the send starts anew (QA.md Q43). For a
+  peer that is not connected polling tells nothing, so every second time it pauses for `send_retry`.
+
+`tests/as_std.rs` runs the same scenarios on the sockets of the standard library and on these, and compares each step, on four kinds of ring.
+
 ## Settings
 
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
@@ -225,6 +242,11 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   the same flags, 2026-12-29: a receive of 64 bytes that come after it was started took 1324, 1293 and 1264 ns in groups of 32, and 2004, 1951
   and 1897 one at a time, on Unix sockets without the time of the writes; a NOP 132, 113 and 93, and 423, 400 and 371 (medians of 15
   alternating rounds of 25,000 to 100,000; a second run was within 3 %). The executor is a flag for each task: a real one adds its own cost.
+- Sockets (QA.md Q42), 2026-12-29, 32 TCP connections on loopback with 64 bytes on each in a round, without the time of the writes: `net::recv`
+  took 4472 to 4803 ns, `TcpStream::read` 4795 to 4884, with a time limit 4887 to 5096, and a blocking `read` of the standard library, whose
+  bytes were there, 4055 to 4099 (the medians of four runs of 7,200 rounds, two for the standard library, in every order of the four). One UDP
+  message to itself and back 5.4 µs against 4.0; to connect, accept and close 46.3 against 43.1. To keep the timer on the heap made the future
+  of a read smaller (224 bytes for 368) and not faster.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 

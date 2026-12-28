@@ -24,14 +24,14 @@ can still change.
 | [`gk-ring-core`](crates/gk-ring-core) | The ring, the operations on files (`fs`) and sockets (`net`), and the hooks for advanced features (`advanced`) | always |
 | [`gk-ring-scheduler`](crates/gk-ring-scheduler) | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down | always, unless you write your own |
 | [`gk-ring-bytes`](crates/gk-ring-bytes) | Lets `Bytes` and `BytesMut` be buffers of the ring | to use `bytes` |
-| [`gk-ring-streams`](crates/gk-ring-streams) | Files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | to read much, or on many connections |
+| [`gk-ring-streams`](crates/gk-ring-streams) | The sockets of the standard library (`net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | for networking, or to read much |
 | [`gk-ring-contracts`](crates/gk-ring-contracts) | The traits and settings the others share, without any dependency | to plug in your own buffers, files or scheduler |
 | [`gk-ring-utils`](crates/gk-ring-utils) | `GkRingArc`, a smaller `Arc` | rarely |
 
 ```text
 your tasks and executor
    │
-   ├── gk-ring-streams      chunks from files, sockets and pipes
+   ├── gk-ring-streams      sockets as in std, chunks from files, sockets and pipes
    ├── gk-ring-core         fs, net, advanced, your own operations
    │
 gk-ring-scheduler           submit, park, extensions
@@ -48,7 +48,7 @@ scheduler's. That is why you can replace either.
 [dependencies]
 gk-ring-core = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-core" }
 gk-ring-scheduler = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-scheduler" }
-# For BytesMut and streams:
+# For sockets, BytesMut and streams:
 gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
 gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
 bytes = "1"
@@ -149,8 +149,50 @@ async fn save(ring: &Handle, path: &str, bytes: Vec<u8>) -> io::Result<u64> {
 
 ## Sockets
 
-`gk_ring_core::net` has `accept`, `connect`, `recv` and `send`. Make the socket with the standard library and hand it to `SharedFd`,
-the counted file handle that every operation takes. TCP, UDP and Unix sockets all work.
+`gk_ring_streams::net` has the sockets of the standard library, with the same names, methods, results and errors: `TcpListener`,
+`TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`. What can wait is `async`, and the ring comes first where a socket
+is made.
+
+```rust
+use std::{io, time::Duration};
+
+use gk_ring_core::ring::Handle;
+use gk_ring_streams::net::{TcpListener, TcpStream, UdpSocket};
+
+async fn sockets(ring: &Handle) -> io::Result<()> {
+    let listener = TcpListener::bind(ring, "127.0.0.1:0")?;
+    let client = TcpStream::connect(ring, listener.local_addr()?).await?;
+    let (server, peer) = listener.accept().await?;
+    println!("{peer} connected");
+
+    client.set_nodelay(true)?;
+    client.write_all("ping").await.0?;
+    server.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let (count, buf) = server.read(Vec::with_capacity(4096)).await;
+    assert_eq!((count?, &buf[..]), (4, &b"ping"[..]));
+
+    let udp = UdpSocket::bind(ring, "127.0.0.1:0")?;
+    udp.send_to("to myself", udp.local_addr()?).await.0?;
+    let (result, buf) = udp.recv_from(Vec::with_capacity(1500)).await;
+    let (count, from) = result?;
+    assert_eq!((count, from), (buf.len(), udp.local_addr()?));
+    Ok(())
+}
+```
+
+- **The buffer** is handed over and comes back with the result, unlike there.
+- **To read and write at once**, give each task a handle of its own with `clone()`. It costs no system call.
+- **Leave sockets in blocking mode.** Nothing here blocks the thread. After `set_nonblocking(true)` you get `WouldBlock`, as there.
+- **Limit a wait with `set_read_timeout` and `set_write_timeout`**, not by dropping the future: a dropped receive can lose bytes that just came.
+- **Look names up elsewhere.** `connect("example.org:80")` works, but blocks the thread of the ring while it asks, as there.
+- **For many connections** give the socket to a [pool](#streams-of-chunks): `pool.recv(&stream)`.
+
+The documentation of the module lists every difference.
+
+### The operations themselves
+
+`gk_ring_core::net` has what these types are made of: `accept`, `connect`, `recv`, `send`, `recv_from`, `send_to`, `recv_vectored` and
+`send_vectored`. Make the socket with the standard library and hand it to `SharedFd`, the counted file handle that every operation takes.
 
 ```rust
 use std::{io, net::TcpListener};
@@ -169,7 +211,7 @@ async fn answer_one(ring: &Handle, listener: TcpListener) -> io::Result<()> {
 }
 ```
 
-A receive of 0 bytes is the end of the stream. A send can take only a part of a large buffer: pass `libc::MSG_WAITALL` as its flags, or
+A receive of 0 bytes is the end of the stream. Time limits and the non-blocking mode of the socket have no effect here. A send can take only a part of a large buffer: pass `libc::MSG_WAITALL` as its flags, or
 send the rest again, as the server under [Streams](#streams-of-chunks) does.
 
 ## Buffers
@@ -317,6 +359,7 @@ The ones you are most likely to change:
 | `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
+| `send_retry` | 1 ms | how soon a datagram is tried again on a peer that is full |
 | `pool_buffer_size` | 16 KiB | the size of each: large enough for a whole message is best |
 | `pool_ready` | 16 | how many of them wait in the kernel; grows by itself |
 
@@ -506,6 +549,10 @@ ranges overlap). Several reads at once were not reliably faster, as the kernel r
 | 1000 operations at once on a ring with 64 slots | 333 ns each |
 | `SqPoll`, 32 `NOP`s at a time | 220 against 123 ns: **slower**, as a `NOP` leaves the other core nothing to do |
 
+**Sockets, TCP on loopback**, 64 bytes on each of 32 connections: `TcpStream::read` took 4.8 to 4.9 µs, `net::recv` 4.5 to 4.8, and with
+a time limit 4.9 to 5.1. A blocking `read` of the standard library took 4.1 when the bytes were there already, which is the case that suits
+it: the ring pays when many connections wait.
+
 Not measured yet: TCP over a real network, and a comparison with `monoio-gatotkaca-zc` on real traffic.
 
 ## Good to know
@@ -515,6 +562,8 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
   operations than there are slots and waits for one of the last hangs.
 - **`SqPoll` and multishot receives.** With `SqPoll` the kernel can miss the end of a socket's stream, about once in 100,000 streams (Linux
   7.0, also with the bare `io-uring` crate). `Pool` uses ordinary receives there. With `recv_multi` of `advanced` you are on your own.
+- **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `gk_ring_core::net` a message that finds the peer full arrives
+  empty (Linux 7.0, also with the bare `io-uring` crate). `UnixDatagram` of `gk-ring-streams` avoids it.
 - **No `IO_DRAIN`.** While such an entry waits, the kernel can cancel nothing, and a shutdown takes its whole time.
 - **`read_file` is not for `O_DIRECT`**, which needs aligned buffers.
 - **A pool grows** when it is needed and does not shrink.

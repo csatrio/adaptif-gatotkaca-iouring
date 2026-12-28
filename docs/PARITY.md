@@ -20,7 +20,7 @@ for it (Q33).
 | `driver/uring/ignored.rs` | 280 | drop: a dropped operation's data is boxed (R8) |
 | `driver/op.rs`, `op/submit.rs` | 310 | `ring`: the operation trait and its future |
 | `driver/op/{read,write,open,fsync,statx}.rs` | 650 | `fs` (one buffer; vectored: later, operation trait) |
-| `driver/op/{recv,send,accept,connect}.rs` | 1,020 | `net` (one buffer; `sendmsg`/`recvmsg`, eager send: later) |
+| `driver/op/{recv,send,accept,connect}.rs` | 1,020 | `net` (also vectored and with addresses; control data, eager send: later) |
 | `driver/op/close.rs` | 60 | `ring`, with the shared fd |
 | `driver/shared_fd.rs` | 970 | `ring`: a counted owned fd |
 | `buf/io_buf.rs`, `slice.rs` | 960 | `gk-ring-contracts`, `buf`: the two traits and one range view |

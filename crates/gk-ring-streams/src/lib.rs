@@ -6,6 +6,8 @@
 //! | a socket | [`Pool::recv`] | multishot: one entry for all that comes |
 //! | a pipe, a terminal | [`Pool::read`] | the same |
 //!
+//! The sockets themselves, as the standard library has them: [`net`].
+//!
 //! The kernel has no multishot read for files with an end: it refuses one with `EBADFD`.
 //!
 //! # Chunks
@@ -42,6 +44,7 @@
 
 mod buffers;
 mod file;
+pub mod net;
 mod pool;
 
 pub use bytes::{self, BytesMut};

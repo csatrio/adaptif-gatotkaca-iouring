@@ -9,13 +9,14 @@ use std::{
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         linux::net::SocketAddrExt as _,
-        unix::net::{SocketAddr as UnixAddress, UnixListener},
+        unix::net::{SocketAddr as UnixAddress, UnixDatagram, UnixListener, UnixStream},
     },
     time::Duration,
 };
 
 use common::*;
 use gk_ring_core::{
+    buf::{IoBufMut as _, Slice},
     net::{self, Address},
     ring::SharedFd,
 };
@@ -179,5 +180,71 @@ fn p12_a_connection_nobody_waits_for_is_closed() -> Test {
         client.set_read_timeout(Some(Duration::from_secs(5)))?;
         assert_eq!(client.read(&mut [0])?, 0, "closed by the ring, not left open");
         Ok(())
+    })
+}
+
+#[test]
+fn messages_carry_the_address_they_came_from() -> Test {
+    on_ring(|ring| {
+        block_on(ring, async {
+            for local in ["127.0.0.1:0", "[::1]:0"] {
+                let (a, b) = (UdpSocket::bind(local)?, UdpSocket::bind(local)?);
+                let (from_a, from_b) = (a.local_addr()?, b.local_addr()?);
+                let (a, b) = (SharedFd::new(a), SharedFd::new(b));
+                assert_eq!(net::send_to(ring, &a, "a long message", from_b, 0).await.0?, 14);
+                // More bytes than there is room for: only what fits is shown.
+                let (result, buf) = net::recv_from(ring, &b, vec![0xAA; 6], libc::MSG_TRUNC).await;
+                let (n, Address::Ip(from)) = result? else { panic!("not an IP address") };
+                assert_eq!((n, from, &buf[..]), (14, from_a, &b"a long"[..]));
+            }
+            let name = |what: &str| UnixAddress::from_abstract_name(format!("gk-core-{}-{what}", std::process::id()));
+            let (a, b) = (UnixDatagram::bind_addr(&name("a")?)?, UnixDatagram::bind_addr(&name("b")?)?);
+            assert_eq!(net::send_to(ring, &SharedFd::new(a), "x", name("b")?, 0).await.0?, 1);
+            let (_, Address::Unix(from)) = net::recv_from(ring, &SharedFd::new(b), vec![0; 8], 0).await.0? else { panic!("not Unix") };
+            assert_eq!(from.as_abstract_name(), name("a")?.as_abstract_name(), "as long as it is, and no longer");
+            // The kernel throws these away: the buffers must not show what was in memory before.
+            let (mut client, server) = connected()?;
+            client.write_all(b"abcdefgh")?;
+            let old = || {
+                let mut buf = vec![0xAA; 8];
+                buf.clear();
+                buf.into_slice_mut(..4)
+            };
+            let (result, buf) = net::recv_from(ring, &server, old()?, libc::MSG_TRUNC).await;
+            assert_eq!((result?.0, buf.into_inner()), (4, vec![0; 4]));
+            let (n, bufs) = net::recv_vectored(ring, &server, vec![old()?], libc::MSG_TRUNC).await;
+            assert_eq!((n?, bufs.into_iter().map(Slice::into_inner).collect::<Vec<_>>()), (4, vec![vec![0; 4]]));
+            let (a, b) = UnixDatagram::pair()?;
+            a.send(b"x")?;
+            let (result, buf) = net::recv_from(ring, &SharedFd::new(b), Vec::with_capacity(8), 0).await;
+            assert!(matches!(result?, (1, Address::Other(0))), "no address");
+            assert_eq!(buf, b"x");
+            let refused = net::send_to(ring, &SharedFd::new(a), b"back".to_vec(), Address::Other(40), 0).await;
+            assert_eq!((errno(refused.0), refused.1), (Some(libc::EAFNOSUPPORT), b"back".to_vec()));
+            Test::Ok(())
+        })
+    })
+}
+
+#[test]
+fn several_buffers_are_used_one_after_the_other() -> Test {
+    on_ring(|ring| {
+        block_on(ring, async {
+            let (a, b) = UnixStream::pair()?;
+            let (a, b) = (SharedFd::new(a), SharedFd::new(b));
+            let (n, bufs) = net::send_vectored(ring, &a, vec![b"ab".to_vec(), Vec::new(), b"cdefg".to_vec()], 0).await;
+            assert_eq!((n?, bufs), (7, vec![b"ab".to_vec(), Vec::new(), b"cdefg".to_vec()]));
+            let room = |len| vec![0xAA; len];
+            let (n, bufs) = net::recv_vectored(ring, &b, vec![room(3), room(3), room(3), room(3)], 0).await;
+            assert_eq!((n?, bufs), (7, vec![b"abc".to_vec(), b"def".to_vec(), b"g".to_vec(), Vec::new()]));
+            // More than the kernel takes at once: a short transfer.
+            let many: Vec<Vec<u8>> = (0..1_500u32).map(|i| vec![i as u8]).collect();
+            assert_eq!(net::send_vectored(ring, &a, many.clone(), 0).await.0?, 1_024);
+            let (n, bufs) = net::recv_vectored(ring, &b, vec![room(1); 1_500], 0).await;
+            assert_eq!(n?, 1_024);
+            assert!(bufs[..1_024] == many[..1_024] && bufs[1_024..].iter().all(Vec::is_empty));
+            assert_eq!(net::send_vectored(ring, &a, Vec::<Vec<u8>>::new(), 0).await.0?, 0);
+            Test::Ok(())
+        })
     })
 }

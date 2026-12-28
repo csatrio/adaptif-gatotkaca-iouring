@@ -1,10 +1,10 @@
 # AGENTS.md: `gk-ring-streams`
 
 Scope: `crates/gk-ring-streams/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q40, Q41.
+Decisions: `docs/QA.md` Q40 to Q43.
 
 ## What the crate is
-Files and sockets as streams of chunks in `BytesMut`, on the hooks of `gk-ring-core`. `src/file.rs`: `read_file`, for files with an end.
+The sockets of the standard library on the ring (`src/net/`), and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gk-ring-core`. `src/file.rs`: `read_file`, for files with an end.
 `src/pool.rs`: `Pool` and its `Receiver`, multishot for sockets, pipes and terminals. `src/buffers.rs`: the memory of a pool. `for_each` of
 both is the task. There is no executor.
 
@@ -24,7 +24,16 @@ both is the task. There is no executor.
   at again.
 - A chunk is never longer than its setting says: a `BytesMut` can have more room than was asked for (`Room`).
 
+### `net`
+- The standard library is the measure: a method has its name, result and error. What differs is in the list at the top of `src/net/mod.rs`.
+- What cannot wait is the method of the standard library, not one of our own.
+- A time limit cancels with `Op::cancel` and takes the result; dropping the operation would lose what just came.
+- A socket for messages sends only through `send_message`: the kernel empties a message that waits.
+- What the kernel notes for the open socket is in `Modes`, which `try_clone` shares.
+
 ## Tests
+A method of `net` gets a step in `tests/as_std/scenarios.rs`, which runs on the standard library and on ours (`SHOW=1` with `--nocapture` prints
+what each step saw). What only the ring can do wrong is in `tests/net.rs`.
 `tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
 run it longer after a change to `pool.rs` or `buffers.rs`: `STREAM_SEEDS=12000 cargo test --release -p gk-ring-streams --test storm`
 (about 50 s). The unit tests of `src/buffers.rs` run under miri.

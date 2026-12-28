@@ -51,6 +51,7 @@ use self::{
 
 // The contracts know the numbers of Linux without `libc`.
 const _: () = assert!(errors::EBUSY == libc::EBUSY && errors::EAFNOSUPPORT == libc::EAFNOSUPPORT);
+const _: () = assert!(errors::EAGAIN == libc::EAGAIN && errors::ECANCELED == libc::ECANCELED);
 
 /// What the ring and its handles share.
 struct Shared {
@@ -256,6 +257,13 @@ impl Shared {
         let second = self.core.borrow_mut().cancel(token);
         Ok(second?)
     }
+
+    /// Cancel `token`, or have the scheduler do it later if there is no room for it.
+    fn cancel_or_later(&self, token: Token) {
+        if self.cancel(token).is_err() {
+            self.queue.cancel_later(token.0);
+        }
+    }
 }
 
 /// As the kernel takes the time of [`SqPoll`]. Zero would be its own default, a whole second.
@@ -343,9 +351,7 @@ impl Handle {
     /// Like [`cancel`](Self::cancel), for one that goes away and cannot ask again, such as a `drop`: if there is no room for it, the
     /// scheduler asks later ([`WorkQueue::cancel_later`]).
     pub fn cancel_or_later(&self, token: Token) {
-        if self.shared.cancel(token).is_err() {
-            self.shared.queue.cancel_later(token.0);
-        }
+        self.shared.cancel_or_later(token);
     }
 
     /// Open an address for completions that no entry of this ring causes, such as messages of other rings

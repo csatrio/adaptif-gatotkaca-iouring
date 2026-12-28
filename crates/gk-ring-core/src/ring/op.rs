@@ -176,6 +176,26 @@ impl<O: Operation> Op<O> {
         }
     }
 
+    /// Ask the kernel to stop the operation, and keep the future: it still ends with what became of the operation, and hands back the
+    /// buffer. That is how to give up without losing anything, as a receive can be done just before it is stopped.
+    ///
+    /// What was stopped ends with `ECANCELED`, or with `EINTR` if a worker of the kernel was waiting in it. A send or receive that did a
+    /// part of its work tells how much. One that waits for a slot of the ring never starts, and is over at once: poll it again, as nobody
+    /// is woken for that.
+    pub fn cancel(&mut self) {
+        match self.end() {
+            Stage::Started(token, operation) => {
+                self.stage = Stage::Started(token, operation);
+                self.shared.cancel_or_later(token);
+            }
+            Stage::Held(operation, held) => {
+                self.stage = Stage::Refused(operation, RingError::Cancelled.into());
+                self.shared.queue.leave_line(held.place);
+            }
+            stage => self.stage = stage,
+        }
+    }
+
     pub(super) fn rejected(shared: Rc<Shared>, operation: O, error: io::Error) -> Self {
         Self { shared, stage: Stage::Refused(operation, error) }
     }
@@ -250,9 +270,9 @@ impl Shared {
         match kept {
             Ok((was, cancel)) => {
                 drop(was);
-                if cancel && self.cancel(token).is_err() {
-                    // There was no room for it. Nobody else knows of this operation any more, which may never end by itself.
-                    self.queue.cancel_later(token.0);
+                if cancel {
+                    // Nobody else knows of this operation any more, which may never end by itself.
+                    self.cancel_or_later(token);
                 }
             }
             // It was in flight just before. Should it not be: leaked, as the kernel may use it.
