@@ -9,6 +9,13 @@ license = "MIT OR Apache-2.0"
 io-uring = "0.7.17"
 libc = "0.2"
 
+[features]
+default = ["fs", "net"]
+# Operations on files: open, read, write, fsync, statx.
+fs = []
+# Operations on sockets: recv, send, accept, connect.
+net = []
+
 # Lint levels live here; the gate denies warnings.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

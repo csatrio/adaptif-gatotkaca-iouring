@@ -99,6 +99,10 @@ impl<O: Operation> Op<O> {
         Self { shared, operation: Some(operation), state }
     }
 
+    pub(super) fn rejected(shared: Rc<Shared>, operation: O, error: io::Error) -> Self {
+        Self { shared, operation: Some(operation), state: Started::No(Some(error)) }
+    }
+
     fn take(&mut self) -> O {
         self.operation.take().expect("an operation was polled after it ended")
     }

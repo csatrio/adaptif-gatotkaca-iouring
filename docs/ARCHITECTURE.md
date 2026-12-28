@@ -10,6 +10,8 @@ there is no executor and no global state.
 | `src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `src/ring/hooks.rs` | `Completions`, `Token`, `Ends`; `Extension`, `Wait` |
 | `src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, runs under miri |
+| `src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
+| `src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `src/ring/fd.rs` | `AsTarget`, `Target`, `with_target!`; `SharedFd` and its close |
 
 ## The path of an operation
@@ -19,6 +21,22 @@ there is no executor and no global state.
    and may leave work: a waker to wake, an owner to call, dropped data to discard. The work is queued.
 3. `Ring::deliver` does that work in order, one piece at a time.
 4. The woken future takes the result out of the slot, which frees it.
+
+`fs` and `net` are operations like those of any other crate: they use only the public trait.
+
+## The hooks
+
+| Hook | For |
+|---|---|
+| `Operation` | one entry, one result |
+| `Handle::start_entries` with a `Completions` owner | multishot, zero-copy send in two steps, linked chains (also with `CQE_SKIP_SUCCESS`), link timeouts, readiness |
+| `Handle::with_submitter`, `AsTarget` | registered buffers and files, buffer rings |
+| `Handle::open_inbox` | messages from other rings |
+| `Extension`, the type parameter of `Ring` | before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
+
+`tests/hooks.rs` builds each of these features in small. An extension left at its defaults costs nothing: 158.5 ns per NOP
+against 158.0 without one, 99.5 for the bare `io-uring` crate and 156.5 for the source (32 NOPs per submit, median of 9
+rounds of 640,000, one pinned core, Linux 7.0, 2026-12-28; the ranges of the first two overlap).
 
 ## Invariants
 

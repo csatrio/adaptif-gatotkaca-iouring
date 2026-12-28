@@ -1,7 +1,9 @@
 # Parity
 
 Source: `../monoio-gatotkaca-zc` at commit `5d471bf`; paths are under `monoio/src/`. All rows were learned by reading the
-source; none has been run yet.
+source. `verified` rows were also run against it on 2026-12-28 (Linux 7.0): 547 cases through both, 400 of them generated
+reads and writes, all ways to combine the open options, and sockets. Two answers differed: P42 and P54, as decided. The
+program was thrown away.
 
 `decision`: same, change, drop, bug-kept, quirk-kept. `status`: open, ported, verified, dropped.
 
@@ -46,10 +48,10 @@ source; none has been run yet.
 | P9 | A negative result is an error with that errno. | `Ref::result` | same | ported | `tests/ring.rs` p9 |
 | P10 | Dropping a future whose operation is in flight asks the kernel to cancel it; buffer and fd are kept until the last completion. | `drop_op_with` | same (the source has a feature to switch the cancel off: dropped) | ported | `tests/ring.rs` p10, unit tests of `src/ring/slots.rs` |
 | P11 | A close is never cancelled. | `Close::SKIP_CANCEL` | same | ported | `tests/ring.rs` p11 |
-| P12 | An fd delivered to an operation nobody waits for is closed. | `MaybeFd` | same, through the trait's `discard` | ported | unit tests of `src/ring/slots.rs` |
+| P12 | An fd delivered to an operation nobody waits for is closed. | `MaybeFd` | same, through the trait's `discard` | ported | unit tests of `src/ring/slots.rs`; `tests/fs.rs` and `tests/net.rs` p12 |
 | P13 | Wakers, drops and handlers run while the ring's state is not borrowed, so they may use the ring. | `run_deferred` | same | ported | `tests/ring.rs` p13 |
 | P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | ported | `tests/hooks.rs` p14; one queue, by reading `Ring::deliver` |
-| P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `tests/ring.rs` p15 |
+| P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `tests/ring.rs` p15; the source loses it (G2), run on its own |
 | P16 | Dropping the ring cancels what is in flight and waits up to 2 s for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `tests/ring.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
 | P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `tests/ring.rs` p17 |
 | P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it | dropped | |
@@ -68,15 +70,18 @@ source; none has been run yet.
 | P31 | Dropping the last handle closes the fd with `close(2)`. | `start_close` | change: Q10 | ported | `tests/ring.rs` p31 |
 | P32 | An explicit close goes through the ring and returns its error. | `SharedFd::close` (ignores it) | change: Q10 | ported | `tests/ring.rs` p32 |
 | P33 | An explicit close while other handles exist is refused and gives the handle back. | `SharedFd::close` (waits for them) | change: no hidden wait | ported | `tests/ring.rs` p33 |
-| P40 | `read_at`/`write_at` at an offset; one past `i64::MAX` is `InvalidInput`. | `ReadAt`, `WriteAt` | same | open | |
-| P41 | `read`/`write` use and move the file position (offset -1). | `Read`, `Write` | same | open | |
-| P42 | A buffer of 4 GiB or more is a short transfer. | `as _` to `u32` | change: G3 | open | |
-| P43 | A read fills from the start of the buffer, up to its capacity, and sets its length to what was read. | `read_result!`, `IoBufMut` | same | open | |
-| P44 | Open: flags and mode, relative to the working directory, `O_CLOEXEC` always. | `Open` | same | open | |
-| P45 | A path with a NUL byte is `InvalidInput`. | `util.rs` `cstr` | same | open | |
-| P46 | `fsync` and `fdatasync`. No ordering against writes in flight, as documented. | `Fsync` | same | open | |
-| P47 | `statx` by fd and by path (`STATX_ALL`). | `Statx` | same | open | |
-| P50 | `recv` with `MSG_*` flags; 0 is the end of the stream. | `Recv` | same | open | |
-| P51 | `send` with `MSG_*` flags and always `MSG_NOSIGNAL`. | `Send` | same: Q11 | open | |
-| P52 | `accept` returns the socket and the peer address, `SOCK_CLOEXEC` always. | `Accept` | change: Q11 | open | |
-| P53 | `connect` to IPv4, IPv6 and Unix addresses. | `Connect`, `ConnectUnix` | same | open | |
+| P40 | `read_at`/`write_at` at an offset; one past `i64::MAX` is `InvalidInput`. | `ReadAt`, `WriteAt` | same | verified | `tests/fs.rs` p40; side by side |
+| P41 | `read`/`write` use and move the file position (offset -1). | `Read`, `Write` | same | ported | `tests/fs.rs` p41 |
+| P42 | A buffer of 4 GiB or more is a short transfer. | `as _` to `u32` | change: G3 | verified | `tests/fs.rs` p42; side by side: the source returns 0 |
+| P43 | A read fills from the start of the buffer, up to its capacity, and sets its length to what was read. | `read_result!`, `IoBufMut` | same | verified | `tests/fs.rs` p43; side by side |
+| P44 | Open: flags and mode, relative to the working directory, `O_CLOEXEC` always. | `Open` | same | verified | `tests/fs.rs` p44; side by side (`O_CLOEXEC` and the mode: ours only) |
+| P45 | A path with a NUL byte is `InvalidInput`. | `util.rs` `cstr` | same | verified | `tests/fs.rs` p45; side by side |
+| P46 | `fsync` and `fdatasync`. No ordering against writes in flight, as documented. | `Fsync` | same | verified | `tests/fs.rs` p46; side by side |
+| P47 | `statx` by fd and by path (`STATX_ALL`). | `Statx` | same | verified | `tests/fs.rs` p47; side by side |
+| P50 | `recv` with `MSG_*` flags; 0 is the end of the stream. | `Recv` | same | verified | `tests/net.rs` p50; side by side |
+| P51 | `send` with `MSG_*` flags and always `MSG_NOSIGNAL`. | `Send` | same: Q11 | verified | `tests/net.rs` p51; side by side |
+| P52 | `accept` returns the socket and the peer address, `SOCK_CLOEXEC` always. | `Accept` | change: Q11 | verified | `tests/net.rs` p52; side by side (IPv4) |
+| P53 | `connect` to IPv4, IPv6 and Unix addresses. | `Connect`, `ConnectUnix` | same | verified | `tests/net.rs` p53; side by side (IPv4) |
+| P54 | `recv` with `MSG_TRUNC` returns the kernel's count and shows only bytes that were written, or zeros. | `Recv` | change: G4 | verified | `tests/net.rs` p50; side by side: the source shows old memory |
+| P55 | An abstract Unix name may have 107 bytes. | `socket_addr` | change: G5 | ported | unit test in `src/net.rs` |
+| P56 | A peer address of another family, or a Unix path without an end mark, does not lose the connection. | `from_parts` (panics on another family) | change | ported | unit test in `src/net.rs` |

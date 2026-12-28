@@ -1,8 +1,20 @@
 # adaptif-gatotkaca-iouring
 
-A Rust library that will be a port of `monoio-gatotkaca-zc`, an io_uring-only, thread-per-core async runtime.
+A small io_uring core for Rust: one ring, one thread, no executor. Files and sockets plug into it as modules, and other
+crates can plug in more. Linux 6.13 or newer. Ported from the driver of `monoio-gatotkaca-zc`.
 
-**Status:** repository set-up only. No behaviour is ported yet, and the scope of the port is not decided
-([docs/TODO.md](docs/TODO.md)).
+- `ring`: drive it with `submit` and `park`; add operations with the `Operation` trait; hooks for multishot, zero-copy,
+  registered buffers and files, linked chains, messages between rings and wakes from other threads.
+- `fs` (feature, on by default): open, read, write, fsync, statx.
+- `net` (feature, on by default): recv, send, accept, connect.
 
-Developing it: [AGENTS.md](AGENTS.md). Documents: [docs/README.md](docs/README.md).
+```rust
+let ring = Ring::new(1024)?;
+let file = fs::open(&ring, "data.bin", &fs::OpenOptions::new().read(true)).await?;
+let (result, buf) = fs::read_at(&ring, &file, Vec::with_capacity(4096), 0).await;
+```
+
+A whole program, with the loop that drives the ring, is at the top of `src/lib.rs`.
+
+Developing it: [AGENTS.md](AGENTS.md). Documents: [docs/README.md](docs/README.md). Licence: MIT or Apache-2.0; see
+[NOTICE](NOTICE) for the projects it derives from.

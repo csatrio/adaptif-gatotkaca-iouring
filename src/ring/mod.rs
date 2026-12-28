@@ -29,6 +29,8 @@ use io_uring::{
     types::{SubmitArgs, Timespec},
 };
 
+#[cfg(any(feature = "fs", feature = "net"))]
+pub(crate) use self::fd::opened;
 use self::slots::{IGNORED, MAX_ENTRIES, Slots, Work, entry_user_data};
 pub use self::{
     fd::{AsTarget, Close, SharedFd, Target},
@@ -187,6 +189,12 @@ impl Handle {
     /// If it cannot be started, the future tells so: it ends with what [`Operation::rejected`] makes of the error.
     pub fn start<O: Operation>(&self, operation: O) -> Op<O> {
         Op::start(self.shared.clone(), operation)
+    }
+
+    /// A future that ends with `error`, for an operation that turned out wrong before it could start. A caller then has one
+    /// place where errors arrive, and gets its buffer back.
+    pub fn reject<O: Operation>(&self, operation: O, error: io::Error) -> Op<O> {
+        Op::rejected(self.shared.clone(), operation, error)
     }
 
     /// Start entries whose completions all go to `owner`: a multishot operation, a zero-copy send, a linked chain.

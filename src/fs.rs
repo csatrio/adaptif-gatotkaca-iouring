@@ -1,0 +1,315 @@
+//! Operations on files. Each function starts one and returns its future.
+//!
+//! They are ordinary [`Operation`]s: this module uses nothing of the ring that another crate could not.
+
+use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::Path};
+
+use io_uring::{
+    opcode,
+    squeue::Entry,
+    types::{Fd, FsyncFlags},
+};
+
+use crate::{
+    BufResult,
+    buf::{IoBuf, IoBufMut, entry_len},
+    ring::{AsTarget, Handle, Op, Operation, SharedFd, opened},
+    with_target,
+};
+
+/// The offset that stands for the file's own position, as `read(2)` and `write(2)` use it.
+const FILE_POSITION: u64 = u64::MAX;
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// Offsets are signed in the kernel, and -1 means something else.
+fn check_offset(offset: u64) -> io::Result<()> {
+    if i64::try_from(offset).is_err() { Err(invalid("a file offset past i64::MAX")) } else { Ok(()) }
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| invalid("a path with a NUL byte"))
+}
+
+/// Start `operation`, unless `checked` is an error already.
+fn start<O: Operation>(ring: &Handle, checked: io::Result<()>, operation: O) -> Op<O> {
+    match checked {
+        Ok(()) => ring.start(operation),
+        Err(error) => ring.reject(operation, error),
+    }
+}
+
+/// The operation of [`read`] and [`read_at`].
+#[derive(Debug)]
+pub struct Read<F, B> {
+    file: F,
+    buf: B,
+    offset: u64,
+}
+
+/// Read at `offset`, from the start of `buf` and up to its room. The file's own position is not used.
+///
+/// Returns how many bytes were read, 0 at the end of the file. Then `buf` holds exactly those.
+pub fn read_at<F: AsTarget + Clone, B: IoBufMut>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Read<F, B>> {
+    start(ring, check_offset(offset), Read { file: file.clone(), buf, offset })
+}
+
+/// Like [`read_at`], but at the file's own position, which moves on. Also for what has no position, such as a pipe.
+///
+/// Several of these at once on one file have no order among them.
+pub fn read<F: AsTarget + Clone, B: IoBufMut>(ring: &Handle, file: &F, buf: B) -> Op<Read<F, B>> {
+    ring.start(Read { file: file.clone(), buf, offset: FILE_POSITION })
+}
+
+// SAFETY: `IoBufMut` promises that the memory stays in place while the value lives; the value holds the file.
+unsafe impl<F: AsTarget, B: IoBufMut> Operation for Read<F, B> {
+    type Output = BufResult<usize, B>;
+
+    fn entry(&mut self) -> Entry {
+        let (ptr, len) = (self.buf.write_ptr(), entry_len(self.buf.bytes_total()));
+        with_target!(self.file.target(), |fd| opcode::Read::new(fd, ptr, len).offset(self.offset).build())
+    }
+
+    fn complete(mut self, result: io::Result<u32>, _flags: u32) -> Self::Output {
+        let result = result.map(|n| n as usize);
+        if let Ok(n) = result {
+            // SAFETY: the kernel wrote `n` bytes, no more than it was given room for.
+            unsafe { self.buf.set_init(n) };
+        }
+        (result, self.buf)
+    }
+}
+
+/// The operation of [`write`] and [`write_at`].
+#[derive(Debug)]
+pub struct Write<F, B> {
+    file: F,
+    buf: B,
+    offset: u64,
+}
+
+/// Write the initialized bytes of `buf` at `offset`. The file's own position is not used.
+///
+/// Returns how many bytes were written, which can be fewer than there are.
+pub fn write_at<F: AsTarget + Clone, B: IoBuf>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Write<F, B>> {
+    start(ring, check_offset(offset), Write { file: file.clone(), buf, offset })
+}
+
+/// Like [`write_at`], but at the file's own position, which moves on. Also for what has no position, such as a pipe.
+///
+/// Several of these at once on one file have no order among them.
+pub fn write<F: AsTarget + Clone, B: IoBuf>(ring: &Handle, file: &F, buf: B) -> Op<Write<F, B>> {
+    ring.start(Write { file: file.clone(), buf, offset: FILE_POSITION })
+}
+
+// SAFETY: `IoBuf` promises that the memory stays in place while the value lives; the value holds the file.
+unsafe impl<F: AsTarget, B: IoBuf> Operation for Write<F, B> {
+    type Output = BufResult<usize, B>;
+
+    fn entry(&mut self) -> Entry {
+        let (ptr, len) = (self.buf.read_ptr(), entry_len(self.buf.bytes_init()));
+        with_target!(self.file.target(), |fd| opcode::Write::new(fd, ptr, len).offset(self.offset).build())
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> Self::Output {
+        (result.map(|n| n as usize), self.buf)
+    }
+}
+
+/// How to open a file. The same options and rules as [`std::fs::OpenOptions`].
+#[derive(Clone, Debug)]
+pub struct OpenOptions {
+    read: bool,
+    write: bool,
+    append: bool,
+    truncate: bool,
+    create: bool,
+    create_new: bool,
+    mode: u32,
+    custom_flags: i32,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+macro_rules! options {
+    ($($(#[$doc:meta])* $name:ident: $ty:ty),* $(,)?) => {$(
+        $(#[$doc])*
+        pub fn $name(mut self, $name: $ty) -> Self {
+            self.$name = $name;
+            self
+        }
+    )*};
+}
+
+impl OpenOptions {
+    /// Nothing set: choose at least one of read, write and append.
+    pub fn new() -> Self {
+        Self { read: false, write: false, append: false, truncate: false, create: false, create_new: false, mode: 0o666, custom_flags: 0 }
+    }
+
+    options! {
+        /// Allow reads.
+        read: bool,
+        /// Allow writes.
+        write: bool,
+        /// Allow writes, all of them at the end.
+        append: bool,
+        /// Empty the file. Needs `write`.
+        truncate: bool,
+        /// Create the file if it is not there. Needs `write` or `append`.
+        create: bool,
+        /// Create the file, and fail if something is there.
+        create_new: bool,
+        /// The permissions of a file that is created, less the process's umask. 0o666 unless set.
+        mode: u32,
+        /// More `O_*` flags. The access mode in them is ignored.
+        custom_flags: i32,
+    }
+
+    fn flags(&self) -> io::Result<i32> {
+        let access = match (self.read, self.write, self.append) {
+            (true, false, false) => libc::O_RDONLY,
+            (false, true, false) => libc::O_WRONLY,
+            (true, true, false) => libc::O_RDWR,
+            (false, _, true) => libc::O_WRONLY | libc::O_APPEND,
+            (true, _, true) => libc::O_RDWR | libc::O_APPEND,
+            (false, false, false) => return Err(invalid("neither read, write nor append")),
+        };
+        if !self.write && !self.append && (self.truncate || self.create || self.create_new) {
+            return Err(invalid("creating or truncating needs write or append"));
+        }
+        if self.append && self.truncate && !self.create_new {
+            return Err(invalid("append and truncate exclude each other"));
+        }
+        let creation = match (self.create, self.truncate, self.create_new) {
+            (_, _, true) => libc::O_CREAT | libc::O_EXCL,
+            (true, true, false) => libc::O_CREAT | libc::O_TRUNC,
+            (true, false, false) => libc::O_CREAT,
+            (false, true, false) => libc::O_TRUNC,
+            (false, false, false) => 0,
+        };
+        Ok(access | creation | libc::O_CLOEXEC | self.custom_flags & !libc::O_ACCMODE)
+    }
+}
+
+/// The operation of [`open`].
+#[derive(Debug)]
+pub struct Open {
+    path: CString,
+    flags: i32,
+    mode: u32,
+}
+
+/// Open the file at `path`, relative to the working directory. It is always closed on `exec` (`O_CLOEXEC`).
+pub fn open(ring: &Handle, path: impl AsRef<Path>, options: &OpenOptions) -> Op<Open> {
+    match (c_path(path.as_ref()), options.flags()) {
+        (Ok(path), Ok(flags)) => ring.start(Open { path, flags, mode: options.mode }),
+        (Err(error), _) | (_, Err(error)) => ring.reject(Open { path: CString::default(), flags: 0, mode: 0 }, error),
+    }
+}
+
+// SAFETY: the bytes of a `CString` are on the heap.
+unsafe impl Operation for Open {
+    type Output = io::Result<SharedFd>;
+
+    fn entry(&mut self) -> Entry {
+        opcode::OpenAt::new(Fd(libc::AT_FDCWD), self.path.as_ptr()).flags(self.flags).mode(self.mode).build()
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<SharedFd> {
+        // SAFETY: the result of an open is a new descriptor.
+        result.map(|fd| unsafe { opened(fd) })
+    }
+
+    fn discard(self, result: io::Result<u32>, flags: u32) {
+        drop(self.complete(result, flags));
+    }
+}
+
+/// The operation of [`fsync`] and [`fdatasync`].
+#[derive(Debug)]
+pub struct Fsync<F> {
+    file: F,
+    flags: FsyncFlags,
+}
+
+/// Bring the file's data and metadata to the disk, like `fsync(2)`.
+///
+/// It covers what was written before: wait for a write to complete first. It has no order with writes in flight.
+pub fn fsync<F: AsTarget + Clone>(ring: &Handle, file: &F) -> Op<Fsync<F>> {
+    ring.start(Fsync { file: file.clone(), flags: FsyncFlags::empty() })
+}
+
+/// Like [`fsync`], without metadata that is not needed to read the data, like `fdatasync(2)`.
+pub fn fdatasync<F: AsTarget + Clone>(ring: &Handle, file: &F) -> Op<Fsync<F>> {
+    ring.start(Fsync { file: file.clone(), flags: FsyncFlags::DATASYNC })
+}
+
+// SAFETY: no pointers; the value holds the file.
+unsafe impl<F: AsTarget> Operation for Fsync<F> {
+    type Output = io::Result<()>;
+
+    fn entry(&mut self) -> Entry {
+        with_target!(self.file.target(), |fd| opcode::Fsync::new(fd).flags(self.flags).build())
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
+        result.map(drop)
+    }
+}
+
+/// The operation of [`statx`] and [`statx_path`].
+pub struct Statx {
+    /// The file asked about, by descriptor or by path.
+    file: Option<SharedFd>,
+    path: CString,
+    flags: i32,
+    answer: Box<libc::statx>,
+}
+
+impl Statx {
+    fn new(file: Option<SharedFd>, path: CString, flags: i32) -> Self {
+        // SAFETY: `statx` is made of integers only, for which zero is a value.
+        let answer = Box::new(unsafe { std::mem::zeroed() });
+        Self { file, path, flags, answer }
+    }
+}
+
+/// What the kernel knows about an open file, like `statx(2)` with `STATX_ALL`.
+///
+/// The field `stx_mask` tells which fields are filled. It takes a [`SharedFd`]: the kernel does not do this for registered
+/// files.
+pub fn statx(ring: &Handle, file: &SharedFd) -> Op<Statx> {
+    ring.start(Statx::new(Some(file.clone()), CString::default(), libc::AT_EMPTY_PATH))
+}
+
+/// Like [`statx`], for the file at `path`, relative to the working directory. `flags` are `AT_*` flags: 0, or
+/// `AT_SYMLINK_NOFOLLOW` to ask about a symbolic link itself.
+pub fn statx_path(ring: &Handle, path: impl AsRef<Path>, flags: i32) -> Op<Statx> {
+    match c_path(path.as_ref()) {
+        Ok(path) => ring.start(Statx::new(None, path, flags)),
+        Err(error) => ring.reject(Statx::new(None, CString::default(), 0), error),
+    }
+}
+
+// SAFETY: the path and the answer are on the heap; the value holds the file.
+unsafe impl Operation for Statx {
+    type Output = io::Result<libc::statx>;
+
+    fn entry(&mut self) -> Entry {
+        use std::os::fd::AsRawFd;
+        let directory = self.file.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+        let answer: *mut libc::statx = &mut *self.answer;
+        opcode::Statx::new(Fd(directory), self.path.as_ptr(), answer.cast()).flags(self.flags).mask(libc::STATX_ALL).build()
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<libc::statx> {
+        result.map(|_| *self.answer)
+    }
+}

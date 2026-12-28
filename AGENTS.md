@@ -11,10 +11,11 @@ Correct a document of ours that lost because it had gone stale, in the same chan
 
 # Description
 
-A Rust library, one crate at the repository root, that will be a port of `monoio-gatotkaca-zc` (an io_uring-only,
-thread-per-core async runtime; a fork of bytedance/monoio), checked out at `../monoio-gatotkaca-zc`. `just` runs every
-check. Before touching it: nothing is ported yet and the scope of the port is not decided (`docs/TODO.md`), and the
-source repository is read, never edited, from work here.
+A Rust library, one crate at the repository root: an io_uring core without an executor, ported from the driver of
+`monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at
+`../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays small, and advanced features go in
+crates on top of its hooks (`docs/QA.md` Q3); a new dependency is asked for first (Q8); the source repository is read,
+never edited, from work here.
 
 ## Taking a request
 
@@ -64,7 +65,8 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
 
 # Layout
 
-- `src/lib.rs`: the crate root. New code goes under `src/`.
+- `src/lib.rs`: the crate root. `src/ring/`: the core. `src/fs.rs`, `src/net.rs`: the features. Files:
+  `docs/ARCHITECTURE.md`. `tests/`: on a real ring; `tests/hooks.rs` builds each advanced feature on the hooks.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
 - `Cargo.toml`: lint levels (`[lints]`). `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
@@ -79,7 +81,7 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
 | Format check and lint (writes nothing) | `just check` |
 | Every test, watched | `just test` |
 | The tests a filter selects | `just test-watch <filter>` |
-| Miri, loom (not in the gate; they fail with "no test ran" until such tests exist) | `just miri-fast`, `just loom-fast` |
+| Miri (in the gate), loom (not in it; it fails with "no test ran" until such tests exist) | `just miri-fast`, `just loom-fast` |
 | **Done gate, before declaring work finished** | `just verify` |
 
 Recipes keep their output short on purpose: read the failure, not the log. Run cargo through them, so `sccache`, `mold`

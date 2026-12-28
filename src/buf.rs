@@ -65,6 +65,12 @@ pub unsafe trait IoBufMut: Unpin + 'static {
     }
 }
 
+/// The length of a buffer as an entry holds it. A longer buffer is used in part, which is a short read or write.
+#[cfg(any(feature = "fs", feature = "net"))]
+pub(crate) fn entry_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 /// A part of a buffer, see [`IoBuf::slice`] and [`IoBufMut::slice_mut`].
 #[derive(Debug)]
 pub struct Slice<T> {

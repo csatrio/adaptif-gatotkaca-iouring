@@ -1,5 +1,7 @@
 //! How an operation names its file, and the counted file descriptor.
 
+#[cfg(any(feature = "fs", feature = "net"))]
+use std::os::fd::FromRawFd;
 use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd},
@@ -138,4 +140,15 @@ unsafe impl Operation for Close {
     fn discard(self, result: io::Result<u32>, _flags: u32) {
         let _ = self.finish(result);
     }
+}
+
+/// Take over the file descriptor that is the result of an operation.
+///
+/// # Safety
+/// `fd` must be such a result, not taken over before.
+#[cfg(any(feature = "fs", feature = "net"))]
+pub(crate) unsafe fn opened(fd: u32) -> SharedFd {
+    // SAFETY: the kernel just made this descriptor and nobody else has it (the caller's promise). It fits in an `i32`: a
+    // result is one.
+    SharedFd::new(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
