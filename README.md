@@ -1,52 +1,516 @@
 # adaptif-gatotkaca-iouring
 
-A small io_uring core for Rust: one ring, one thread, no executor. Files and sockets plug into it as modules, and other
-crates plug in more. Linux 6.13 or newer. Ported from the driver of `monoio-gatotkaca-zc`.
+io_uring for Rust, in small crates: one ring, one thread, no hidden runtime. Start file and network operations as futures, receive
+straight into `BytesMut` without a copy, and use the advanced features of the kernel (multishot, buffer rings, zero-copy, `SQPOLL`) where
+you need them.
 
-`crates/gk-ring-core`:
+- **Safe to cancel.** An operation owns its buffer and its file until the kernel is done with them, also if you drop its future.
+- **Thin.** A 64-byte receive as a future takes about 5 % longer than with the bare `io-uring` crate ([Measurements](#measurements)).
+- **Any executor.** The futures use standard wakers. You bring the loop that polls the tasks; the ring tells you when to sleep.
+- **Everything is a setting** with a default, and what you do not use costs nothing.
 
-- `ring`: add operations with the `Operation` trait; hooks for multishot, zero-copy, registered buffers and files, linked
-  chains, messages between rings, and for a scheduler.
-- `fs` (feature, on by default): open, read, write, fsync, statx.
-- `net` (feature, on by default): recv, send, accept, connect.
+Needs **Linux 6.13** or newer. Built with Rust 1.100. The crates are used by path or git; they are not on crates.io, and the interfaces
+can still change.
 
-`crates/gk-ring-scheduler`: drives a ring with `submit` and `park`; an `Extension` adds wakes from other threads, or another
-way to wait.
+**Contents:** [The crates](#the-crates) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
+[Buffers](#buffers) · [Streams](#streams-of-chunks) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
+[Extensions](#extensions) · [Advanced features](#advanced-features) · [Cancelling and errors](#cancelling-and-errors) ·
+[Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development)
 
-`crates/gk-ring-contracts`: the interfaces between these crates, without dependencies: implement them to plug in buffers, files
-or a scheduler of your own.
+## The crates
 
-`crates/gk-ring-bytes`: send a `Bytes` and receive into a `BytesMut`, without a copy.
+| Crate | What it is for | You need it |
+|---|---|---|
+| [`gk-ring-core`](crates/gk-ring-core) | The ring, the operations on files (`fs`) and sockets (`net`), and the hooks for advanced features (`advanced`) | always |
+| [`gk-ring-scheduler`](crates/gk-ring-scheduler) | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down | always, unless you write your own |
+| [`gk-ring-bytes`](crates/gk-ring-bytes) | Lets `Bytes` and `BytesMut` be buffers of the ring | to use `bytes` |
+| [`gk-ring-streams`](crates/gk-ring-streams) | Files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | to read much, or on many connections |
+| [`gk-ring-contracts`](crates/gk-ring-contracts) | The traits and settings the others share, without any dependency | to plug in your own buffers, files or scheduler |
+| [`gk-ring-utils`](crates/gk-ring-utils) | `GkRingArc`, a smaller `Arc` | rarely |
 
-`crates/gk-ring-streams`: files, sockets and pipes as chunks in `BytesMut`, one by one or handed to a handler that runs as a task. One
-multishot entry receives all that comes on a socket.
+```text
+your tasks and executor
+   │
+   ├── gk-ring-streams      chunks from files, sockets and pipes
+   ├── gk-ring-core         fs, net, advanced, your own operations
+   │
+gk-ring-scheduler           submit, park, extensions
+   │
+gk-ring-core (ring)  ─────  the kernel
+```
 
-`crates/gk-ring-utils`: what the others share. `GkRingArc` is an `Arc` that keeps its count inside the value and has no
-weak pointers.
+The core only queues entries, hands them to the kernel when told, and takes completions off. Every decision about time and order is the
+scheduler's. That is why you can replace either.
+
+## Install
 
 ```toml
 [dependencies]
 gk-ring-core = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-core" }
 gk-ring-scheduler = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-scheduler" }
+# For BytesMut and streams:
 gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
 gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
 bytes = "1"
 ```
 
+`gk-ring-core` has the features `fs` and `net`, both on by default.
+
+The advanced hooks are compiled for the kernel of the machine that builds. For a program that runs elsewhere, name the oldest kernel it
+has to run on, such as `GK_RING_KERNEL=6.13`, in the environment or in `.cargo/config.toml`.
+
+## Quick start
+
+A whole program: a tiny executor, and one task that reads a file.
+
 ```rust
-let ring = Scheduler::new(1024)?;
-let file = fs::open(&ring, "data.bin", &fs::OpenOptions::new().read(true)).await?;
-let (result, buf) = fs::read_at(&ring, &file, Vec::with_capacity(4096), 0).await;
+use std::{
+    io,
+    pin::pin,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    task::{Context, Poll, Wake, Waker},
+};
+
+use gk_ring_core::{fs, ring::Handle};
+use gk_ring_scheduler::Scheduler;
+
+/// Says that the task can go on.
+struct Ready(AtomicBool);
+
+impl Wake for Ready {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Poll the task when it is woken, else let the ring wait.
+fn block_on<T>(ring: &Scheduler, task: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    let mut task = pin!(task);
+    let ready = Arc::new(Ready(AtomicBool::new(true)));
+    let waker = Waker::from(ready.clone());
+    loop {
+        if !ready.0.swap(false, Ordering::Acquire) {
+            ring.park()?;
+        } else if let Poll::Ready(result) = task.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return result;
+        }
+    }
+}
+
+async fn first_line(ring: &Handle, path: &str) -> io::Result<String> {
+    let file = fs::open(ring, path, &fs::OpenOptions::new().read(true)).await?;
+    let (result, buf) = fs::read_at(ring, &file, Vec::with_capacity(4096), 0).await;
+    result?;
+    Ok(String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_owned())
+}
+
+fn main() -> io::Result<()> {
+    let ring = Scheduler::new(1024)?;
+    println!("{}", block_on(&ring, first_line(&ring, "Cargo.toml"))?);
+    Ok(())
+}
 ```
 
-Every size, time and limit is a setting, with a default (`GkRingBuilder` documents them), and one builder can make many rings:
+Two things to notice:
+
+- A `Scheduler` can be passed wherever a `&Handle` is asked for. Tasks keep a `Handle`, which is cheap to clone.
+- An operation **takes the buffer and gives it back** with the result: `(io::Result<usize>, buffer)`. The kernel writes to it while your
+  task sleeps, so it cannot be borrowed.
+
+## Files
+
+`gk_ring_core::fs` has `open`, `read_at`, `read`, `write_at`, `write`, `fsync`, `fdatasync`, `statx` and `statx_path`.
 
 ```rust
-let settings = GkRingBuilder::new().entries(4096).completions(65_536).shutdown_wait(Duration::from_secs(30));
-let ring = Scheduler::build(&settings, ())?;
+use std::io;
+
+use gk_ring_core::{fs, ring::Handle};
+
+async fn save(ring: &Handle, path: &str, bytes: Vec<u8>) -> io::Result<u64> {
+    let options = fs::OpenOptions::new().write(true).create(true).truncate(true);
+    let file = fs::open(ring, path, &options).await?;
+    let (written, bytes) = fs::write_at(ring, &file, bytes, 0).await;
+    // A write can take fewer bytes than there are, as with `pwrite(2)`.
+    if written? < bytes.len() {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    fs::fdatasync(ring, &file).await?;
+    let size = fs::statx(ring, &file).await?.stx_size;
+    // Dropping `file` closes it too. This way an error of the close is told.
+    if let Ok(close) = file.close(ring) {
+        close.await?;
+    }
+    Ok(size)
+}
 ```
 
-A whole program, with the loop that drives the ring, is at the top of `crates/gk-ring-scheduler/src/lib.rs`.
+`read_at` and `write_at` take an offset. `read` and `write` use the file's own position, and work on pipes too. To read a whole file, see
+[Streams](#streams-of-chunks).
 
-Developing it: [AGENTS.md](AGENTS.md). Documents: [docs/README.md](docs/README.md). Licence: MIT or Apache-2.0; see
-[NOTICE](NOTICE) for the projects it derives from.
+## Sockets
+
+`gk_ring_core::net` has `accept`, `connect`, `recv` and `send`. Make the socket with the standard library and hand it to `SharedFd`,
+the counted file handle that every operation takes. TCP, UDP and Unix sockets all work.
+
+```rust
+use std::{io, net::TcpListener};
+
+use gk_ring_core::{net, ring::{Handle, SharedFd}};
+
+async fn answer_one(ring: &Handle, listener: TcpListener) -> io::Result<()> {
+    let listener = SharedFd::new(listener);
+    let (socket, peer) = net::accept(ring, &listener, 0).await?;
+    println!("{peer:?} connected");
+    let (received, request) = net::recv(ring, &socket, Vec::with_capacity(4096), 0).await;
+    if received? > 0 {
+        net::send(ring, &socket, request, 0).await.0?;
+    }
+    Ok(())
+}
+```
+
+A receive of 0 bytes is the end of the stream. A send can take only a part of a large buffer: pass `libc::MSG_WAITALL` as its flags, or
+send the rest again, as the server under [Streams](#streams-of-chunks) does.
+
+## Buffers
+
+| Type | Read from (`send`, `write`) | Written to (`recv`, `read`) |
+|---|---|---|
+| `Vec<u8>`, `Box<[u8]>`, `Box<[u8; N]>` | yes | yes |
+| `&'static [u8]`, `&'static str`, `Rc<[u8]>`, `Arc<[u8]>` | yes | |
+| `Bytes` (with `gk-ring-bytes`) | yes | |
+| `BytesMut` (with `gk-ring-bytes`) | yes | yes |
+| your own | implement `IoBuf` | implement `IoBufMut` |
+
+A read starts at the front of the buffer and leaves it with exactly what came. To receive **behind** what is there already, use
+`into_spare`. Reserve first: a full buffer has no room, and reading into no room returns 0, which looks like the end.
+
+```rust
+use std::io;
+
+use bytes::{Bytes, BytesMut};
+use gk_ring_bytes as _; // makes `BytesMut` a buffer of the ring
+use gk_ring_core::{buf::IoBufMut, net, ring::{Handle, SharedFd}};
+
+/// The next message that ends with a newline. What came behind it stays in `buf`.
+async fn next_line(ring: &Handle, socket: &SharedFd, buf: &mut BytesMut) -> io::Result<Bytes> {
+    loop {
+        if let Some(end) = buf.iter().position(|&byte| byte == b'\n') {
+            return Ok(buf.split_to(end + 1).freeze());
+        }
+        buf.reserve(4096);
+        let (received, room) = net::recv(ring, socket, std::mem::take(buf).into_spare(), 0).await;
+        *buf = room.into_inner();
+        if received? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+}
+```
+
+`into_slice(range)` and `into_slice_mut(range)` use a part of a buffer. If the range does not fit, the error hands the buffer back.
+
+To plug in a buffer of your own, or one of another crate, see the documentation of `gk_ring_contracts::buf`.
+
+## Streams of chunks
+
+`gk-ring-streams` brings a file or a connection as one `BytesMut` after another, each the memory the kernel wrote to.
+
+| To read | Use | How it works |
+|---|---|---|
+| a file on a disk | `read_file(&ring, &file, range)` | the next chunk is read while you work on this one |
+| a socket | `pool.recv(&socket)` | multishot: one entry receives all that comes |
+| a pipe or a terminal | `pool.read(&file)` | the same |
+
+**With a handler, as a task.** `for_each` is one future, to spawn on your executor:
+
+```rust
+use std::io;
+
+use gk_ring_core::{fs, ring::Handle};
+use gk_ring_streams::read_file;
+
+async fn count_lines(ring: &Handle, path: &str) -> io::Result<usize> {
+    let file = fs::open(ring, path, &fs::OpenOptions::new().read(true)).await?;
+    let mut lines = 0;
+    read_file(ring, &file, ..)
+        .for_each(async |chunk| {
+            lines += chunk.iter().filter(|&&byte| byte == b'\n').count();
+            io::Result::Ok(())
+        })
+        .await?;
+    Ok(lines)
+}
+```
+
+**With a loop.** An echo server's connection. All connections of a ring share one pool, so an idle one holds no buffer:
+
+```rust
+use std::io;
+
+use bytes::Buf;
+use gk_ring_core::{net, ring::{Handle, SharedFd}};
+use gk_ring_streams::Pool;
+
+async fn echo(ring: &Handle, pool: &Pool, socket: SharedFd) -> io::Result<()> {
+    let mut chunks = pool.recv(&socket);
+    while let Some(chunk) = chunks.next().await? {
+        // Take the bytes out to keep them. Nothing is copied.
+        let mut rest = chunk.split().freeze();
+        while !rest.is_empty() {
+            let (sent, back) = net::send(ring, &socket, rest, 0).await;
+            rest = back;
+            rest.advance(sent?);
+        }
+    }
+    Ok(())
+}
+```
+
+Make the pool once for each ring, with a number no other group of buffers has: `Pool::new(&ring, 0)?`.
+
+- **A chunk is lent.** At the next call its memory is used again, without the allocator. To keep the bytes, take them out with `split`,
+  `split_to` or `std::mem::take`.
+- **One stream never blocks another.** If other tasks hold every buffer, a stream goes on with ordinary reads into memory of its own.
+- **What comes too fast waits in the kernel**, and the sender with it.
+
+## Driving the ring
+
+One thread owns a ring and drives it. Your executor needs two calls:
+
+| Call | When | What it does |
+|---|---|---|
+| `ring.submit()` | tasks are still ready to run | hands over what was started, delivers what is done, does not wait |
+| `ring.park()` | no task is ready | the same, but sleeps in the kernel until something completes |
+| `ring.park_timeout(time)` | as `park`, with a limit | such as the time until your next timer |
+
+Starting an operation makes no system call by itself: the entries wait until the next of these calls, so many go to the kernel at once. A
+full queue is submitted early.
+
+Dropping the `Scheduler` cancels what is in flight and waits for the kernel to let go of it, 2 seconds at most unless you set otherwise.
+
+Never wait with `std::thread::sleep` on the thread of a ring: it sleeps over completions. Use `park_timeout`.
+
+## Settings
+
+`GkRingBuilder` holds every size, time and limit. One builder can make many rings.
+
+```rust
+use std::{io, time::Duration};
+
+use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+
+fn for_many_connections() -> io::Result<Scheduler> {
+    let settings = GkRingBuilder::new().entries(4096).completions(65_536).shutdown_wait(Duration::from_secs(30));
+    Scheduler::build(&settings, ())
+}
+```
+
+The ones you are most likely to change:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `entries` | 1024 | how many operations fit in the queue between two submits |
+| `completions` | 2048 | how many operations can be open at once. **A server needs more than it has idle connections.** At most 65,536 |
+| `sq_poll` | off | a kernel thread takes the entries, so submitting needs no system call. It uses a whole core |
+| `io_poll` | off | ask the disk instead of waiting for its interrupt; only for `O_DIRECT` |
+| `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
+| `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
+| `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
+| `pool_buffer_size` | 16 KiB | the size of each: large enough for a whole message is best |
+| `pool_ready` | 16 | how many of them wait in the kernel; grows by itself |
+
+The others (`task_run`, `register_ring_fd`, `submit_all`, `full_queue_submits`, `cancel_retry`, `wait`, `shutdown_poll`, and the safety
+flags `open_close_on_exec`, `accept_close_on_exec` and `send_no_signal`) are described at `GkRingBuilder`.
+
+If more operations are started than there are slots, the rest wait in line and start in order.
+
+## Extensions
+
+An `Extension` is code that runs at fixed points while the ring is driven: timers, counters, wakes from other threads, buffers that are
+registered for the whole ring. It is a type parameter, so a method you leave out costs nothing. Two extensions combine as a tuple.
+
+```rust
+use std::{cell::Cell, io};
+
+use gk_ring_core::ring::Handle;
+use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler};
+
+/// Counts what completed.
+#[derive(Default)]
+struct Counter(Cell<usize>);
+
+impl Extension for Counter {
+    fn after_reap(&self, _ring: &Handle, round: Round) {
+        self.0.set(self.0.get() + round.completions);
+    }
+}
+
+fn counted() -> io::Result<Scheduler<Counter>> {
+    Scheduler::build(&GkRingBuilder::new(), Counter::default())
+}
+```
+
+`ring.extension()` gives it back to you. The documentation of `Extension` lists which method serves which feature.
+
+## Advanced features
+
+`gk_ring_core::advanced` has a ready-made hook for each. They are plumbing: you keep the memory they point to, and most are started with
+the `unsafe` function `Handle::start_entries`.
+
+| Feature | Hooks |
+|---|---|
+| Multishot: one entry, many completions | `accept_multi`, `recv_multi`, `read_multi`, `poll_multi` |
+| Buffers the kernel picks | `register_buf_ring`, `recv_bundle`, `recv_multi_bundle` |
+| Zero-copy sends | `send_zc`, `send_msg_zc`, `was_copied` |
+| A send of several pieces | `send_vectored` (Linux 6.17) |
+| Registered buffers and files | `register_buffers`, `read_fixed`, `write_fixed`, `register_files`, `accept_direct`, `open_direct` |
+| Chains and time limits | `chain`, `quiet_chain`, `with_timeout` |
+| Waking the ring from another thread | `InboxAddress`, `futex_wait` |
+| Polling | `SqPoll`, `IoPoll`, as settings |
+
+**A message from another thread**, which also wakes a ring that sleeps:
+
+```rust
+use std::{cell::RefCell, io, rc::Rc, thread};
+
+use gk_ring_core::{advanced::InboxAddress, ring::{Completion, Completions, Handle}};
+
+/// Hears of each message.
+#[derive(Default)]
+struct Messages(RefCell<Vec<i32>>);
+
+impl Completions for Messages {
+    fn completed(&self, message: Completion) {
+        self.0.borrow_mut().push(message.res);
+    }
+}
+
+fn ask_a_thread(ring: &Handle) -> io::Result<Rc<Messages>> {
+    let messages = Rc::new(Messages::default());
+    let inbox = ring.open_inbox(messages.clone())?;
+    let address = InboxAddress::new(ring, inbox)?;
+    thread::spawn(move || address.post(42));
+    Ok(messages)
+}
+```
+
+**An operation of your own** implements `Operation`: the entry for the kernel, and what to make of the answer. `fs` and `net` are made
+the same way.
+
+```rust
+use std::io;
+
+use gk_ring_core::{io_uring::{opcode, squeue::Entry}, ring::{AsTarget, Operation, SharedFd}, with_target};
+
+/// Set the length of a file.
+struct Truncate {
+    file: SharedFd,
+    len: u64,
+}
+
+// SAFETY: the entry has no pointers, and the value keeps the file open.
+unsafe impl Operation for Truncate {
+    type Output = io::Result<()>;
+
+    fn entry(&mut self) -> Entry {
+        with_target!(self.file.target(), |fd| opcode::Ftruncate::new(fd, self.len).build())
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> Self::Output {
+        result.map(drop)
+    }
+}
+```
+
+Start it with `ring.start(Truncate { file, len }).await`.
+
+## Cancelling and errors
+
+**Dropping a future cancels its operation.** The buffer and the file stay alive inside the ring until the kernel is done. A connection
+that was accepted, or a file that was opened, in that moment is closed.
+
+Errors of the kernel arrive as they are, with their errno. The crates add only these, and none allocates while a ring runs:
+
+| Error | Means |
+|---|---|
+| `ErrorKind::NotConnected` | the ring is closed or shuts down |
+| `EBUSY` | the submission queue is full, and could not be emptied |
+| `ErrorKind::OutOfMemory` | every slot is in use, for what cannot wait in line (`start_entries`, `open_inbox`) |
+| `ErrorKind::InvalidInput` | an argument that cannot be right |
+| `ErrorKind::Unsupported` | the kernel is too old |
+
+## Measurements
+
+One pinned core, Linux 7.0, 2026-12-28 and 29; medians. They show what these crates cost and save, not what your program will do: measure
+that with your own traffic. All numbers and how they were measured: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#speed).
+
+**What the convenience costs**, against the bare `io-uring` crate. A callback is a `Completions` owner, a future is what `fs` and `net`
+return:
+
+| Operation | Bare `io-uring` | Callback | Future |
+|---|---|---|---|
+| Receive 64 bytes, 32 at a time | 1264 ns | 1293 ns | 1324 ns (+5 %) |
+| Receive 64 bytes, one at a time | 1897 ns | 1951 ns | 2004 ns (+6 %) |
+| Nothing (`NOP`), 32 at a time | 93 ns | 113 ns | 132 ns |
+| Nothing (`NOP`), one at a time | 371 ns | 400 ns | 423 ns |
+
+**What a pool saves**, for each message on 32 Unix sockets, received into `BytesMut`:
+
+| Message | `net::recv` | `Pool` | Saved |
+|---|---|---|---|
+| 64 bytes | 1335 ns | 989 ns | 26 % |
+| 4 KiB | 1940 ns | 1589 ns | 18 % |
+| 16 KiB | 2513 ns | 2206 ns | 12 % |
+
+With all 1024 buffers in the kernel, a message of 16 KiB takes 3189 ns, because each lands in memory that is in no cache. That is what
+`pool_ready` prevents.
+
+**Files.** `read_file` is as fast as a loop of `read_at`: 1.89 against 1.86 GB/s from an NVMe drive, 7.7 against 8.0 GB/s from memory (the
+ranges overlap). Several reads at once were not reliably faster, as the kernel reads ahead by itself.
+
+**Smaller things:**
+
+| What | Result |
+|---|---|
+| `BytesMut` against `Vec`, a read of 64 bytes | about 10 ns more, of 780 |
+| An extension that does nothing | no difference |
+| Registering the descriptor of the ring (on by default) | 385 against 420 ns for one `NOP` at a time |
+| Refusing an operation, ring closed | 9 ns, nothing allocated |
+| 1000 operations at once on a ring with 64 slots | 333 ns each |
+| `SqPoll`, 32 `NOP`s at a time | 220 against 123 ns: **slower**, as a `NOP` leaves the other core nothing to do |
+
+Not measured yet: TCP over a real network, and a comparison with `monoio-gatotkaca-zc` on real traffic.
+
+## Good to know
+
+- **One thread for each ring.** Handles, files and futures stay on it. Run one ring on each core, and send messages between them.
+- **Do not wait for the last before you poll the first.** An operation keeps its slot until its result was taken. A task that starts more
+  operations than there are slots and waits for one of the last hangs.
+- **`SqPoll` and multishot receives.** With `SqPoll` the kernel can miss the end of a socket's stream, about once in 100,000 streams (Linux
+  7.0, also with the bare `io-uring` crate). `Pool` uses ordinary receives there. With `recv_multi` of `advanced` you are on your own.
+- **No `IO_DRAIN`.** While such an entry waits, the kernel can cancel nothing, and a shutdown takes its whole time.
+- **`read_file` is not for `O_DIRECT`**, which needs aligned buffers.
+- **A pool grows** when it is needed and does not shrink.
+- **`IoPoll`** was only seen to be refused here, as the drive at hand has no queues for it.
+
+## Development
+
+```sh
+just            # list the recipes
+just verify     # everything: format, lint, tests, miri
+just test-watch <filter>
+```
+
+The tests need a kernel with io_uring. Besides ordinary tests there are random ones (`storm.rs`), and the raw memory code runs under miri.
+
+| Read | For |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how it is built, and every measurement |
+| [docs/QA.md](docs/QA.md) | why it is built that way |
+| [docs/GOTCHAS.md](docs/GOTCHAS.md) | what went wrong, and what prevents it |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | what changed |
+| [AGENTS.md](AGENTS.md) | the rules for working on it |
+
+Licence: MIT or Apache-2.0. The core is ported from the driver of `monoio-gatotkaca-zc`, a fork of ByteDance's Monoio; see
+[NOTICE](NOTICE) for all the projects it derives from.

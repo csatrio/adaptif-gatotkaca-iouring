@@ -218,6 +218,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - Several reads of a file at once did not help. 512 MiB on an NVMe drive (f2fs), not cached, chunks of 128 KiB: a loop of `fs::read_at` 1.86
   GB/s, `read_file` 1.89, with 4, 8 and 16 at once 1.84, 2.03 and 1.97, where the ranges overlap (medians of seven). Cached, `read_file` is
   as fast as the loop (7.74 against 7.95, ranges overlap). The kernel reads ahead by itself. So `read_file` has one in flight.
+- A future (`Op`, with a waker of its own that is woken) against a callback (`start_entries` with an owner) and the bare `io-uring` crate with
+  the same flags, 2026-12-29: a receive of 64 bytes that come after it was started took 1324, 1293 and 1264 ns in groups of 32, and 2004, 1951
+  and 1897 one at a time, on Unix sockets without the time of the writes; a NOP 132, 113 and 93, and 423, 400 and 371 (medians of 15
+  alternating rounds of 25,000 to 100,000; a second run was within 3 %). The executor is a flag for each task: a real one adds its own cost.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 
