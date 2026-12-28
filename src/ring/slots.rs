@@ -1,0 +1,487 @@
+//! The table of what is in flight, and what each completion means for it. No I/O and no foreign code: whatever may run code
+//! of a caller (a waker, an owner, dropped data) is handed out as [`Work`], to be run once the table is not borrowed.
+
+use std::{io, rc::Rc, task::Waker};
+
+use super::hooks::{Completion, Completions, Ends, F_MORE, Token, more};
+
+// `user_data`: the slot in bits 0..32, its generation in 32..56, the entry in 56..63. Bit 63 marks what belongs to no slot.
+const GENERATION_SHIFT: u32 = 32;
+const GENERATION_MASK: u32 = (1 << 24) - 1;
+const ENTRY_SHIFT: u32 = 56;
+/// The most entries that can be started together.
+pub(super) const MAX_ENTRIES: usize = 127;
+/// The `user_data` of an entry whose completion nobody looks at.
+pub(super) const IGNORED: u64 = u64::MAX;
+
+/// The `user_data` of entry number `entry` of `token`.
+pub(super) fn entry_user_data(token: Token, entry: usize) -> u64 {
+    debug_assert!(entry < MAX_ENTRIES);
+    token.0 | (entry as u64) << ENTRY_SHIFT
+}
+
+/// The data of an operation whose future was dropped, kept until the kernel is done with it.
+pub(super) trait Abandoned {
+    fn discard(self: Box<Self>, res: i32, flags: u32);
+}
+
+/// Something to do once the table is not borrowed.
+pub(super) enum Work {
+    Wake(Waker, i32),
+    Deliver(Rc<dyn Completions>, Completion),
+    Discard(Box<dyn Abandoned>, i32, u32),
+}
+
+enum State {
+    Free,
+    /// An operation whose future lives. `first`: its first completion, while more follow.
+    Running {
+        waker: Option<Waker>,
+        first: Option<(i32, u32)>,
+        cancellable: bool,
+    },
+    /// The kernel is done; the future has not looked yet.
+    Done(i32, u32),
+    /// The future was dropped before the kernel was done.
+    Dropped {
+        data: Box<dyn Abandoned>,
+        first: Option<(i32, u32)>,
+        cancellable: bool,
+    },
+    /// Entries with an owner. `left`: last completions still to come.
+    Owned {
+        owner: Rc<dyn Completions>,
+        entries: u8,
+        left: u8,
+    },
+    Inbox(Rc<dyn Completions>),
+    /// The ring closed while the kernel may still have used the operation: its data must never be freed.
+    Lost,
+}
+
+struct Slot {
+    generation: u32,
+    /// The shutdown asked the kernel to cancel it.
+    cancelled: bool,
+    state: State,
+}
+
+/// What [`Slots::poll`] found.
+pub(super) enum Polled {
+    Ready(i32, u32),
+    /// The task that asks is the one that will be woken.
+    Waiting,
+    /// Call [`Slots::set_waker`] with a clone of the waker, made while the table is not borrowed.
+    NeedsWaker,
+}
+
+/// What [`Slots::abandon`] did with a dropped operation.
+pub(super) enum Dropped {
+    /// The data is in the table. `waker` is to be dropped, and `cancel` says whether a cancel makes sense.
+    Kept { waker: Option<Waker>, cancel: bool },
+    /// The operation was done: discard its data with this result.
+    Done(Box<dyn Abandoned>, i32, u32),
+    /// The data must be leaked.
+    Lost(Box<dyn Abandoned>),
+}
+
+#[derive(Default)]
+pub(super) struct Slots {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+}
+
+impl Slots {
+    fn insert(&mut self, state: State) -> io::Result<Token> {
+        let index = match self.free.pop() {
+            Some(index) => index,
+            None => {
+                let index = u32::try_from(self.slots.len()).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+                self.slots.push(Slot { generation: 0, cancelled: false, state: State::Free });
+                index
+            }
+        };
+        let slot = &mut self.slots[index as usize];
+        slot.cancelled = false;
+        slot.state = state;
+        Ok(Token(u64::from(slot.generation) << GENERATION_SHIFT | u64::from(index)))
+    }
+
+    pub(super) fn insert_operation(&mut self, cancellable: bool) -> io::Result<Token> {
+        self.insert(State::Running { waker: None, first: None, cancellable })
+    }
+
+    pub(super) fn insert_owned(&mut self, owner: Rc<dyn Completions>, entries: u8, ends: Ends) -> io::Result<Token> {
+        let left = match ends {
+            Ends::Each => entries,
+            Ends::Once => 1,
+        };
+        self.insert(State::Owned { owner, entries, left })
+    }
+
+    pub(super) fn insert_inbox(&mut self, owner: Rc<dyn Completions>) -> io::Result<Token> {
+        self.insert(State::Inbox(owner))
+    }
+
+    /// The slot `user_data` names, if it still means the same thing.
+    fn get(&mut self, user_data: u64) -> Option<&mut Slot> {
+        if user_data >> 63 != 0 {
+            return None;
+        }
+        let generation = (user_data >> GENERATION_SHIFT) as u32 & GENERATION_MASK;
+        self.slots.get_mut(user_data as u32 as usize).filter(|slot| slot.generation == generation && !matches!(slot.state, State::Free))
+    }
+
+    /// Free the slot of `token` and hand out its state.
+    fn release(&mut self, token: Token) -> State {
+        let index = token.0 as u32;
+        let slot = &mut self.slots[index as usize];
+        slot.generation = (slot.generation + 1) & GENERATION_MASK;
+        self.free.push(index);
+        std::mem::replace(&mut slot.state, State::Free)
+    }
+
+    /// Take back what was inserted for entries that never reached the queue. The caller drops what it gets once the table
+    /// is not borrowed.
+    pub(super) fn withdraw(&mut self, token: Token) -> Option<Rc<dyn Completions>> {
+        self.get(token.0)?;
+        match self.release(token) {
+            State::Owned { owner, .. } | State::Inbox(owner) => Some(owner),
+            _ => None,
+        }
+    }
+
+    /// Close an inbox. Its owner is to be dropped once the table is not borrowed.
+    pub(super) fn close_inbox(&mut self, token: Token) -> Option<Rc<dyn Completions>> {
+        match self.get(token.0)?.state {
+            State::Inbox(_) => self.withdraw(token),
+            _ => None,
+        }
+    }
+
+    /// A completion arrived.
+    pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32) -> Option<Work> {
+        let slot = self.get(user_data)?;
+        let more = more(flags);
+        match &mut slot.state {
+            State::Running { first, .. } | State::Dropped { first, .. } if more => {
+                first.get_or_insert((res, flags & !F_MORE));
+                None
+            }
+            State::Running { waker, first, .. } => {
+                let (res, flags) = first.take().unwrap_or((res, flags));
+                let waker = waker.take();
+                slot.state = State::Done(res, flags);
+                waker.map(|waker| Work::Wake(waker, res))
+            }
+            State::Dropped { first, .. } => {
+                let (res, flags) = first.take().unwrap_or((res, flags));
+                match self.release(Token(user_data)) {
+                    State::Dropped { data, .. } => Some(Work::Discard(data, res, flags)),
+                    _ => unreachable!("the state was matched above"),
+                }
+            }
+            State::Owned { owner, left, .. } => {
+                *left -= u8::from(!more);
+                let last = *left == 0;
+                let completion = Completion { res, flags, entry: (user_data >> ENTRY_SHIFT) as u8, last };
+                if !last {
+                    return Some(Work::Deliver(owner.clone(), completion));
+                }
+                match self.release(Token(user_data)) {
+                    State::Owned { owner, .. } => Some(Work::Deliver(owner, completion)),
+                    _ => unreachable!("the state was matched above"),
+                }
+            }
+            State::Inbox(owner) => Some(Work::Deliver(owner.clone(), Completion { res, flags, entry: 0, last: false })),
+            // The kernel posts nothing after the last completion.
+            State::Done(..) | State::Lost | State::Free => None,
+        }
+    }
+
+    /// The future of an operation asks for its result, which frees the slot.
+    pub(super) fn poll(&mut self, token: Token, waker: &Waker) -> Polled {
+        match self.get(token.0).map(|slot| &slot.state) {
+            Some(&State::Done(res, flags)) => {
+                self.release(token);
+                Polled::Ready(res, flags)
+            }
+            Some(State::Running { waker: Some(known), .. }) if known.will_wake(waker) => Polled::Waiting,
+            Some(State::Running { .. }) => Polled::NeedsWaker,
+            // `Lost`: the buffer can never be handed back, so there is no result.
+            _ => Polled::Waiting,
+        }
+    }
+
+    /// Store the waker of an operation; returns the one to drop. `Err` if it completed meanwhile: poll again.
+    pub(super) fn set_waker(&mut self, token: Token, new: Waker) -> Result<Option<Waker>, Waker> {
+        match self.get(token.0).map(|slot| &mut slot.state) {
+            Some(State::Running { waker, .. }) => Ok(waker.replace(new)),
+            _ => Err(new),
+        }
+    }
+
+    /// The future of an operation is dropped.
+    pub(super) fn abandon(&mut self, token: Token, data: Box<dyn Abandoned>) -> Dropped {
+        let Some(slot) = self.get(token.0) else {
+            return Dropped::Lost(data);
+        };
+        match &mut slot.state {
+            &mut State::Done(res, flags) => {
+                self.release(token);
+                Dropped::Done(data, res, flags)
+            }
+            State::Running { waker, first, cancellable } => {
+                let (waker, first, cancellable) = (waker.take(), first.take(), *cancellable);
+                slot.state = State::Dropped { data, first, cancellable };
+                // With a first completion the work is done and only the release of the memory is awaited.
+                Dropped::Kept { waker, cancel: cancellable && first.is_none() }
+            }
+            _ => Dropped::Lost(data),
+        }
+    }
+
+    /// How many entries of `token` a cancel has to name; 0 if there is nothing to cancel.
+    pub(super) fn cancel_count(&mut self, token: Token) -> u8 {
+        match self.get(token.0).map(|slot| &slot.state) {
+            Some(State::Running { .. } | State::Dropped { .. }) => 1,
+            Some(State::Owned { entries, .. }) => *entries,
+            _ => 0,
+        }
+    }
+
+    /// For the shutdown: how many the kernel still uses, and those that were not cancelled yet.
+    pub(super) fn in_flight(&self) -> (usize, Vec<Token>) {
+        let (mut count, mut cancel) = (0, Vec::new());
+        for (index, slot) in self.slots.iter().enumerate() {
+            let cancellable = match slot.state {
+                State::Running { cancellable, .. } | State::Dropped { cancellable, .. } => cancellable,
+                State::Owned { .. } => true,
+                _ => continue,
+            };
+            count += 1;
+            if cancellable && !slot.cancelled {
+                cancel.push(Token(u64::from(slot.generation) << GENERATION_SHIFT | index as u64));
+            }
+        }
+        (count, cancel)
+    }
+
+    pub(super) fn mark_cancelled(&mut self, token: Token) {
+        if let Some(slot) = self.get(token.0) {
+            slot.cancelled = true;
+        }
+    }
+
+    /// The ring closes. Data the kernel may still use is leaked. Returns what is to be dropped once the table is not
+    /// borrowed.
+    pub(super) fn close(&mut self) -> (Vec<Rc<dyn Completions>>, Vec<Waker>) {
+        let (mut owners, mut wakers) = (Vec::new(), Vec::new());
+        for slot in &mut self.slots {
+            match std::mem::replace(&mut slot.state, State::Lost) {
+                State::Running { waker, .. } => wakers.extend(waker),
+                State::Dropped { data, .. } => std::mem::forget(data),
+                State::Owned { owner, .. } => std::mem::forget(owner),
+                State::Inbox(owner) => owners.push(owner),
+                State::Lost => {}
+                keep @ (State::Done(..) | State::Free) => slot.state = keep,
+            }
+        }
+        (owners, wakers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::Relaxed},
+        },
+        task::Wake,
+    };
+
+    use super::*;
+
+    const MORE: u32 = 1 << 1;
+
+    /// Data that counts how often it was discarded or dropped.
+    struct Data {
+        discarded: Rc<Cell<Option<i32>>>,
+        /// Counts the copies that were not freed.
+        _alive: Rc<()>,
+    }
+
+    impl Abandoned for Data {
+        fn discard(self: Box<Self>, res: i32, _flags: u32) {
+            self.discarded.set(Some(res));
+        }
+    }
+
+    fn data() -> (Box<Data>, Rc<Cell<Option<i32>>>, Rc<()>) {
+        let (discarded, alive) = (Rc::new(Cell::new(None)), Rc::new(()));
+        (Box::new(Data { discarded: discarded.clone(), _alive: alive.clone() }), discarded, alive)
+    }
+
+    #[derive(Default)]
+    struct Log(RefCell<Vec<Completion>>);
+
+    impl Completions for Log {
+        fn completed(&self, completion: Completion) {
+            self.0.borrow_mut().push(completion);
+        }
+    }
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    fn run(work: Option<Work>) {
+        match work {
+            Some(Work::Wake(waker, _)) => waker.wake(),
+            Some(Work::Deliver(owner, completion)) => owner.completed(completion),
+            Some(Work::Discard(data, res, flags)) => data.discard(res, flags),
+            None => {}
+        }
+    }
+
+    #[test]
+    fn a_result_is_handed_out_once_and_wakes_the_last_task_that_asked() {
+        let mut slots = Slots::default();
+        let token = slots.insert_operation(true).unwrap();
+        let (first, second) = (Arc::new(Count::default()), Arc::new(Count::default()));
+        let (a, b) = (Waker::from(first.clone()), Waker::from(second.clone()));
+        assert!(matches!(slots.poll(token, &a), Polled::NeedsWaker));
+        assert!(slots.set_waker(token, a.clone()).unwrap().is_none());
+        // `will_wake` is best effort: miri makes it say no even here.
+        assert_eq!(matches!(slots.poll(token, &a), Polled::Waiting), a.clone().will_wake(&a));
+        assert!(matches!(slots.poll(token, &b), Polled::NeedsWaker));
+        assert_eq!(Arc::strong_count(&first), 3, "one here, one in `a`, one stored");
+        drop(slots.set_waker(token, b.clone()).unwrap());
+        assert_eq!(Arc::strong_count(&first), 2, "the replaced waker is handed out");
+        let Some(Work::Wake(woken, 7)) = slots.complete(token.0, 7, 0) else { panic!("no wake") };
+        woken.wake();
+        assert_eq!((first.0.load(Relaxed), second.0.load(Relaxed)), (0, 1));
+        assert!(slots.set_waker(token, a.clone()).is_err());
+        assert!(matches!(slots.poll(token, &b), Polled::Ready(7, 0)));
+        assert_eq!(slots.cancel_count(token), 0);
+    }
+
+    #[test]
+    fn the_first_result_counts_and_the_last_completion_ends() {
+        let mut slots = Slots::default();
+        let token = slots.insert_operation(true).unwrap();
+        assert!(slots.complete(token.0, 100, MORE).is_none());
+        assert!(matches!(slots.poll(token, Waker::noop()), Polled::NeedsWaker));
+        assert!(slots.complete(token.0, 0, 0).is_none());
+        assert!(matches!(slots.poll(token, Waker::noop()), Polled::Ready(100, 0)));
+    }
+
+    #[test]
+    fn dropped_data_lives_until_the_last_completion() {
+        let mut slots = Slots::default();
+        let token = slots.insert_operation(true).unwrap();
+        let (boxed, discarded, alive) = data();
+        assert!(matches!(slots.abandon(token, boxed), Dropped::Kept { waker: None, cancel: true }));
+        run(slots.complete(token.0, 5, MORE));
+        assert_eq!((discarded.get(), Rc::strong_count(&alive)), (None, 2));
+        run(slots.complete(token.0, 0, 0));
+        assert_eq!((discarded.get(), Rc::strong_count(&alive)), (Some(5), 1));
+    }
+
+    #[test]
+    fn dropping_says_when_a_cancel_makes_sense() {
+        let mut slots = Slots::default();
+        let never = slots.insert_operation(false).unwrap();
+        assert!(matches!(slots.abandon(never, data().0), Dropped::Kept { cancel: false, .. }));
+        let half = slots.insert_operation(true).unwrap();
+        assert!(slots.complete(half.0, 1, MORE).is_none());
+        assert!(matches!(slots.abandon(half, data().0), Dropped::Kept { cancel: false, .. }));
+        let done = slots.insert_operation(true).unwrap();
+        assert!(slots.complete(done.0, -9, 0).is_none());
+        assert!(matches!(slots.abandon(done, data().0), Dropped::Done(_, -9, 0)));
+        run(slots.complete(never.0, 0, 0));
+        run(slots.complete(half.0, 0, 0));
+    }
+
+    #[test]
+    fn a_stale_token_reaches_nothing() {
+        let mut slots = Slots::default();
+        let old = slots.insert_operation(true).unwrap();
+        assert!(slots.complete(old.0, 1, 0).is_none());
+        assert!(matches!(slots.poll(old, Waker::noop()), Polled::Ready(1, 0)));
+        let new = slots.insert_operation(true).unwrap();
+        assert_eq!(new.0 as u32, old.0 as u32, "the slot is used again");
+        assert!(slots.complete(old.0, 2, 0).is_none());
+        assert_eq!((slots.cancel_count(old), slots.cancel_count(new)), (0, 1));
+        assert!(slots.complete(IGNORED, 3, 0).is_none());
+        assert!(matches!(slots.poll(new, Waker::noop()), Polled::NeedsWaker));
+    }
+
+    #[test]
+    fn an_owner_hears_of_every_completion_and_of_the_last_one() {
+        let mut slots = Slots::default();
+        let log = Rc::new(Log::default());
+        let token = slots.insert_owned(log.clone(), 2, Ends::Each).unwrap();
+        for (entry, res, flags) in [(0, 1, MORE), (1, 2, 0), (0, 3, MORE), (0, 4, 0)] {
+            run(slots.complete(entry_user_data(token, entry), res, flags));
+        }
+        let seen: Vec<_> = log.0.borrow().iter().map(|c| (c.entry, c.res, c.last)).collect();
+        assert_eq!(seen, [(0, 1, false), (1, 2, false), (0, 3, false), (0, 4, true)]);
+        assert_eq!(Rc::strong_count(&log), 1, "the owner is let go");
+    }
+
+    #[test]
+    fn a_quiet_chain_ends_with_its_one_completion() {
+        let mut slots = Slots::default();
+        let log = Rc::new(Log::default());
+        let token = slots.insert_owned(log.clone(), 3, Ends::Once).unwrap();
+        assert_eq!(slots.cancel_count(token), 3);
+        run(slots.complete(entry_user_data(token, 1), -5, 0));
+        assert_eq!(log.0.borrow()[..], [Completion { res: -5, flags: 0, entry: 1, last: true }]);
+        assert_eq!(slots.cancel_count(token), 0);
+    }
+
+    #[test]
+    fn an_inbox_stays_open_until_it_is_closed() {
+        let mut slots = Slots::default();
+        let log = Rc::new(Log::default());
+        let token = slots.insert_inbox(log.clone()).unwrap();
+        run(slots.complete(token.0, 1, 0));
+        run(slots.complete(token.0, 2, 0));
+        assert_eq!(slots.in_flight().0, 0, "the kernel owes it nothing");
+        drop(slots.close_inbox(token));
+        run(slots.complete(token.0, 3, 0));
+        assert_eq!((log.0.borrow().len(), Rc::strong_count(&log)), (2, 1));
+    }
+
+    // Leaks on purpose, which miri reports.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn closing_never_frees_what_the_kernel_may_use() {
+        let mut slots = Slots::default();
+        let log = Rc::new(Log::default());
+        let running = slots.insert_operation(true).unwrap();
+        let (dropped, owned) = (slots.insert_operation(true).unwrap(), slots.insert_owned(log.clone(), 1, Ends::Each).unwrap());
+        let inbox = slots.insert_inbox(log.clone()).unwrap();
+        let (boxed, discarded, alive) = data();
+        slots.abandon(dropped, boxed);
+        assert_eq!(slots.in_flight(), (3, vec![running, dropped, owned]));
+        let (owners, wakers) = slots.close();
+        assert_eq!((owners.len(), wakers.len()), (1, 0));
+        drop(owners);
+        assert!(slots.close_inbox(inbox).is_none());
+        assert!(matches!(slots.poll(running, Waker::noop()), Polled::Waiting));
+        let (late, _, late_alive) = data();
+        let Dropped::Lost(late) = slots.abandon(running, late) else { panic!("not lost") };
+        drop(late);
+        drop(slots);
+        assert_eq!((discarded.get(), Rc::strong_count(&alive)), (None, 2), "leaked, not freed");
+        assert_eq!((Rc::strong_count(&log), Rc::strong_count(&late_alive)), (2, 1));
+    }
+}

@@ -1,0 +1,262 @@
+//! Buffers that an operation can own while the kernel uses them.
+//!
+//! The kernel reads or writes a buffer after the call that started the operation returned, so an operation takes the
+//! buffer by value and hands it back with the result.
+
+use std::{
+    ops::{Bound, RangeBounds},
+    rc::Rc,
+    sync::Arc,
+};
+
+/// A buffer the kernel can read from.
+///
+/// # Safety
+/// `read_ptr` must point to `bytes_init` initialized bytes. The memory must stay at that address and stay valid while the
+/// value lives, also when the value is moved, and must not be freed when the value is leaked.
+pub unsafe trait IoBuf: Unpin + 'static {
+    /// The first byte.
+    fn read_ptr(&self) -> *const u8;
+
+    /// How many bytes are initialized.
+    fn bytes_init(&self) -> usize;
+
+    /// The part `range` of the initialized bytes, as a buffer of its own.
+    ///
+    /// # Panics
+    /// If the range is not inside the initialized bytes.
+    fn slice(self, range: impl RangeBounds<usize>) -> Slice<Self>
+    where
+        Self: Sized,
+    {
+        let init = self.bytes_init();
+        Slice::new(self, range, init, init)
+    }
+}
+
+/// A buffer the kernel can write to.
+///
+/// # Safety
+/// `write_ptr` must point to `bytes_total` writable bytes, with the same promises about the address as [`IoBuf`].
+pub unsafe trait IoBufMut: Unpin + 'static {
+    /// The first byte.
+    fn write_ptr(&mut self) -> *mut u8;
+
+    /// How many bytes fit, the uninitialized ones included.
+    fn bytes_total(&mut self) -> usize;
+
+    /// Tell the buffer that its first `len` bytes are what it now holds.
+    ///
+    /// # Safety
+    /// The first `len` bytes must be initialized, and `len` must be at most `bytes_total`.
+    unsafe fn set_init(&mut self, len: usize);
+
+    /// The part `range` of the whole room, as a buffer of its own. It may reach past the initialized bytes, but not start
+    /// past them.
+    ///
+    /// # Panics
+    /// If the range starts past the initialized bytes or ends past the room.
+    fn slice_mut(mut self, range: impl RangeBounds<usize>) -> Slice<Self>
+    where
+        Self: Sized + IoBuf,
+    {
+        let (init, total) = (self.bytes_init(), self.bytes_total());
+        Slice::new(self, range, init, total)
+    }
+}
+
+/// A part of a buffer, see [`IoBuf::slice`] and [`IoBufMut::slice_mut`].
+#[derive(Debug)]
+pub struct Slice<T> {
+    buf: T,
+    begin: usize,
+    end: usize,
+}
+
+impl<T> Slice<T> {
+    fn new(buf: T, range: impl RangeBounds<usize>, init: usize, total: usize) -> Self {
+        let begin = match range.start_bound() {
+            Bound::Included(&n) => n,
+            Bound::Excluded(&n) => n.checked_add(1).expect("slice start out of range"),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&n) => n.checked_add(1).expect("slice end out of range"),
+            Bound::Excluded(&n) => n,
+            Bound::Unbounded => total,
+        };
+        assert!(begin <= end, "slice starts at {begin} but ends at {end}");
+        assert!(begin <= init, "slice starts at {begin}, past the {init} initialized bytes");
+        assert!(end <= total, "slice ends at {end}, past the {total} bytes of the buffer");
+        Self { buf, begin, end }
+    }
+
+    /// The whole buffer again.
+    pub fn into_inner(self) -> T {
+        self.buf
+    }
+}
+
+// SAFETY: the bytes are those of `buf` from `begin`, which `new` checked to be initialized; the length is cut to what is
+// initialized now. The address is as stable as that of `buf`.
+unsafe impl<T: IoBuf> IoBuf for Slice<T> {
+    fn read_ptr(&self) -> *const u8 {
+        self.buf.read_ptr().wrapping_add(self.begin)
+    }
+
+    fn bytes_init(&self) -> usize {
+        self.buf.bytes_init().min(self.end).saturating_sub(self.begin)
+    }
+}
+
+// SAFETY: `begin..end` is inside the room of `buf` (checked by `new`; the room of a buffer does not shrink while it is
+// owned here).
+unsafe impl<T: IoBufMut> IoBufMut for Slice<T> {
+    fn write_ptr(&mut self) -> *mut u8 {
+        self.buf.write_ptr().wrapping_add(self.begin)
+    }
+
+    fn bytes_total(&mut self) -> usize {
+        self.end - self.begin
+    }
+
+    unsafe fn set_init(&mut self, len: usize) {
+        // SAFETY: the bytes before `begin` were initialized when the slice was made, the next `len` are by the caller's
+        // promise.
+        unsafe { self.buf.set_init(self.begin + len) }
+    }
+}
+
+macro_rules! impl_io_buf {
+    ($($(#[$note:meta])* [$($generics:tt)*] $ty:ty),* $(,)?) => {$(
+        $(#[$note])*
+        // SAFETY: the bytes are on the heap or static, so moving the value does not move them, leaking it does not free
+        // them, and a shared one cannot be written to while this handle exists.
+        unsafe impl<$($generics)*> IoBuf for $ty {
+            fn read_ptr(&self) -> *const u8 {
+                self.as_ptr()
+            }
+
+            fn bytes_init(&self) -> usize {
+                self.len()
+            }
+        }
+    )*};
+}
+
+impl_io_buf! {
+    [] Vec<u8>,
+    [] Box<[u8]>,
+    [const N: usize] Box<[u8; N]>,
+    [] &'static [u8],
+    [const N: usize] &'static [u8; N],
+    [] &'static str,
+    [] Rc<[u8]>,
+    [] Arc<[u8]>,
+}
+
+// SAFETY: the room of a `Vec` is its heap allocation of `capacity` bytes.
+unsafe impl IoBufMut for Vec<u8> {
+    fn write_ptr(&mut self) -> *mut u8 {
+        self.as_mut_ptr()
+    }
+
+    fn bytes_total(&mut self) -> usize {
+        self.capacity()
+    }
+
+    unsafe fn set_init(&mut self, len: usize) {
+        // SAFETY: the caller promises `len` initialized bytes inside the capacity.
+        unsafe { self.set_len(len) }
+    }
+}
+
+// SAFETY: the bytes are on the heap and always initialized.
+unsafe impl IoBufMut for Box<[u8]> {
+    fn write_ptr(&mut self) -> *mut u8 {
+        self.as_mut_ptr()
+    }
+
+    fn bytes_total(&mut self) -> usize {
+        self.len()
+    }
+
+    unsafe fn set_init(&mut self, _len: usize) {}
+}
+
+// SAFETY: the bytes are on the heap and always initialized.
+unsafe impl<const N: usize> IoBufMut for Box<[u8; N]> {
+    fn write_ptr(&mut self) -> *mut u8 {
+        self.as_mut_ptr()
+    }
+
+    fn bytes_total(&mut self) -> usize {
+        N
+    }
+
+    unsafe fn set_init(&mut self, _len: usize) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Write `bytes` the way the kernel would.
+    fn fill(buf: &mut impl IoBufMut, bytes: &[u8]) {
+        assert!(bytes.len() <= buf.bytes_total());
+        // SAFETY: the buffer has room for `bytes` (checked), and they are initialized after the copy.
+        unsafe {
+            buf.write_ptr().copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            buf.set_init(bytes.len());
+        }
+    }
+
+    fn bytes(buf: &impl IoBuf) -> &[u8] {
+        // SAFETY: the contract of `IoBuf`.
+        unsafe { std::slice::from_raw_parts(buf.read_ptr(), buf.bytes_init()) }
+    }
+
+    #[test]
+    fn slice_reads_only_its_range() {
+        let part = b"hello world".to_vec().slice(6..=8);
+        assert_eq!(bytes(&part), b"wor");
+        assert_eq!(bytes(&part.slice(1..)), b"or");
+        assert_eq!(bytes(&"abc".slice(3..)), b"");
+    }
+
+    #[test]
+    fn a_vec_is_filled_up_to_its_capacity_and_takes_the_new_length() {
+        let mut buf = Vec::with_capacity(8);
+        buf.extend_from_slice(b"12345");
+        fill(&mut buf, b"abc");
+        assert_eq!(buf, b"abc");
+        let total = buf.capacity();
+        let mut tail = buf.slice_mut(3..);
+        assert_eq!(tail.bytes_total(), total - 3);
+        fill(&mut tail, b"def");
+        assert_eq!(tail.into_inner(), b"abcdef");
+    }
+
+    #[test]
+    fn a_boxed_slice_keeps_its_length() {
+        let mut buf = vec![0u8; 4].into_boxed_slice();
+        fill(&mut buf, b"xy");
+        assert_eq!(&buf[..], b"xy\0\0");
+    }
+
+    #[test]
+    #[should_panic(expected = "past the 2 initialized bytes")]
+    fn a_slice_cannot_skip_uninitialized_bytes() {
+        let mut buf = Vec::with_capacity(8);
+        buf.extend_from_slice(b"ab");
+        let _ = buf.slice_mut(3..);
+    }
+
+    #[test]
+    #[should_panic(expected = "past the 2 bytes")]
+    fn a_read_slice_ends_at_the_initialized_bytes() {
+        let mut buf = Vec::with_capacity(8);
+        buf.extend_from_slice(b"ab");
+        let _ = buf.slice(..3);
+    }
+}

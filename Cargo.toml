@@ -2,8 +2,12 @@
 name = "adaptif-gatotkaca-iouring"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 
+# The standard library first: another dependency is the user's decision (docs/QA.md Q8).
 [dependencies]
+io-uring = "0.7.17"
+libc = "0.2"
 
 # Lint levels live here; the gate denies warnings.
 [lints.rust]

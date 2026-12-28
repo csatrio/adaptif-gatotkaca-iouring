@@ -10,5 +10,10 @@
 Bugs and surprises in `monoio-gatotkaca-zc`. Decision: `port as is`, `fix` or `drop` (empty: undecided). A bug ported as
 is also gets a `bug-kept` row in [PARITY.md](PARITY.md) and a comment naming its id in the code.
 
+G1 to G3 were found by reading and have not been reproduced.
+
 | Id | Symptom | Cause | Where | Decision | Why, and who |
 |---|---|---|---|---|---|
+| G1 | A submit can spin for ever at full CPU. | `EAGAIN`/`EBUSY` is retried without a limit, also when reaping frees nothing. | `driver/uring/mod.rs` `submit` | fix | A clear bug (R5): the documentation says to wait for completions and try again. |
+| G2 | After a panic in a task's waker, other tasks whose operations completed are never woken. | The collected wakers are dropped by the unwind. | `driver/uring/mod.rs` `run_deferred` | fix | A clear bug (R5). |
+| G3 | A read into a buffer of exactly 4 GiB returns 0, which looks like the end of the file; larger ones transfer too little. | The length is cut to 32 bits (`as _`). | `driver/op/{read,write,recv,send}.rs` | fix | A clear bug (R5): the length is capped at `u32::MAX` instead, a short transfer. |

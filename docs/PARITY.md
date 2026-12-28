@@ -1,9 +1,82 @@
 # Parity
 
-Source: `../monoio-gatotkaca-zc` at commit `5d471bf`. No rows yet: the module inventory waits on the scope of the port
-([TODO.md](TODO.md)).
+Source: `../monoio-gatotkaca-zc` at commit `5d471bf`; paths are under `monoio/src/`. All rows were learned by reading the
+source; none has been run yet.
 
 `decision`: same, change, drop, bug-kept, quirk-kept. `status`: open, ported, verified, dropped.
 
+## Module inventory
+
+`later`: not in this crate's basic scope; a later crate builds it on the hook named (Q3).
+
+| Module of the source | Lines | Goes to |
+|---|---|---|
+| `driver/uring/mod.rs`, `lifecycle.rs` | 5,900 | `ring` (rewritten smaller) |
+| `driver/uring/ignored.rs` | 280 | drop: a dropped operation's data is boxed (R8) |
+| `driver/op.rs`, `op/submit.rs` | 310 | `ring`: the operation trait and its future |
+| `driver/op/{read,write,open,fsync,statx}.rs` | 650 | `fs` (one buffer; vectored: later, operation trait) |
+| `driver/op/{recv,send,accept,connect}.rs` | 1,020 | `net` (one buffer; `sendmsg`/`recvmsg`, eager send: later) |
+| `driver/op/close.rs` | 60 | `ring`, with the shared fd |
+| `driver/shared_fd.rs` | 970 | `ring`: a counted owned fd |
+| `buf/io_buf.rs`, `slice.rs` | 960 | `buf`: the two traits and one range view |
+| `driver/op/{multishot,accept_multi,recv_multi}.rs`, `buf_ring.rs` | 3,370 | later: stream hook, ring extension |
+| `driver/op/send_zc.rs`, `msghdr_pool.rs` | 1,480 | later: stream hook, or a plain operation |
+| `driver/{fixed_buf,fixed_files}.rs`, `op/fixed.rs` | 1,780 | later: registration access, `AsTarget`, ring extension |
+| `driver/chain.rs`, `op/{link_timeout,send_recv}.rs` | 1,050 | later: linked submission |
+| `driver/{thread,doorbell}.rs`, `uring/waker.rs`, `msg_ring/` | 2,600 | later: sleep hook, inbox |
+| `driver/readiness.rs`, `op/poll.rs` | 1,560 | later: stream hook |
+| `driver/ring.rs` | 230 | drop: Q9 |
+| `driver/kernel.rs` | 230 | `ring`: one check when the ring is built |
+| `driver/op/{fadvise,mkdir,rename,symlink,unlink,splice,shutdown,sockopt,cancel_fd}.rs` | 540 | later: operation trait |
+| `fs/`, `net/`, `io/`, `tls/` | 23,000 | drop: Q4 |
+| `runtime`, `scheduler`, `task`, `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q5 |
+
+## Ring
+
 | id | behaviour | source | decision | status | evidence |
 |---|---|---|---|---|---|
+| P1 | An operation is queued when started and reaches the kernel at the next submit or park, or when the queue is full. | `uring/mod.rs` `push_op` | same | ported | `tests/ring.rs` p1 |
+| P2 | Queue full: it is submitted to make room; if that fails, the operation ends with the error and its buffer comes back. | `reserve_sqes`, `op/submit.rs` | same | ported | `tests/ring.rs` p2 |
+| P3 | `EAGAIN`/`EBUSY` from a submit: completions are reaped and it is tried again, but only while reaping makes progress; then the error is returned. | `UringInner::submit` | change: G1 | ported | `tests/ring.rs` p2_p3 passes through a full queue; the error return is by reading |
+| P4 | `submit` never waits, and enters the kernel only if something is queued, task work is flagged or completions overflowed. | `nothing_to_enter` | same | ported | `tests/ring.rs` p4; that it skips the kernel is by reading |
+| P5 | `park` waits for at least one completion; it does not sleep if collected wakes are pending. | `inner_park` | same | ported | `tests/ring.rs` p5 |
+| P6 | `park_timeout`: a time-out is a normal return. | `wait` | same | ported | `tests/ring.rs` p6 |
+| P7 | A signal during a park is a normal return. | `wait`, `runtime.rs` `driver_failed` | change: the source returns `EINTR` and its runtime ignores it | ported | `tests/ring.rs` p7 |
+| P8 | An operation ends with its last completion (the one without `F_MORE`) and returns the first result. | `lifecycle.rs` `complete` | same | ported | `tests/ring.rs` p8, unit tests of `src/ring/slots.rs` |
+| P9 | A negative result is an error with that errno. | `Ref::result` | same | ported | `tests/ring.rs` p9 |
+| P10 | Dropping a future whose operation is in flight asks the kernel to cancel it; buffer and fd are kept until the last completion. | `drop_op_with` | same (the source has a feature to switch the cancel off: dropped) | ported | `tests/ring.rs` p10, unit tests of `src/ring/slots.rs` |
+| P11 | A close is never cancelled. | `Close::SKIP_CANCEL` | same | ported | `tests/ring.rs` p11 |
+| P12 | An fd delivered to an operation nobody waits for is closed. | `MaybeFd` | same, through the trait's `discard` | ported | unit tests of `src/ring/slots.rs` |
+| P13 | Wakers, drops and handlers run while the ring's state is not borrowed, so they may use the ring. | `run_deferred` | same | ported | `tests/ring.rs` p13 |
+| P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | open | |
+| P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `tests/ring.rs` p15 |
+| P16 | Dropping the ring cancels what is in flight and waits up to 2 s for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `tests/ring.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
+| P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `tests/ring.rs` p17 |
+| P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it | dropped | |
+| P19 | Setup: `SINGLE_ISSUER`, `DEFER_TASKRUN`, `TASKRUN_FLAG`; 1024 entries. | `builder.rs`, `DEFAULT_ENTRIES` | same | ported | by reading, `Builder` |
+| P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it. | not set | change | ported | by reading, `Builder` |
+| P21 | Completion queue size: the kernel's default (twice the entries) unless set. | `builder.rs` (a larger minimum) | change | ported | by reading, `Builder` |
+| P22 | A kernel without the needed features is refused with `Unsupported`. | `check_min_kernel` | same | ported | by reading: no older kernel at hand |
+| P23 | Registered ring fd, bounded drain, batching wait, submit batch, `SQPOLL`, `IOPOLL`, counters. | `EnterConfig`, `DriverStats` | drop: R8 | dropped | |
+| P24 | A stale handle to a finished operation reaches nothing. | none: slot numbers are reused | change: the number carries a generation | ported | unit tests of `src/ring/slots.rs` |
+
+## Shared fd, `fs`, `net`
+
+| id | behaviour | source | decision | status | evidence |
+|---|---|---|---|---|---|
+| P30 | An operation in flight keeps its file open. | `shared_fd.rs` | same | ported | `tests/ring.rs` p10 |
+| P31 | Dropping the last handle closes the fd with `close(2)`. | `start_close` | change: Q10 | ported | `tests/ring.rs` p31 |
+| P32 | An explicit close goes through the ring and returns its error. | `SharedFd::close` (ignores it) | change: Q10 | ported | `tests/ring.rs` p32 |
+| P33 | An explicit close while other handles exist is refused and gives the handle back. | `SharedFd::close` (waits for them) | change: no hidden wait | ported | `tests/ring.rs` p33 |
+| P40 | `read_at`/`write_at` at an offset; one past `i64::MAX` is `InvalidInput`. | `ReadAt`, `WriteAt` | same | open | |
+| P41 | `read`/`write` use and move the file position (offset -1). | `Read`, `Write` | same | open | |
+| P42 | A buffer of 4 GiB or more is a short transfer. | `as _` to `u32` | change: G3 | open | |
+| P43 | A read fills from the start of the buffer, up to its capacity, and sets its length to what was read. | `read_result!`, `IoBufMut` | same | open | |
+| P44 | Open: flags and mode, relative to the working directory, `O_CLOEXEC` always. | `Open` | same | open | |
+| P45 | A path with a NUL byte is `InvalidInput`. | `util.rs` `cstr` | same | open | |
+| P46 | `fsync` and `fdatasync`. No ordering against writes in flight, as documented. | `Fsync` | same | open | |
+| P47 | `statx` by fd and by path (`STATX_ALL`). | `Statx` | same | open | |
+| P50 | `recv` with `MSG_*` flags; 0 is the end of the stream. | `Recv` | same | open | |
+| P51 | `send` with `MSG_*` flags and always `MSG_NOSIGNAL`. | `Send` | same: Q11 | open | |
+| P52 | `accept` returns the socket and the peer address, `SOCK_CLOEXEC` always. | `Accept` | change: Q11 | open | |
+| P53 | `connect` to IPv4, IPv6 and Unix addresses. | `Connect`, `ConnectUnix` | same | open | |

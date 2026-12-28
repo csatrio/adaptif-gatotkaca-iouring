@@ -19,7 +19,7 @@ check: check-shell
     cargo clippy -q --all-targets --message-format=short -- -D warnings
 
 # The done gate: run before declaring work finished.
-verify: check test
+verify: check test miri-fast
 
 build:
     cargo build -q
@@ -52,14 +52,14 @@ export stall_checks := "3"
 
 # Miri and loom run in two tiers. The fast tier is every test outside a module named `full`, under a deadline that
 # fails the run: run it on every change. The full tier adds the `full` modules and more seeds, and starts only
-# after the fast tier passes. An optional filter narrows either to one module. Not part of `verify` until the
-# repository has such tests: add `miri-fast` and `loom-fast` to it then.
+# after the fast tier passes. An optional filter narrows either to one module. `miri-fast` is part of `verify`;
+# `loom-fast` joins it when the repository has such tests (nothing is shared between threads yet).
 # They need a nightly toolchain with the miri component, and the loom models behind `cfg(loom)` in tests whose
 # path contains `loom`.
 fast_deadline := "180"
-# The nightly miri runs on. Pin a dated one (`nightly-YYYY-MM-DD`) when the repository adds miri tests, for the same
-# reason rust-toolchain.toml pins stable: miri's checks and flags change from one nightly to the next.
-nightly := "nightly"
+# The nightly miri runs on, pinned for the same reason rust-toolchain.toml pins stable: miri's checks and flags change
+# from one nightly to the next.
+nightly := "nightly-2026-12-14"
 full_deadline := "1800"
 miri_flags := "-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check"
 
