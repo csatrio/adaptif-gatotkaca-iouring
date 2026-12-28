@@ -118,7 +118,33 @@ applied by reading it in the current session. Find the academy with `git config 
 `$GATOTKACA_ACADEMY`); `<academy>/scripts/guide.sh skills .` prints which page fits which kind of change, and
 `<academy>/scripts/router.sh <words>` finds pages and sections. Read the least: the code reviewer on every change and the
 one lens that matches it (the general page with the `rust/` page at the same path). Hardening or bug-hunting rounds
-follow `<academy>/general/review/hardening-rounds.md`. This file decides the rules; a page never outranks it.
+follow `<academy>/general/review/hardening-rounds.md`, in the areas of "Bug hunting" below. This file decides the rules; a page never outranks it.
+
+# Bug hunting
+
+Every bug hunt covers all of these areas (the user's rule), in `gk-ring-core` and `gk-ring-scheduler` unless the request names another
+scope. The second half are the places where a hunt found bugs before: they are looked at again each time, and a hunt that finds a bug in
+a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
+
+| Area | Ask |
+|---|---|
+| **Cancellation** | Does what was cancelled or dropped really end, at every moment: before the submit, in flight, done but not reaped, during shutdown? Is it cancelled once and never something newer (an id used again)? |
+| **Use after free** | Can the kernel still use memory or a file that is freed: buffers, paths, addresses, times, owners, registered memory? After a drop, a panic, a timeout, a closed ring? |
+| **Wakeups** | Can a sleep begin while there is work, a completion or a task to wake? Is a waker lost when it is replaced, panics, or uses the ring itself? Do messages from other threads arrive? |
+| **Common io_uring bugs** | A full submission or completion queue, overflow; `EINTR`, `EAGAIN`, `EBUSY`, a submit that took only a part; the last completion of multishot (`F_MORE`) and zero-copy operations (the notification); a split chain; a descriptor in a result that nobody takes; short transfers; `ENOBUFS`; `SqPoll`, which reads entries at any time |
+| Found: between two entries of a chain | A cancel finds nothing there, and the next entry begins. Hard links go on even after a cancel that worked. |
+| Found: no room in the queue | What is passed over when a cancel, a submit or a start finds none? |
+| Found: hooks of an extension | What changes in a hook after `park` has looked: work, free slots, the line, what is to be cancelled? |
+| Found: a shutdown that gives up or panics | What is freed although it is in flight, and what the slots do not know of, such as memory of the extension? |
+| Found: `SqPoll` | An entry taken before what it needs is published; completions that are there before there is room. |
+
+- The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
+- A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the
+  fix as new code: the next round hunts it too.
+- `tests/storm.rs` of the scheduler runs at length (its `AGENTS.md` has the command), and learns to do what the hunt found missing in it.
+- Plant faults in the changed lines, to see that a test notices each. Rebuild for each one: a copy that keeps the old file times is not
+  compiled again, and the results are those of the fault before.
+- Each bug gets a line in `docs/GOTCHAS.md`. The report says what was not looked at, and what was found and not fixed.
 
 # Tools on this machine
 
