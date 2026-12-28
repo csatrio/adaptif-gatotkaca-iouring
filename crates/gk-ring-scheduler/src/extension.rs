@@ -2,9 +2,7 @@
 
 use std::{io, rc::Rc, task::Waker};
 
-#[cfg(doc)]
-use gk_ring_contracts::builder::GkRingBuilder;
-use gk_ring_contracts::work::Wait;
+use gk_ring_contracts::{builder::GkRingBuilder, work::Wait};
 use gk_ring_core::ring::Handle;
 
 /// Code that runs at fixed points while the ring is driven.
@@ -14,7 +12,53 @@ use gk_ring_core::ring::Handle;
 ///
 /// Every method is called while the ring's state is free, so it may use the [`Handle`]. An extension is dropped after the
 /// ring is closed: memory registered with the kernel can live in it.
+///
+/// # The advanced features
+///
+/// An extension is the place for what a feature of [`advanced`](gk_ring_core::advanced) needs for the whole ring:
+///
+/// | Feature | In an extension |
+/// |---|---|
+/// | `SqPoll`, `IoPoll`, more completions for multishot operations | [`settings`](Self::settings) |
+/// | registered buffers and files, `let_kernel_pick`, `max_workers` | [`attached`](Self::attached); the memory lives in the extension |
+/// | groups of buffers the kernel picks from | `register_buf_ring` in [`attached`](Self::attached); those given back are published in [`before_enter`](Self::before_enter), many at once |
+/// | wakes from other threads by message | an inbox and its `InboxAddress` in [`attached`](Self::attached); its owner wakes the tasks |
+/// | wakes from other threads by `futex_wait` | started in [`before_sleep`](Self::before_sleep), if it is not running |
+/// | starting a multishot operation again that ended for want of buffers | [`after_reap`](Self::after_reap) |
+///
+/// What is about one operation needs no extension: chains, time limits, zero-copy sends. With `IoPoll` nothing that waits can be
+/// started, and `park` does not sleep: of the ways to be woken only messages are left.
+///
+/// ```
+/// use std::{io, time::Duration};
+/// use gk_ring_core::{advanced::{SqPoll, let_kernel_pick, register_files}, ring::Handle};
+/// use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler};
+///
+/// /// A table of files whose slots the kernel hands out, on a ring whose entries a thread of the kernel takes.
+/// struct Files(u32);
+///
+/// impl Extension for Files {
+///     fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
+///         configured.sq_poll(SqPoll::On { idle: Duration::from_millis(10) })
+///     }
+///
+///     fn attached(&self, ring: &Handle) -> io::Result<()> {
+///         register_files(ring, self.0)?;
+///         let_kernel_pick(ring, 0, self.0)
+///     }
+/// }
+///
+/// let ring = Scheduler::build(&GkRingBuilder::new().entries(64), Files(16))?;
+/// assert_ne!(ring.settings().sq_poll, SqPoll::Off);
+/// # Ok::<(), io::Error>(())
+/// ```
 pub trait Extension {
+    /// The ring is about to be built with `configured`, the settings of the caller. Return them with what this extension needs to be
+    /// otherwise, and leave the rest: the caller chose it. [`Handle::settings`] has the answer.
+    fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
+        configured
+    }
+
     /// The ring was built. An error makes the build fail.
     fn attached(&self, ring: &Handle) -> io::Result<()> {
         let _ = ring;
@@ -63,9 +107,13 @@ pub trait Extension {
 /// No extension.
 impl Extension for () {}
 
-/// Both extensions, the first one first. `wake` is only for the first. For `wait` the first has the last word: it is given the
-/// answer of the second.
+/// Both extensions, the first one first. `wake` is only for the first. For `settings` and `wait` the first has the last word: it
+/// is given the answer of the second.
 impl<A: Extension, B: Extension> Extension for (A, B) {
+    fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
+        self.0.settings(self.1.settings(configured))
+    }
+
     fn attached(&self, ring: &Handle) -> io::Result<()> {
         self.0.attached(ring)?;
         self.1.attached(ring)
@@ -106,6 +154,10 @@ impl<A: Extension, B: Extension> Extension for (A, B) {
 }
 
 impl<T: Extension + ?Sized> Extension for Rc<T> {
+    fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
+        (**self).settings(configured)
+    }
+
     fn attached(&self, ring: &Handle) -> io::Result<()> {
         (**self).attached(ring)
     }

@@ -100,7 +100,7 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 | `Handle::with_submitter`, `AsTarget` | registered buffers and files, buffer rings |
 | `Handle::open_inbox` | messages from other rings |
 | `WorkQueue` and the methods of `Ring` | a scheduler |
-| `Extension`, the type parameter of `Scheduler` | before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
+| `Extension`, the type parameter of `Scheduler` | the settings before the ring is built, what is registered after, before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
 
 `advanced` has the entries and registrations of these features ready-made (QA.md Q33); its documentation lists them with their
 versions of Linux. What an entry points to is the caller's to keep, as `start_entries` says. An `InboxAddress` can be made only of an
@@ -115,7 +115,8 @@ its own, because the number of a closed one is soon another file.
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
 `task_run`, `sq_poll`, `io_poll`, `register_ring_fd` and `submit_all`, and keeps the whole for `Handle::settings`. There
 `fs` and `net` find the safety flags (Q22), and the `Scheduler` its `full_queue_submits`, `wait` and `shutdown_*` times. An `Extension` is
-given the configured `wait` and may answer another.
+given the configured `wait` and may answer another, and before the ring is built all settings (`Extension::settings`, QA.md Q36):
+`Handle::settings` has what came of it.
 
 ## Polling, and the descriptor of the ring
 

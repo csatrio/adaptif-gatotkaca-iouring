@@ -187,8 +187,10 @@ impl Scheduler {
 }
 
 impl<X: Extension> Scheduler<X> {
-    /// Build a ring and drive it with an extension; `()` is none.
+    /// Build a ring and drive it with an extension; `()` is none. The extension can change the settings
+    /// ([`Extension::settings`]).
     pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
+        let settings = extension.settings(settings.clone());
         let pending = Rc::new(Pending {
             work: RefCell::default(),
             early: Cell::new(false),
@@ -196,7 +198,7 @@ impl<X: Extension> Scheduler<X> {
             full_queue_submits: settings.full_queue_submits,
             sq_poll: settings.sq_poll != SqPoll::Off,
         });
-        let this = Self { ring: Ring::build(settings, pending.clone())?, pending, extension };
+        let this = Self { ring: Ring::build(&settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
         Ok(this)
     }

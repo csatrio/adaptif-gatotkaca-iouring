@@ -1,4 +1,4 @@
-//! What an extension can do: provided and registered buffers, wakes from other threads, another way to wait (docs/QA.md Q3).
+//! What an extension can do: the features of `advanced` for a whole ring, and another way to wait (docs/QA.md Q3, Q36).
 #![cfg(not(miri))] // io_uring is a system call miri does not know.
 
 #[path = "../../gk-ring-core/tests/common/mod.rs"]
@@ -7,11 +7,14 @@ mod common;
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
     cell::{Cell, RefCell},
-    fs::File,
     io::{self, Write as _},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::AsRawFd,
+    ptr::NonNull,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering::SeqCst},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
     task::{Context, Wake, Waker},
     time::{Duration, Instant},
 };
@@ -24,10 +27,8 @@ use gk_ring_contracts::{
     work::Wait,
 };
 use gk_ring_core::{
-    io_uring::{
-        cqueue, opcode,
-        types::{BufRingEntry, Fd},
-    },
+    advanced::*,
+    io_uring::{cqueue, types::BufRingEntry},
     ring::{Handle, Ring},
 };
 use gk_ring_scheduler::{Extension, Scheduler};
@@ -48,6 +49,7 @@ struct Page {
 }
 
 impl Buffers {
+    const GROUP: u16 = 7;
     const COUNT: u16 = 4;
     const SIZE: usize = 16;
     const LAYOUT: Layout = Layout::new::<Page>();
@@ -82,8 +84,9 @@ impl Buffers {
 impl Extension for Buffers {
     fn attached(&self, ring: &Handle) -> io::Result<()> {
         (0..Self::COUNT).for_each(|id| self.give_back(id));
+        let memory = NonNull::new(self.memory).ok_or(io::ErrorKind::OutOfMemory)?.cast();
         // SAFETY: the ring drops this extension, and with it the memory, after it is closed.
-        ring.with_submitter(|submitter| unsafe { submitter.register_buf_ring_with_flags(self.memory as u64, Self::COUNT, 7, 0) })?
+        unsafe { register_buf_ring(ring, Self::GROUP, Self::COUNT, BufRingMemory::Own(memory), BufRingUse::Whole) }
     }
 
     fn before_enter(&self, _ring: &Handle) {
@@ -103,21 +106,25 @@ impl Drop for Buffers {
 
 #[test]
 fn multishot_receive_into_provided_buffers() -> Test {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Buffers::new())?;
+    receive_with(&Scheduler::build(&GkRingBuilder::new().entries(8), Buffers::new())?, |buffers| buffers)
+}
+
+/// Receive on a ring whose extension has `buffers` in it.
+fn receive_with<X: Extension>(ring: &Scheduler<X>, buffers: fn(&X) -> &Buffers) -> Test {
     let (mut client, server) = tcp_pair()?;
-    let entry = opcode::RecvMulti::new(Fd(server.as_raw_fd()), 7).build();
+    let entry = recv_multi(Target::Fd(server.as_raw_fd()), Buffers::GROUP, 0);
     let owner = Log::new(server);
     // SAFETY: the owner holds the socket, the extension the buffers; one last completion.
     unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }?;
     // More rounds than there are buffers: they do come back.
     for round in 0..10u8 {
         client.write_all(&[round; 5])?;
-        owner.wait(&ring, 1)?;
+        owner.wait(ring, 1)?;
         let completion = owner.seen.borrow_mut().remove(0);
-        assert_eq!(ring.extension().take(completion)?, [round; 5]);
+        assert_eq!(buffers(ring.extension()).take(completion)?, [round; 5]);
     }
     drop(client);
-    owner.wait(&ring, 1)?;
+    owner.wait(ring, 1)?;
     assert_eq!(owner.seen(), [(0, 0, true)]);
     Ok(())
 }
@@ -132,70 +139,105 @@ unsafe impl AsTarget for FixedFile {
     }
 }
 
-/// One registered buffer.
+/// One registered buffer, and a table for one file.
 struct Registered(RefCell<Box<[u8; 64]>>);
+
+impl Registered {
+    fn new() -> Self {
+        Self(RefCell::new(Box::new([0; 64])))
+    }
+}
 
 impl Extension for Registered {
     fn attached(&self, ring: &Handle) -> io::Result<()> {
-        let iovec = libc::iovec { iov_base: self.0.borrow_mut().as_mut_ptr().cast(), iov_len: 64 };
+        register_files(ring, 1)?;
+        register_buffers(ring, 1)?;
         // SAFETY: the ring drops this extension, and with it the memory, after it is closed.
-        ring.with_submitter(|submitter| unsafe { submitter.register_buffers(&[iovec]) })?
+        unsafe { set_buffer(ring, 0, self.0.borrow_mut().as_mut_ptr(), 64) }
     }
 }
 
 #[test]
 fn registered_files_and_buffers() -> Test {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Registered(RefCell::new(Box::new([0; 64]))))?;
+    read_with(&Scheduler::build(&GkRingBuilder::new().entries(8), Registered::new())?, |registered| registered)
+}
+
+/// Read on a ring whose extension has what is `registered` in it.
+fn read_with<X: Extension>(ring: &Scheduler<X>, registered: fn(&X) -> &Registered) -> Test {
     let (reader, mut writer) = pipe()?;
-    ring.with_submitter(|submitter| submitter.register_files(&[reader.as_raw_fd()]))??;
+    assert_eq!(set_files(ring, 0, &[reader.as_raw_fd()])?, 1);
     writer.write_all(b"fixed")?;
     // An ordinary operation accepts the registered file.
-    let (result, buf) = block_on(&ring, ring.start(Read(FixedFile(0), Vec::with_capacity(8))));
+    let (result, buf) = block_on(ring, ring.start(Read(FixedFile(0), Vec::with_capacity(8))));
     assert_eq!((result?, buf.as_slice()), (5, &b"fixed"[..]));
 
     writer.write_all(b"buffer")?;
-    let memory = ring.extension().0.borrow_mut().as_mut_ptr();
-    let entry = opcode::ReadFixed::new(Fd(reader.as_raw_fd()), memory, 64, 0).build();
+    let memory = registered(ring.extension()).0.borrow_mut().as_mut_ptr();
+    let entry = read_fixed(Target::Fixed(0), 0, memory, 64, u64::MAX);
     let owner = Log::new(reader);
     // SAFETY: the owner holds the file, the extension the buffer; one completion.
     unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }?;
-    owner.wait(&ring, 1)?;
-    assert_eq!((owner.seen()[0].1, &ring.extension().0.borrow()[..6]), (6, &b"buffer"[..]));
+    owner.wait(ring, 1)?;
+    assert_eq!((owner.seen()[0].1, &registered(ring.extension()).0.borrow()[..6]), (6, &b"buffer"[..]));
     Ok(())
 }
 
 gk_ring_arc_struct! {
-    /// What the threads share: the wakers to wake, and the eventfd that ends the sleep.
+    /// What the threads share: the wakers to wake, and what ends the sleep.
     struct Mailbox {
         wakers: Mutex<Vec<Waker>>,
-        eventfd: File,
+        /// One while there are wakers.
+        word: AtomicU32,
+        /// The address of the ring, if it is told by message. Gone once the ring shuts down.
+        address: Mutex<Option<InboxAddress>>,
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // UNWRAP: does not panic. A thread that panicked with the lock leaves a value that is still whole, so it is used.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Mailbox {
-    /// The list of wakers, locked.
-    fn wakers(&self) -> MutexGuard<'_, Vec<Waker>> {
-        // UNWRAP: does not panic. A thread that panicked with the lock leaves a list that is still whole, so it is used.
-        self.wakers.lock().unwrap_or_else(PoisonError::into_inner)
+    fn new() -> GkRingArc<Self> {
+        gk_ring_arc!(Mailbox { wakers: Mutex::default(), word: AtomicU32::new(0), address: Mutex::default() })
     }
 
     /// Hand `waker` to the thread of the ring, and end its sleep.
     fn wake(&self, waker: Waker) -> io::Result<()> {
-        self.wakers().push(waker);
-        (&self.eventfd).write_all(&1u64.to_ne_bytes())
+        lock(&self.wakers).push(waker);
+        // Whoever was first has told the ring already.
+        if self.word.swap(1, SeqCst) == 1 {
+            return Ok(());
+        }
+        match &*lock(&self.address) {
+            Some(address) => address.post(0),
+            None => {
+                let flags = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
+                // SAFETY: only wakes who waits on the word.
+                let woken = unsafe { libc::syscall(libc::SYS_futex, self.word.as_ptr(), flags, 1) };
+                if woken < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+            }
+        }
+    }
+
+    /// Wake all that were handed over. Returns whether there were any.
+    fn deliver(&self) -> bool {
+        // First, so that a waker which comes now tells the ring anew.
+        self.word.store(0, SeqCst);
+        let wakers = std::mem::take(&mut *lock(&self.wakers));
+        let some = !wakers.is_empty();
+        wakers.into_iter().for_each(Waker::wake);
+        some
     }
 }
 
-/// Wakes from other threads.
-struct Remote {
-    shared: GkRingArc<Mailbox>,
-    armed: Rc<Armed>,
-}
+/// Wakes from other threads by a futex: a wait for it is in flight whenever the ring sleeps.
+struct ByFutex(Rc<Armed>);
 
-/// The read of the eventfd.
+/// The wait.
 struct Armed {
     on: Cell<bool>,
-    count: Box<Cell<u64>>,
     shared: GkRingArc<Mailbox>,
 }
 
@@ -205,57 +247,147 @@ impl Completions for Armed {
     }
 }
 
-impl Remote {
-    fn new() -> Self {
-        // SAFETY: a new descriptor that nobody else has.
-        let eventfd = File::from(unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC)) });
-        let shared = gk_ring_arc!(Mailbox { wakers: Mutex::default(), eventfd });
-        Self { armed: Rc::new(Armed { on: Cell::new(false), count: Box::default(), shared: shared.clone() }), shared }
-    }
-}
-
-impl Extension for Remote {
+impl Extension for ByFutex {
     fn before_sleep(&self, ring: &Handle) -> bool {
-        if !self.armed.on.replace(true) {
-            let entry = opcode::Read::new(Fd(self.armed.shared.eventfd.as_raw_fd()), self.armed.count.as_ptr().cast(), 8).build();
-            // SAFETY: the owner holds the eventfd and the number; one completion.
-            let armed = unsafe { ring.start_entries([entry], Ends::Each, self.armed.clone()) };
+        let sleep = !self.0.shared.deliver();
+        if !self.0.on.replace(true) {
+            const PRIVATE: u32 = 128;
+            // If the word changed since, the wait ends at once.
+            let entry = futex_wait(self.0.shared.word.as_ptr(), 0, PRIVATE);
+            // SAFETY: the owner holds the word; one completion.
+            let armed = unsafe { ring.start_entries([entry], Ends::Each, self.0.clone()) };
             assert!(armed.is_ok(), "{armed:?}");
         }
-        let wakers = std::mem::take(&mut *self.shared.wakers());
-        let sleep = wakers.is_empty();
-        wakers.into_iter().for_each(Waker::wake);
         sleep
     }
 }
 
+/// Wakes from other threads by message: nothing is in flight for it.
+struct ByMessage(Rc<Inbox>);
+
+struct Inbox(GkRingArc<Mailbox>);
+
+impl Completions for Inbox {
+    fn completed(&self, _completion: Completion) {
+        self.0.deliver();
+    }
+}
+
+impl Extension for ByMessage {
+    fn attached(&self, ring: &Handle) -> io::Result<()> {
+        let inbox = ring.open_inbox(self.0.clone())?;
+        *lock(&self.0.0.address) = Some(InboxAddress::new(ring, inbox)?);
+        Ok(())
+    }
+
+    fn shutdown(&self, _ring: &Handle) {
+        // It would keep the ring open in the kernel.
+        lock(&self.0.0.address).take();
+    }
+}
+
+fn by_message() -> (ByMessage, GkRingArc<Mailbox>) {
+    let shared = Mailbox::new();
+    (ByMessage(Rc::new(Inbox(shared.clone()))), shared)
+}
+
+/// Another thread wakes a task of `ring` a few times while that sleeps.
+fn wake_from_another_thread<X: Extension>(ring: &Scheduler<X>, shared: &GkRingArc<Mailbox>) -> Test {
+    for _ in 0..3 {
+        // The task shares only a flag with the thread, never the ring.
+        let done = Arc::new(Flag::default());
+        let start = Instant::now();
+        let thread = std::cell::OnceCell::new();
+        block_on(
+            ring,
+            std::future::poll_fn(|cx: &mut Context<'_>| {
+                if done.0.load(SeqCst) {
+                    return std::task::Poll::Ready(());
+                }
+                let (done, shared, waker) = (done.clone(), shared.clone(), cx.waker().clone());
+                thread.get_or_init(|| {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(20));
+                        done.wake();
+                        shared.wake(waker)
+                    })
+                });
+                std::task::Poll::Pending
+            }),
+        );
+        assert!((20..5000).contains(&start.elapsed().as_millis()));
+        join(thread.into_inner().ok_or_else(|| Failure::missing("the thread"))?)??;
+    }
+    Ok(())
+}
+
 #[test]
-fn wake_from_another_thread() -> Test {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Remote::new())?;
-    let shared = ring.extension().shared.clone();
-    // The task shares only a flag with the thread, never the ring.
-    let done = Arc::new(Flag::default());
-    let start = Instant::now();
-    let thread = std::cell::OnceCell::new();
-    block_on(
-        &ring,
-        std::future::poll_fn(|cx: &mut Context<'_>| {
-            if done.0.load(SeqCst) {
-                return std::task::Poll::Ready(());
-            }
-            let (done, shared, waker) = (done.clone(), shared.clone(), cx.waker().clone());
-            thread.get_or_init(|| {
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(50));
-                    done.wake();
-                    shared.wake(waker)
-                })
-            });
-            std::task::Poll::Pending
-        }),
-    );
-    assert!((50..5000).contains(&start.elapsed().as_millis()));
-    join(thread.into_inner().ok_or_else(|| Failure::missing("the thread"))?)??;
+fn wakes_from_another_thread_by_futex() -> Test {
+    let shared = Mailbox::new();
+    let extension = ByFutex(Rc::new(Armed { on: Cell::new(false), shared: shared.clone() }));
+    wake_from_another_thread(&Scheduler::build(&GkRingBuilder::new().entries(8), extension)?, &shared)
+}
+
+#[test]
+fn wakes_from_another_thread_by_message() -> Test {
+    let (extension, shared) = by_message();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), extension)?;
+    wake_from_another_thread(&ring, &shared)?;
+    drop(ring);
+    assert!(lock(&shared.address).is_none());
+    Ok(())
+}
+
+/// Has a thread of the kernel take the entries, and wants room for many completions.
+struct Polled {
+    idle: Duration,
+}
+
+impl Extension for Polled {
+    fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
+        let completions = configured.completions.max(4096);
+        configured.sq_poll(SqPoll::On { idle: self.idle }).completions(completions)
+    }
+}
+
+#[test]
+fn an_extension_changes_the_settings_before_the_ring_is_built() -> Test {
+    let caller = GkRingBuilder::new().entries(8).full_queue_submits(3);
+    let (short, long) = (Duration::from_millis(1), Duration::from_millis(2));
+    // The first of two has the last word, and what neither asks for stays.
+    let ring = Scheduler::build(&caller, (Polled { idle: short }, Polled { idle: long }))?;
+    let expected = caller.clone().sq_poll(SqPoll::On { idle: short }).completions(4096);
+    assert_eq!(ring.settings(), &expected);
+    // The kernel was asked for the same.
+    let inboxes: Vec<_> = (0..4096).map(|_| ring.open_inbox(Log::new(()))).collect::<Result<_, _>>()?;
+    assert_eq!(kind(ring.open_inbox(Log::new(()))), Some(io::ErrorKind::OutOfMemory));
+    inboxes.into_iter().for_each(|inbox| ring.close_inbox(inbox));
+    assert_eq!(block_on(&ring, ring.start(Nop))?, 0);
+    // Chosen at run time, and left alone by one that needs nothing.
+    let dynamic: Rc<dyn Extension> = Rc::new(Polled { idle: short });
+    assert_eq!(Scheduler::build(&caller, dynamic)?.settings(), &expected);
+    assert_eq!(Scheduler::build(&caller, Steps::default())?.settings(), &caller);
+    // What the kernel does not take makes the build fail.
+    struct Wrong;
+    impl Extension for Wrong {
+        fn settings(&self, configured: GkRingBuilder) -> GkRingBuilder {
+            configured.completions(1)
+        }
+    }
+    assert_eq!(errno(Scheduler::build(&caller, Wrong)), Some(libc::EINVAL));
+    Ok(())
+}
+
+#[test]
+fn the_advanced_features_work_together() -> Test {
+    for idle in [Duration::from_millis(1), Duration::from_secs(1)] {
+        let (messages, shared) = by_message();
+        let extension = (Polled { idle }, ((Buffers::new(), Registered::new()), messages));
+        let ring = Scheduler::build(&GkRingBuilder::new().entries(8), extension)?;
+        receive_with(&ring, |all| &all.1.0.0)?;
+        read_with(&ring, |all| &all.1.0.1)?;
+        wake_from_another_thread(&ring, &shared)?;
+    }
     Ok(())
 }
 
