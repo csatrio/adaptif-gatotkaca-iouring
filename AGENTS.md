@@ -1,0 +1,119 @@
+# Precedence
+
+A request from the user in the conversation wins over this file. Where the user asks for something this file forbids or
+restricts, do what the user asked and say which rule was set aside. This file wins over any skill.
+
+**Conflicts.** When two instructions, rules or documents disagree and the order above does not settle it, do not follow
+the first one you read and do not pick silently. Find which is more specific to the work, which is newer and which has a
+recorded reason (`docs/QA.md`); apply that one and say in a line which you set aside and why. When the reasons are equal,
+or the choice would change a decision the user made, ask the user as a clickable question, recommended option first.
+Correct a document of ours that lost because it had gone stale, in the same change.
+
+# Description
+
+A Rust library, one crate at the repository root, that will be a port of `monoio-gatotkaca-zc` (an io_uring-only,
+thread-per-core async runtime; a fork of bytedance/monoio), checked out at `../monoio-gatotkaca-zc`. `just` runs every
+check. Before touching it: nothing is ported yet and the scope of the port is not decided (`docs/TODO.md`), and the
+source repository is read, never edited, from work here.
+
+## Taking a request
+
+Identify the context, the goal, the constraints (scope, limits, preferences) and the acceptance criteria. Do not invent
+requirements; ask when ambiguity changes the implementation.
+
+# Porting
+
+Before any porting work, read `<academy>/general/modernization/porting.md` ("Skills" says where the academy is) and
+follow it, with two differences: the porting documents are flat (`docs/PORTING.md`, `docs/PARITY.md`, no
+`docs/porting/` tree), and the source's bugs go in the "Found in the source" table of `docs/GOTCHAS.md`. No code is
+ported for a behaviour without a row in `docs/PARITY.md`.
+
+# Docs
+
+`docs/` is flat (index: `docs/README.md`). Read what covers your change before an architectural change, and update it in
+the same change as the code or decision.
+
+- `ARCHITECTURE.md`: as built, now. No history.
+- `QA.md`: the design decisions that hold now, each with its reason and who decided. A replaced one is removed and
+  listed under "Retired decisions" in `CHANGELOG.md`; ids are never reused.
+- `GOTCHAS.md`: errors and surprises, each with the invariant that prevents it. Add one for every crash or hang fixed.
+- `TODO.md`: pending work, one item per line with what it waits on. Remove an item in the change that finishes it.
+- `CHANGELOG.md`: the only history, newest first. An entry is written before a tag is created, in the same commit.
+- `PORTING.md`, `PARITY.md`: see "Porting". `NOTES.md`: only what fits none of the above.
+- Repository organisation (layout, tooling) is recorded here, not in `QA.md`.
+- A new or renamed document is updated in this section, "Troubleshooting" and `docs/README.md`.
+- Say what was run: "builds", "type-checks" and "passes its tests" are different claims. A performance claim gives its
+  numbers and how they were measured.
+
+## Plans
+
+Work gets a plan when it needs a user decision, changes a public interface or has more than one phase. It goes in
+`temporary_planning/<topic>.md` (untracked), with: `Status:`; `## Decisions (user Q&A, <date>)` in the user's words;
+`## Decided here`; `## What the code shows`; `## Design`; `## Phases` (each verifiable, tests named, ending with the
+gate); `## Risks`; `## Changes to this plan`. A plan with user decisions is shown and waits for the go. A decision that
+outlives the work moves to `docs/QA.md`, naming the plan by file name.
+
+# Troubleshooting
+
+| Problem | Read |
+|---|---|
+| A crash, hang or surprise | `docs/GOTCHAS.md` |
+| What the source does, or must stay the same | `docs/PARITY.md`, then `../monoio-gatotkaca-zc` (its `AGENTS.md` and `docs/`) |
+| What is pending | `docs/TODO.md` |
+| A decision that is unclear or changed | `docs/QA.md`, a porting rule in `docs/PORTING.md`; a retired one in `docs/CHANGELOG.md` |
+
+# Layout
+
+- `src/lib.rs`: the crate root. New code goes under `src/`.
+- `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
+- `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
+- `Cargo.toml`: lint levels (`[lints]`). `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
+
+# Commands (`just`)
+
+| Task | Command |
+|---|---|
+| List the recipes | `just --list` |
+| Format one file | `just format-file <file.rs>` |
+| Format everything | `just fmt` |
+| Format check and lint (writes nothing) | `just check` |
+| Every test, watched | `just test` |
+| The tests a filter selects | `just test-watch <filter>` |
+| Miri, loom (not in the gate; they fail with "no test ran" until such tests exist) | `just miri-fast`, `just loom-fast` |
+| **Done gate, before declaring work finished** | `just verify` |
+
+Recipes keep their output short on purpose: read the failure, not the log. Run cargo through them, so `sccache`, `mold`
+and the gate's flags apply.
+
+# Skills
+
+The gatotkaca skills academy is a separate checkout of guidance pages; nothing from it is copied here. A skill is a page
+applied by reading it in the current session. Find the academy with `git config --get gatotkaca.academy` (or
+`$GATOTKACA_ACADEMY`); `<academy>/scripts/guide.sh skills .` prints which page fits which kind of change, and
+`<academy>/scripts/router.sh <words>` finds pages and sections. Read the least: the code reviewer on every change and the
+one lens that matches it (the general page with the `rust/` page at the same path). Hardening or bug-hunting rounds
+follow `<academy>/general/review/hardening-rounds.md`. This file decides the rules; a page never outranks it.
+
+# Tools on this machine
+
+`rg` and `fd` to search; a line range instead of a whole file; `jq`/`yq` for one field; `git --no-pager diff --stat`
+before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-shell`) for shell scripts.
+
+# Formatting and lint
+
+- After editing a `.rs` file, run `just format-file <file>`; do not hand-format. After other edits, `just fmt`.
+  Formatting is not automatic. Shell is formatted with `shfmt -i 4 -ci` (`just fmt-shell`).
+- `*.md`, `*.toml` and `Justfile` are written by hand.
+- A rule is changed in its configuration file, with the reason as a comment there. A lint silenced on one line carries a
+  comment saying why.
+
+# Rules
+
+- Run `just verify` before saying work is done, and report its real result.
+- Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
+  when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.
+- Close each phase before starting the next: merge its branch locally, remove its worktree and branch and what its checks
+  left behind (`just clean-leftovers`), and check free space. A red gate or a conflict stops the phase and is reported.
+- A phase that changed `unsafe` or lock-free code adds miri or loom tests for it, runs the full tier (`just miri-full`,
+  `just loom-full`) before commit, and adds the fast tier to `verify` the first time.
+- Source code copied from `monoio-gatotkaca-zc` keeps its licence: bring its `LICENSE-*` and `NOTICE` in the same change.
