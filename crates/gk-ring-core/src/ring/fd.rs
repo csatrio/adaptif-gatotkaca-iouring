@@ -47,6 +47,8 @@ impl SharedFd {
 
     /// The file descriptor itself, or this handle again if it is not the only one.
     pub fn try_into_owned(self) -> Result<OwnedFd, Self> {
+        // UNWRAP: does not panic. If this is the only handle, the descriptor moves out of it; else the handle comes back as
+        // the error.
         Rc::try_unwrap(self.0).map_err(Self)
     }
 

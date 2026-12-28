@@ -116,6 +116,7 @@ pub(super) struct Slots {
 impl Slots {
     /// A table for at most `limit` at once; `None` for as many as there are numbers for.
     pub(super) fn new(limit: Option<u32>) -> io::Result<Self> {
+        // UNWRAP: does not panic. Without a limit, the numbers there are for slots are the limit.
         let limit = limit.unwrap_or(MAX_SLOTS);
         if !(1..=MAX_SLOTS).contains(&limit) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "max_in_flight must be between 1 and 2^24"));
@@ -184,12 +185,14 @@ impl Slots {
                 None
             }
             State::Running { waker, first, .. } => {
+                // UNWRAP: does not panic. Without an earlier completion, this one is the result.
                 let (res, flags) = first.take().unwrap_or((res, flags));
                 let waker = waker.take();
                 slot.state = State::Done(res, flags);
                 waker.map(|waker| Work::Wake(waker, res))
             }
             State::Dropped { first, .. } => {
+                // UNWRAP: does not panic. As for `Running`.
                 let (res, flags) = first.take().unwrap_or((res, flags));
                 // It is the state matched here, so there is always work.
                 let State::Dropped { data, .. } = self.release(Token(user_data)) else { return None };
@@ -323,6 +326,7 @@ impl Vacant<'_> {
 
     fn fill(self, state: State) -> Token {
         let Self(Slots { slots, free, .. }) = self;
+        // UNWRAP: does not panic. Without a free slot, a new one is made; `Vacant` is the proof that there may be one more.
         let index = free.pop().unwrap_or_else(|| {
             slots.push(Slot { generation: 0, cancelled: false, state: State::Free });
             slots.len() as u32 - 1

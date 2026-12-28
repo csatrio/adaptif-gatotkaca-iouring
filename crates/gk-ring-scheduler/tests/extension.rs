@@ -173,8 +173,9 @@ gk_ring_arc_struct! {
 }
 
 impl Mailbox {
-    /// A thread that panicked with the lock leaves a list that is still whole.
+    /// The list of wakers, locked.
     fn wakers(&self) -> MutexGuard<'_, Vec<Waker>> {
+        // UNWRAP: does not panic. A thread that panicked with the lock leaves a list that is still whole, so it is used.
         self.wakers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

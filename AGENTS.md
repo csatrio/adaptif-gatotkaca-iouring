@@ -85,6 +85,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
   path.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
+  `scripts/check_unwrap.sh`: the check of the no-unwrap rule.
 - `Cargo.toml`: members, dependency versions, lint levels. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
 
 # Commands (`just`)
@@ -136,15 +137,17 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
 - No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be
   another is a field of `GkRingBuilder`, with its default there only and a test in `gk-ring-scheduler/tests/settings.rs`.
   A constant stays in the code if another value would be wrong, and its comment says why.
-- No `unwrap()` and no `expect()`, anywhere: library, tests, examples (Q23, the user's rule). Nor `unwrap_err`, `expect_err`
-  or `unwrap_unchecked`. A failure is handled with conditional logic: `match`, `if let`, `let ... else`, or `?` to hand it
-  to the caller. Clippy refuses them; do not silence it.
+- **Hard rule: no unwrap** (Q23, Q24, the user's rule). No `unwrap()` and no `expect()`, anywhere: library, tests, examples. Nor
+  `unwrap_err`, `expect_err` or `unwrap_unchecked`. A comment does not make one acceptable. A failure is handled with conditional logic: `match`, `if let`, `let ... else`, or `?` to hand it
+  to the caller. `just check` refuses them; do not silence it.
   - Library code does not put `panic!`, `unreachable!`, `todo!` or `assert!` in their place. Return a `Result`, whose error
     hands back what the caller gave (a buffer, a handle), or shape the types so that the case cannot arise. A `const`
     assertion is fine: it fails the build. Do not swallow an error to satisfy the rule.
   - A test returns `Test` (`tests/common/`), so that `?` notes the line. `assert!`, and `panic!` in a `let ... else`, stay the
     way a test says what is wrong.
-  - What returns instead of panicking is allowed: `unwrap_or`, `unwrap_or_else`, `Rc::try_unwrap`.
+  - Every other call with `unwrap` in its name (`Rc::try_unwrap`, `GkRingArc::try_unwrap`, `unwrap_or`, `unwrap_or_else`,
+    `unwrap_or_default`) never panics, and is used only with a comment directly above it, in tests too: `// UNWRAP: <why>`,
+    which says what happens when there is no value. `just check` (`scripts/check_unwrap.sh`) refuses one without it.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

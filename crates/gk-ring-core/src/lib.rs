@@ -57,5 +57,6 @@ pub use io_uring;
 /// The length of a buffer as an entry holds it. A longer buffer is used in part, which is a short read or write.
 #[cfg(any(feature = "fs", feature = "net"))]
 fn entry_len(len: usize) -> u32 {
+    // UNWRAP: does not panic. A length that does not fit is cut, as said above.
     u32::try_from(len).unwrap_or(u32::MAX)
 }

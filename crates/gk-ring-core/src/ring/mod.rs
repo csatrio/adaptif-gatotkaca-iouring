@@ -150,6 +150,7 @@ impl Core {
         let timeout = timeout.map(Timespec::from);
         let mut args = SubmitArgs::new();
         if !wait.at_most.is_zero() {
+            // UNWRAP: does not panic. More microseconds than the kernel can be told (71 minutes) become the most it can.
             args = args.min_wait_usec(u32::try_from(wait.at_most.as_micros()).unwrap_or(u32::MAX).max(1));
         }
         if let Some(timeout) = &timeout {

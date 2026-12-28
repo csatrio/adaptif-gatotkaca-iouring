@@ -229,6 +229,7 @@ impl RawAddress {
                 let address = match name.split_first() {
                     Some((0, name)) => UnixAddress::from_abstract_name(name),
                     // Up to the NUL. A client without a name, the usual case, has an empty one.
+                    // UNWRAP: does not panic. `split` always has a first part; without one the name would be empty.
                     _ => UnixAddress::from_pathname(OsStr::from_bytes(name.split(|&byte| byte == 0).next().unwrap_or_default())),
                 };
                 address.map_or(Address::Other(libc::AF_UNIX as u16), Address::Unix)

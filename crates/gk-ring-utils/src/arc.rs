@@ -237,7 +237,8 @@ impl<T: Intrusive> GkRingArc<T> {
         unsafe { this.ptr.as_mut() }
     }
 
-    /// The value, if this is its only owner; otherwise `this` back.
+    /// The value, if this is its only owner; otherwise `this` back. It never panics: only the name is that of
+    /// [`Arc::try_unwrap`](std::sync::Arc::try_unwrap).
     pub fn try_unwrap(this: Self) -> Result<T, Self> {
         if this.count().compare_exchange(1, 0, Relaxed, Relaxed).is_err() {
             return Err(this);
@@ -472,8 +473,10 @@ mod tests {
     fn try_unwrap_and_into_inner_need_the_last_owner() {
         let (a, drops) = probe();
         let b = a.clone();
+        // UNWRAP: does not panic; it is what is tested, here and below.
         let Err(a) = GkRingArc::try_unwrap(a) else { panic!("`b` is an owner too") };
         assert!(GkRingArc::into_inner(a).is_none());
+        // UNWRAP: as above.
         let Ok(value) = GkRingArc::try_unwrap(b) else { panic!("`b` is the only owner") };
         assert_eq!(drops.load(SeqCst), 0);
         // A value moved out can be shared again, with a count of 1.
