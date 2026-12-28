@@ -23,12 +23,15 @@ A Cargo workspace of Rust libraries around `gk-ring-core`, a pure io_uring ring.
 Identify the context, the goal, the constraints (scope, limits, preferences) and the acceptance criteria. Do not invent
 requirements; ask when ambiguity changes the implementation.
 
-# Porting
+# The source is a reference
 
-Before any porting work, read `<academy>/general/modernization/porting.md` ("Skills" says where the academy is) and
-follow it, with two differences: the porting documents are flat (`docs/PORTING.md`, `docs/PARITY.md`, no
-`docs/porting/` tree), and the source's bugs go in the "Found in the source" table of `docs/GOTCHAS.md`. No code is
-ported for a behaviour without a row in `docs/PARITY.md`.
+`../monoio-gatotkaca-zc` is a reference, not a contract (`docs/QA.md` Q27, the user's rule). Read it for ideas and for the
+traps it found. Nothing here has to behave as it does, and its quirks and errors are not carried over: a simpler or faster
+design wins. What is right is what the io_uring documentation says (`docs/PORTING.md` R5) and what our tests check.
+
+`docs/PARITY.md` records which behaviours were taken over and what tests them. It binds nobody: a change that is simpler or
+faster changes or drops the row with the code. For porting more of the source, `<academy>/general/modernization/porting.md`
+helps ("Skills" says where the academy is); the source's bugs go in the "Found in the source" table of `docs/GOTCHAS.md`.
 
 # Docs
 
@@ -41,7 +44,7 @@ the same change as the code or decision.
 - `GOTCHAS.md`: errors and surprises, each with the invariant that prevents it. Add one for every crash or hang fixed.
 - `TODO.md`: pending work, one item per line with what it waits on. Remove an item in the change that finishes it.
 - `CHANGELOG.md`: the only history, newest first. An entry is written before a tag is created, in the same commit.
-- `PORTING.md`, `PARITY.md`: see "Porting". `NOTES.md`: only what fits none of the above.
+- `PORTING.md`, `PARITY.md`: see "The source is a reference". `NOTES.md`: only what fits none of the above.
 - Repository organisation (layout, tooling) is recorded here, not in `QA.md`.
 - A new or renamed document is updated in this section, "Troubleshooting" and `docs/README.md`.
 - Say what was run: "builds", "type-checks" and "passes its tests" are different claims. A performance claim gives its
@@ -60,7 +63,7 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
 | Problem | Read |
 |---|---|
 | A crash, hang or surprise | `docs/GOTCHAS.md` |
-| What the source does, or must stay the same | `docs/PARITY.md`, then `../monoio-gatotkaca-zc` (its `AGENTS.md` and `docs/`) |
+| What the source does, or what was taken over | `docs/PARITY.md`, then `../monoio-gatotkaca-zc` (its `AGENTS.md` and `docs/`) |
 | What is pending | `docs/TODO.md` |
 | A decision that is unclear or changed | `docs/QA.md`, a porting rule in `docs/PORTING.md`; a retired one in `docs/CHANGELOG.md` |
 

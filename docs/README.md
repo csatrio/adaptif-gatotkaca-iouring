@@ -11,4 +11,4 @@ The index of this repository's documents. How they are kept: [AGENTS.md](../AGEN
 | [CHANGELOG.md](CHANGELOG.md) | what changed, newest first |
 | [NOTES.md](NOTES.md) | what fits none of the other documents |
 | [PORTING.md](PORTING.md) | the rules of the port from `monoio-gatotkaca-zc` |
-| [PARITY.md](PARITY.md) | the behaviours that must match the source |
+| [PARITY.md](PARITY.md) | the behaviours taken over from the source, and what tests them; a record, not a contract (Q27) |

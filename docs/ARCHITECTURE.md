@@ -78,6 +78,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   alternating runs of 9 rounds of 320,000).
 - States instead of `Option`s in `Op` and the slot table (QA.md Q25): the NOP took 148 ns against 151 with `submit` and 150.5 against
   152.5 with `park` (medians of six alternating runs of 9 rounds of 320,000), and an `Op` is 8 bytes smaller.
+- Retries in the scheduler, asked for through a trait (QA.md Q26), together with a ring without the index array: no change that
+  shows, 148.5 against 149.4 ns with `submit` and 150.5 against 152.3 with `park` (medians of six alternating runs of 9 rounds of
+  320,000; the ranges overlap). On the bare `io-uring` crate the array costs about 4 ns of 97 in groups of 32, and nothing one
+  at a time.
 
 ## Invariants
 

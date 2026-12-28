@@ -310,6 +310,8 @@ impl Ring {
         let mut builder = IoUring::builder();
         // Not a setting: a ring cannot leave its thread.
         builder.setup_single_issuer();
+        // Nor this: entries are always submitted in order, so the kernel need not look up which is next.
+        builder.setup_no_sqarray();
         // `needs_submit` reads the flag that `setup_taskrun_flag` asks for.
         match settings.task_run {
             TaskRun::Deferred => {

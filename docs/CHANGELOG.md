@@ -18,6 +18,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - Every setting of `GkRingBuilder` has a concrete default, and a timeout is a `Duration`: no `Option` in the interface of the ring, and
   two inside it (Q25).
 - The core retries nothing; `gk-ring-scheduler` makes room in a full queue and tries again (Q26).
+- The ring is built without the index array of the submission queue (`IORING_SETUP_NO_SQARRAY`).
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
 
 ### Fixed against the source

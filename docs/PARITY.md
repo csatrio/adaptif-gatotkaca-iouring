@@ -1,5 +1,7 @@
 # Parity
 
+A record of what was taken over from the source, not a contract (QA.md Q27): a simpler or faster design changes or drops a row.
+
 Source: `../monoio-gatotkaca-zc` at commit `5d471bf`; paths are under `monoio/src/`. All rows were learned by reading the
 source. `verified` rows were also run against it on 2026-12-28 (Linux 7.0): 547 cases through both, 400 of them generated
 reads and writes, all ways to combine the open options, and sockets. Two answers differed: P42 and P54, as decided. The
@@ -57,7 +59,7 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 | P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it | dropped | |
 | P19 | Setup: `SINGLE_ISSUER`, `DEFER_TASKRUN`, `TASKRUN_FLAG`; 1024 entries. The size, and when completions are finished, are settings (Q21). | `builder.rs`, `DEFAULT_ENTRIES` | same | ported | `tests/by_hand.rs`, `crates/gk-ring-scheduler/tests/settings.rs` |
 | P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it, unless set otherwise. | not set | change | ported | `crates/gk-ring-scheduler/tests/settings.rs` |
-| P21 | Completion queue size: the kernel's default (twice the entries) unless set. | `builder.rs` (a larger minimum) | change | ported | by reading, `Ring::build` |
+| P21 | Completion queue size: 2048, and at least twice what `entries` is set to, unless set (Q25). | `builder.rs` (a larger minimum) | change | ported | by reading, `Ring::build` |
 | P22 | A kernel without the needed features is refused with `Unsupported`. | `check_min_kernel` | same | ported | by reading: no older kernel at hand |
 | P23 | Registered ring fd, bounded drain, batching wait, submit batch, `SQPOLL`, `IOPOLL`, counters. | `EnterConfig`, `DriverStats` | drop: R8 | dropped | |
 | P24 | A stale handle to a finished operation reaches nothing. | none: slot numbers are reused | change: the number carries a generation | ported | unit tests of `src/ring/slots.rs` |
