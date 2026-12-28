@@ -10,7 +10,7 @@
 Bugs and surprises in `monoio-gatotkaca-zc`. Decision: `port as is`, `fix` or `drop` (empty: undecided). A bug ported as
 is also gets a `bug-kept` row in [PARITY.md](PARITY.md) and a comment naming its id in the code.
 
-G2, G3 and G4 were reproduced against the source on 2026-12-28 (Linux 7.0), G1 and G5 found by reading only.
+G2, G3 and G4 were reproduced against the source on 2026-12-28 (Linux 7.0), G1 and G5 to G7 found by reading only.
 
 | Id | Symptom | Cause | Where | Decision | Why, and who |
 |---|---|---|---|---|---|
@@ -19,3 +19,5 @@ G2, G3 and G4 were reproduced against the source on 2026-12-28 (Linux 7.0), G1 a
 | G3 | A read into a buffer of exactly 4 GiB returns 0, which looks like the end of the file; larger ones transfer too little. | The length is cut to 32 bits (`as _`). | `driver/op/{read,write,recv,send}.rs` | fix | A clear bug (R5): the length is capped at `u32::MAX` instead, a short transfer. |
 | G4 | A receive with `MsgFlags::TRUNC` shows memory that nobody wrote (4 old bytes of the buffer, in the run). On a message longer than the buffer, the length would be set past its end. | The kernel's count is taken as the number of bytes written, but with `MSG_TRUNC` it counts dropped bytes too. | `driver/op/recv.rs` `complete` | fix | Unsound through a safe call (R5): the buffer is cleared first and the length capped; the count stays the kernel's. |
 | G5 | Connecting to an abstract Unix name of the full 107 bytes is refused. | The check for a path that needs an end mark is used for abstract names too. | `net/unix/socket_addr.rs` `socket_addr` | fix | `unix(7)` allows it (R5). |
+| G6 | After a short read into a `BytesMut` that held more, old bytes follow the new ones. | Its `set_init` only ever makes the buffer longer; that of `Vec` sets the length. | `buf/io_buf.rs` `IoBufMut for BytesMut` | fix | A quirk (R5): all buffers obey one rule here. |
+| G7 | The kernel is given a pointer that may only be used for the initialized bytes. No failure was seen. | `BytesMut::as_mut_ptr` is that of a slice as long as the buffer, not of its whole capacity. | as G6, `write_ptr` | fix | Undefined behaviour by Rust's rules (R5). |

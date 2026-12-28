@@ -2,7 +2,7 @@
 //!
 //! They are ordinary [`Operation`]s: this module uses nothing of the ring that another crate could not.
 
-use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::Path};
+use std::{ffi::CString, io, marker::PhantomData, os::unix::ffi::OsStrExt, path::Path};
 
 use io_uring::{
     opcode,
@@ -42,29 +42,30 @@ fn start<O: Operation>(ring: &Handle, checked: io::Result<()>, operation: O) -> 
 }
 
 /// The operation of [`read`] and [`read_at`].
-#[derive(Debug)]
-pub struct Read<F, B> {
+pub struct Read<F, B, By = ()> {
     file: F,
     buf: B,
     offset: u64,
+    /// Whose implementation of the buffer trait is used.
+    by: PhantomData<fn() -> By>,
 }
 
 /// Read at `offset`, from the start of `buf` and up to its room. The file's own position is not used.
 ///
 /// Returns how many bytes were read, 0 at the end of the file. Then `buf` holds exactly those.
-pub fn read_at<F: AsTarget + Clone, B: IoBufMut>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Read<F, B>> {
-    start(ring, check_offset(offset), Read { file: file.clone(), buf, offset })
+pub fn read_at<F: AsTarget + Clone, B: IoBufMut<By>, By: 'static>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Read<F, B, By>> {
+    start(ring, check_offset(offset), Read { file: file.clone(), buf, offset, by: PhantomData })
 }
 
 /// Like [`read_at`], but at the file's own position, which moves on. Also for what has no position, such as a pipe.
 ///
 /// Several of these at once on one file have no order among them.
-pub fn read<F: AsTarget + Clone, B: IoBufMut>(ring: &Handle, file: &F, buf: B) -> Op<Read<F, B>> {
-    ring.start(Read { file: file.clone(), buf, offset: FILE_POSITION })
+pub fn read<F: AsTarget + Clone, B: IoBufMut<By>, By: 'static>(ring: &Handle, file: &F, buf: B) -> Op<Read<F, B, By>> {
+    ring.start(Read { file: file.clone(), buf, offset: FILE_POSITION, by: PhantomData })
 }
 
 // SAFETY: `IoBufMut` promises that the memory stays in place while the value lives; the value holds the file.
-unsafe impl<F: AsTarget, B: IoBufMut> Operation for Read<F, B> {
+unsafe impl<F: AsTarget, B: IoBufMut<By>, By: 'static> Operation for Read<F, B, By> {
     type Output = BufResult<usize, B>;
 
     fn entry(&mut self) -> Entry {
@@ -83,29 +84,30 @@ unsafe impl<F: AsTarget, B: IoBufMut> Operation for Read<F, B> {
 }
 
 /// The operation of [`write`] and [`write_at`].
-#[derive(Debug)]
-pub struct Write<F, B> {
+pub struct Write<F, B, By = ()> {
     file: F,
     buf: B,
     offset: u64,
+    /// Whose implementation of the buffer trait is used.
+    by: PhantomData<fn() -> By>,
 }
 
 /// Write the initialized bytes of `buf` at `offset`. The file's own position is not used.
 ///
 /// Returns how many bytes were written, which can be fewer than there are.
-pub fn write_at<F: AsTarget + Clone, B: IoBuf>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Write<F, B>> {
-    start(ring, check_offset(offset), Write { file: file.clone(), buf, offset })
+pub fn write_at<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, file: &F, buf: B, offset: u64) -> Op<Write<F, B, By>> {
+    start(ring, check_offset(offset), Write { file: file.clone(), buf, offset, by: PhantomData })
 }
 
 /// Like [`write_at`], but at the file's own position, which moves on. Also for what has no position, such as a pipe.
 ///
 /// Several of these at once on one file have no order among them.
-pub fn write<F: AsTarget + Clone, B: IoBuf>(ring: &Handle, file: &F, buf: B) -> Op<Write<F, B>> {
-    ring.start(Write { file: file.clone(), buf, offset: FILE_POSITION })
+pub fn write<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, file: &F, buf: B) -> Op<Write<F, B, By>> {
+    ring.start(Write { file: file.clone(), buf, offset: FILE_POSITION, by: PhantomData })
 }
 
 // SAFETY: `IoBuf` promises that the memory stays in place while the value lives; the value holds the file.
-unsafe impl<F: AsTarget, B: IoBuf> Operation for Write<F, B> {
+unsafe impl<F: AsTarget, B: IoBuf<By>, By: 'static> Operation for Write<F, B, By> {
     type Output = BufResult<usize, B>;
 
     fn entry(&mut self) -> Entry {

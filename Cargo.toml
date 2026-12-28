@@ -9,6 +9,10 @@ license = "MIT OR Apache-2.0"
 io-uring = "0.7.17"
 libc = "0.2"
 
+# Only to prove that another crate can plug its buffers in (tests/bytes.rs): this crate does not depend on it.
+[dev-dependencies]
+bytes = "1"
+
 [features]
 default = ["fs", "net"]
 # Operations on files: open, read, write, fsync, statx.

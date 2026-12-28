@@ -5,7 +5,7 @@ there is no executor and no global state.
 
 | File | Holds |
 |---|---|
-| `src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one |
+| `src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one. Their parameter `By` lets another crate implement them for `bytes` and the like (`tests/bytes.rs`) |
 | `src/ring/mod.rs` | `Ring` drives (submit, park, deliver, shut down); `Handle` starts operations; `Builder` |
 | `src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `src/ring/hooks.rs` | `Completions`, `Token`, `Ends`; `Extension`, `Wait` |

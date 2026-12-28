@@ -8,7 +8,9 @@
 
 use std::{
     ffi::OsStr,
-    io, mem,
+    io,
+    marker::PhantomData,
+    mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
     os::{
         linux::net::SocketAddrExt,
@@ -26,29 +28,30 @@ use crate::{
 };
 
 /// The operation of [`recv`].
-#[derive(Debug)]
-pub struct Recv<F, B> {
+pub struct Recv<F, B, By = ()> {
     socket: F,
     buf: B,
     flags: i32,
+    /// Whose implementation of the buffer trait is used.
+    by: PhantomData<fn() -> By>,
 }
 
 /// Receive into `buf`, from its start and up to its room, like `recv(2)`. `flags` are `MSG_*` flags.
 ///
 /// Returns how many bytes came, 0 when a stream has ended. Then `buf` holds exactly those. With `MSG_TRUNC` the number can
 /// be larger than the buffer, which is then full.
-pub fn recv<F: AsTarget + Clone, B: IoBufMut>(ring: &Handle, socket: &F, mut buf: B, flags: i32) -> Op<Recv<F, B>> {
+pub fn recv<F: AsTarget + Clone, B: IoBufMut<By>, By: 'static>(ring: &Handle, socket: &F, mut buf: B, flags: i32) -> Op<Recv<F, B, By>> {
     if flags & libc::MSG_TRUNC != 0 {
         // The kernel may count bytes that it did not write (it drops them on a TCP stream), and `set_init` must not make
         // memory readable that nobody wrote.
         // SAFETY: `IoBufMut` promises that much writable memory.
         unsafe { buf.write_ptr().write_bytes(0, buf.bytes_total()) };
     }
-    ring.start(Recv { socket: socket.clone(), buf, flags })
+    ring.start(Recv { socket: socket.clone(), buf, flags, by: PhantomData })
 }
 
 // SAFETY: `IoBufMut` promises that the memory stays in place while the value lives; the value holds the socket.
-unsafe impl<F: AsTarget, B: IoBufMut> Operation for Recv<F, B> {
+unsafe impl<F: AsTarget, B: IoBufMut<By>, By: 'static> Operation for Recv<F, B, By> {
     type Output = BufResult<usize, B>;
 
     fn entry(&mut self) -> Entry {
@@ -68,23 +71,24 @@ unsafe impl<F: AsTarget, B: IoBufMut> Operation for Recv<F, B> {
 }
 
 /// The operation of [`send`].
-#[derive(Debug)]
-pub struct Send<F, B> {
+pub struct Send<F, B, By = ()> {
     socket: F,
     buf: B,
     flags: i32,
+    /// Whose implementation of the buffer trait is used.
+    by: PhantomData<fn() -> By>,
 }
 
 /// Send the initialized bytes of `buf`, like `send(2)`. `flags` are `MSG_*` flags; `MSG_NOSIGNAL` is always added, so a
 /// connection that is gone is the error `EPIPE` and never a signal.
 ///
 /// Returns how many bytes were taken, which can be fewer than there are.
-pub fn send<F: AsTarget + Clone, B: IoBuf>(ring: &Handle, socket: &F, buf: B, flags: i32) -> Op<Send<F, B>> {
-    ring.start(Send { socket: socket.clone(), buf, flags: flags | libc::MSG_NOSIGNAL })
+pub fn send<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, socket: &F, buf: B, flags: i32) -> Op<Send<F, B, By>> {
+    ring.start(Send { socket: socket.clone(), buf, flags: flags | libc::MSG_NOSIGNAL, by: PhantomData })
 }
 
 // SAFETY: `IoBuf` promises that the memory stays in place while the value lives; the value holds the socket.
-unsafe impl<F: AsTarget, B: IoBuf> Operation for Send<F, B> {
+unsafe impl<F: AsTarget, B: IoBuf<By>, By: 'static> Operation for Send<F, B, By> {
     type Output = BufResult<usize, B>;
 
     fn entry(&mut self) -> Entry {

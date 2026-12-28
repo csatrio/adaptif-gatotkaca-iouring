@@ -56,7 +56,7 @@ fn p40_p43_reads_and_writes_at_an_offset() {
         buf.extend_from_slice(b"some old bytes that are longer");
         let (n, buf) = fs::read_at(&ring, &file, buf, 4).await;
         assert_eq!((n.unwrap(), buf.as_slice()), (7, &b"o World"[..]));
-        let (n, buf) = fs::read_at(&ring, &file, buf.slice_mut(2..4), 0).await;
+        let (n, buf) = fs::read_at(&ring, &file, buf.into_slice_mut(2..4), 0).await;
         assert_eq!((n.unwrap(), buf.into_inner().as_slice()), (2, &b"o he"[..]));
         let (n, buf) = fs::read_at(&ring, &file, vec![1u8; 4], 100).await;
         assert_eq!((n.unwrap(), buf.len()), (0, 0), "past the end");
