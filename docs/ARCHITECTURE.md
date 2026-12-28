@@ -4,12 +4,12 @@ A workspace of library crates for Linux 6.13 or newer:
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-utils`, `io-uring`, `libc` |
+| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `io-uring`, `libc`; its tests also `gk-ring-utils` |
 | `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-core`, `bytes` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
 
-`gk-ring-utils` is at the bottom. Every other crate depends on `gk-ring-core`, and `gk-ring-core` on none of them. One thread owns a ring and drives it;
-there is no executor and no global state.
+`gk-ring-utils` stands alone. Every other crate depends on `gk-ring-core`, and `gk-ring-core` on none of them.
+One thread owns a ring and drives it; there is no executor and no global state.
 
 The files of `gk-ring-core`:
 
@@ -48,14 +48,12 @@ The files of `gk-ring-core`:
 against 158.0 without one, 99.5 for the bare `io-uring` crate and 156.5 for the source (32 NOPs per submit, median of 9
 rounds of 640,000, one pinned core, Linux 7.0, 2026-12-28; the ranges of the first two overlap).
 
-Those numbers are from before the shared state moved from `Rc` to `GkRingArc`, whose count is atomic. Measured the same
-way in four alternating runs of a later benchmark, before and after: 164 to 168 and 168 to 170 ns per NOP, 453 to 464 and
-460 to 486 ns per empty read of `/dev/zero`, which also counts the file.
+The shared state and the file of a `SharedFd` are in an `Rc`. With an atomic count instead, a later benchmark took, per NOP
+and per empty read of `/dev/zero` (which also counts the file), as the median of six alternating runs: `Rc` 166 and 457 ns,
+`GkRingArc` 169 and 459, `Arc` 170 and 468 (same core and queue, 9 rounds of 320,000).
 
 ## Invariants
 
-- A `Handle`, a `Ring` and an `Op` stay on their thread because `Shared` has cells: `GkRingArc` is `Send` when its value is
-  `Send` and `Sync`. `tests/ring.rs` does not compile if one of them becomes `Send`. A `SharedFd` can go to other threads.
 - What the kernel may still use is never freed. It lives in the `Op`, then in the slot if the future is dropped, and is
   leaked if the ring closes before the kernel is done.
 - No foreign code runs while the state (`Shared::core`) is borrowed: not wakers (clone, wake, drop), owners, operations or

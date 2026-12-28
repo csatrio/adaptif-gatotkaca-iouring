@@ -3,11 +3,11 @@
 #[cfg(any(feature = "fs", feature = "net"))]
 use std::os::fd::FromRawFd;
 use std::{
-    fmt, io,
+    io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd},
+    rc::Rc,
 };
 
-use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 use io_uring::{opcode, squeue::Entry, types};
 
 use super::{Handle, Op, Operation};
@@ -51,31 +51,22 @@ macro_rules! with_target {
     };
 }
 
-gk_ring_arc_struct! {
-    /// The file behind a [`SharedFd`].
-    struct OpenFile {
-        fd: OwnedFd,
-    }
-}
-
 /// An open file with a count of its handles; each operation in flight on it holds one.
 ///
 /// The file is closed with `close(2)` when the last handle is dropped. [`close`](Self::close) closes it through the ring
 /// and tells of an error.
-///
-/// Handles can go to other threads, for example to use one file from the rings of several threads.
-#[derive(Clone)]
-pub struct SharedFd(GkRingArc<OpenFile>);
+#[derive(Clone, Debug)]
+pub struct SharedFd(Rc<OwnedFd>);
 
 impl SharedFd {
     /// Take over an open file: a `File`, a `TcpStream`, an `OwnedFd`.
     pub fn new(fd: impl Into<OwnedFd>) -> Self {
-        Self(gk_ring_arc!(OpenFile { fd: fd.into() }))
+        Self(Rc::new(fd.into()))
     }
 
     /// The file descriptor itself, or this handle again if it is not the only one.
     pub fn try_into_owned(self) -> Result<OwnedFd, Self> {
-        GkRingArc::try_unwrap(self.0).map(|file| file.fd).map_err(Self)
+        Rc::try_unwrap(self.0).map_err(Self)
     }
 
     /// Close the file through the ring. This handle comes back if it is not the only one: another holder, or an operation
@@ -90,25 +81,19 @@ impl SharedFd {
 // SAFETY: the value holds the open file.
 unsafe impl AsTarget for SharedFd {
     fn target(&self) -> Target {
-        Target::Fd(self.0.fd.as_raw_fd())
+        Target::Fd(self.0.as_raw_fd())
     }
 }
 
 impl AsFd for SharedFd {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.fd.as_fd()
+        self.0.as_fd()
     }
 }
 
 impl AsRawFd for SharedFd {
     fn as_raw_fd(&self) -> RawFd {
-        self.0.fd.as_raw_fd()
-    }
-}
-
-impl fmt::Debug for SharedFd {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SharedFd").field(&self.0.fd).finish()
+        self.0.as_raw_fd()
     }
 }
 

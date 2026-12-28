@@ -11,9 +11,9 @@ Correct a document of ours that lost because it had gone stale, in the same chan
 
 # Description
 
-A Cargo workspace of Rust libraries: `gk-ring-core`, an io_uring core without an executor, `gk-ring-utils` below it, and crates on top of it. The core is
-ported from the driver of `monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of
-bytedance/monoio), checked out at `../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays
+A Cargo workspace of Rust libraries: `gk-ring-core`, an io_uring core without an executor, crates on top of it, and
+`gk-ring-utils`, which any of them can use. The core is ported from the driver of `monoio-gatotkaca-zc` (an
+io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at `../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays
 small, and advanced features go in crates on top of its hooks (`docs/QA.md` Q3); a new dependency is asked for first (Q8);
 the source repository is read, never edited, from work here.
 
@@ -69,10 +69,12 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
   `tests/`: on a real ring; `hooks.rs` builds each advanced feature on the hooks, `common/` is the executor of the tests.
 - `crates/gk-ring-bytes/`: the buffers of `bytes`.
 - `crates/gk-ring-utils/`: what the other crates share, without dependencies: `GkRingArc` (`src/arc.rs`). A struct of ours
-  that is shared is declared with `gk_ring_arc_struct!`, not put in an `Arc` or `Rc`; the exceptions are in `docs/QA.md` Q16.
+  that threads share is declared with `gk_ring_arc_struct!` instead of put in an `Arc`. On one thread it stays in an `Rc`
+  (`docs/QA.md` Q17).
 - Every crate name starts with `gk-` (`docs/QA.md` Q15). A new crate goes in `crates/gk-ring-<what>/`, depends on
-  `gk-ring-core`, never the other way round (only `gk-ring-utils` is below it), and takes its versions and lints from the root `Cargo.toml`. A crate that needs
-  a feature of `gk-ring-core` gets a line of its own in `just check`: the workspace build hides a missing one.
+  `gk-ring-core`, never the other way round, and takes its versions and lints from the root `Cargo.toml`. Only
+  `gk-ring-utils` depends on nothing. A crate that needs a feature of `gk-ring-core` gets a line of its own in `just check`: the
+  workspace build hides a missing one.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
 - `Cargo.toml`: members, dependency versions, lint levels. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.

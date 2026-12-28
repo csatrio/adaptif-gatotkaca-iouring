@@ -3,10 +3,10 @@
 use std::{
     fmt, io,
     pin::Pin,
+    rc::Rc,
     task::{Context, Poll},
 };
 
-use gk_ring_utils::GkRingArc;
 use io_uring::squeue::Entry;
 
 use super::{
@@ -76,7 +76,7 @@ impl<O: Operation> Abandoned for O {
 /// be handed back safely.
 #[must_use = "dropping an operation cancels it"]
 pub struct Op<O: Operation> {
-    shared: GkRingArc<Shared>,
+    shared: Rc<Shared>,
     /// `None` once the future ended.
     operation: Option<O>,
     state: Started,
@@ -89,7 +89,7 @@ enum Started {
 }
 
 impl<O: Operation> Op<O> {
-    pub(super) fn start(shared: GkRingArc<Shared>, mut operation: O) -> Self {
+    pub(super) fn start(shared: Rc<Shared>, mut operation: O) -> Self {
         // Code of the operation: called while the ring's state is not borrowed.
         let entry = operation.entry();
         let state = match shared.start_operation(entry, O::CANCEL_ON_DROP) {
@@ -99,7 +99,7 @@ impl<O: Operation> Op<O> {
         Self { shared, operation: Some(operation), state }
     }
 
-    pub(super) fn rejected(shared: GkRingArc<Shared>, operation: O, error: io::Error) -> Self {
+    pub(super) fn rejected(shared: Rc<Shared>, operation: O, error: io::Error) -> Self {
         Self { shared, operation: Some(operation), state: Started::No(Some(error)) }
     }
 
