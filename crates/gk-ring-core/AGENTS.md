@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q26. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q28. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -33,6 +33,8 @@ In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
   the borrow ends; the answer of a caller's code goes into a `let` before it begins.
 - Memory the kernel may still use is leaked rather than freed.
 - `slots.rs` has no I/O and no `unsafe`, so that miri can run it.
+- A slot is filled right after its entries are queued (`Core::queue`), with nothing in between that can fail or run other code.
+- The bit `UNUSED` in the id of a slot is what keeps late completions out: a slot not in use always has it.
 - An `Op` keeps its operation in place until the kernel is done: polling never moves it out before, as a waker can panic.
 - Two `Option`s are a must (Q25): `Core::uring`, gone once the ring is closed, and what `Slots::get` finds for an old id.
 

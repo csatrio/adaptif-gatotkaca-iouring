@@ -31,9 +31,9 @@ there is no executor and no global state.
 
 ## The path of an operation
 
-1. `Handle::start` asks the operation for its entry, takes a slot and queues the entry with the slot in its `user_data`. If the
-   queue is full, the core first asks `WorkQueue::make_room`, once; the scheduler submits and reaps, and the core queues the entry
-   or refuses it.
+1. `Handle::start` asks the operation for its entry, finds a free slot, queues the entry with the id of that slot in its
+   `user_data`, and then fills the slot, so nothing has to be taken back if the entry does not fit. If the queue is full, the
+   core first asks `WorkQueue::make_room`, once; the scheduler submits and reaps, and the core queues the entry or refuses it.
 2. `Scheduler::submit` or `Scheduler::park` decides whether to enter the kernel and how long to sleep, and tells the `Ring`.
 3. `Ring::reap` takes every completion off the queue. Each one changes its slot and may leave `Work`: a waker to wake, an owner
    to call, dropped data to discard. It goes to the `WorkQueue`.
@@ -41,6 +41,26 @@ there is no executor and no global state.
 5. The woken future takes the result out of the slot, which frees it.
 
 `fs` and `net` are operations like those of any other crate: they use only the public trait.
+
+## The table of what is in flight
+
+`Slots` is a `Vec` of slots of 48 bytes. A slot has its id, a state, and beside the state what lasts through several of them: the
+result and flags, whether there is a result yet, and what a cancel needs to know.
+
+| State | Means | Next |
+|---|---|---|
+| `Free` | not in use; names the next free slot | `Started`, `Owned`, `Inbox` |
+| `Started` | an operation in flight whose future was not polled yet | `Waiting`, `Done`, `Dropped` |
+| `Waiting` | the same, with the waker of its task | `Done`, `Dropped` |
+| `Done` | the last completion came; the future has not looked yet | `Free` |
+| `Dropped` | in flight, but the future is gone; holds its data | `Free` |
+| `Owned` | entries of `start_entries`, with their owner | `Free` |
+| `Inbox` | an address for messages, with its owner | `Free` |
+
+- One comparison finds a slot: its id against that of the completion or token. A slot not in use has a bit in its id that is
+  masked out of every `user_data`, so nothing names it.
+- The free slots are a list through the table, the one used last first. The table grows only when the list is empty, and only then
+  is the limit looked at.
 
 ## The hooks
 
@@ -82,6 +102,11 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   shows, 148.5 against 149.4 ns with `submit` and 150.5 against 152.3 with `park` (medians of six alternating runs of 9 rounds of
   320,000; the ranges overlap). On the bare `io-uring` crate the array costs about 4 ns of 97 in groups of 32, and nothing one
   at a time.
+- The table as described above, against one that moved a whole state at every step, checked an id in three steps and kept the free
+  slots in a second `Vec`: a NOP took 129 ns against 147, and 438 instructions outside the kernel against 674 (`perf stat`). With
+  1000 in flight at once 126 against 142, one at a time 376 against 386; entries with an owner 122 against 125, where the ranges
+  overlap. The bare `io-uring` crate takes 92 (medians of five alternating runs of 9 rounds of 320,000). A cache line of its own
+  for each slot (64 bytes) made no difference.
 
 ## Invariants
 

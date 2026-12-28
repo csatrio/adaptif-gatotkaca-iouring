@@ -12,7 +12,7 @@ use io_uring::squeue::Entry;
 
 use super::{
     Shared,
-    slots::{Dropped, Polled, Token},
+    slots::{Found, Polled, Stored, Token},
 };
 
 /// One operation: how to ask the kernel for it, and what to make of the answer.
@@ -117,19 +117,48 @@ impl<O: Operation> Op<O> {
 impl Shared {
     /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there.
     fn poll(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
-        let mut polled = self.core.borrow_mut().slots.poll(token, waker);
-        if matches!(polled, Polled::NeedsWaker) {
-            // Cloning and dropping a waker is code of the executor: done while the state is not borrowed.
-            let waker = waker.clone();
-            let stored = self.core.borrow_mut().slots.set_waker(token, waker);
-            if let Err(waker) = stored {
-                // That code drove the ring, and the operation completed.
-                polled = self.core.borrow_mut().slots.poll(token, &waker);
-            }
+        let polled = self.core.borrow_mut().slots.poll(token, waker);
+        match polled {
+            Polled::Ready(res, flags) => Poll::Ready((res, flags)),
+            Polled::Waiting => Poll::Pending,
+            Polled::NeedsWaker => self.listen(token, waker),
         }
+    }
+
+    /// Have the task of `waker` woken by the operation of `token`.
+    #[inline(never)]
+    fn listen(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
+        // Cloning and dropping a waker is code of the executor: done while the state is not borrowed.
+        let waker = waker.clone();
+        let stored = self.core.borrow_mut().slots.set_waker(token, waker);
+        let polled = match stored {
+            Stored::First => return Poll::Pending,
+            Stored::Replaced(old) => {
+                drop(old);
+                return Poll::Pending;
+            }
+            // That code drove the ring, and the operation completed.
+            Stored::Refused(waker) => self.core.borrow_mut().slots.poll(token, &waker),
+        };
         match polled {
             Polled::Ready(res, flags) => Poll::Ready((res, flags)),
             Polled::Waiting | Polled::NeedsWaker => Poll::Pending,
+        }
+    }
+
+    /// Keep the data of an operation whose future is dropped until the kernel is done with it, and ask for that to be soon.
+    fn keep(&self, token: Token, data: Box<dyn Abandoned>) {
+        let kept = self.core.borrow_mut().slots.keep(token, data);
+        match kept {
+            Ok((was, cancel)) => {
+                drop(was);
+                if cancel {
+                    // Without room for the cancel the operation runs to its own end.
+                    let _ = self.cancel(token);
+                }
+            }
+            // It was in flight just before. Should it not be: leaked, as the kernel may use it.
+            Err(data) => std::mem::forget(data),
         }
     }
 }
@@ -156,21 +185,15 @@ impl<O: Operation> Future for Op<O> {
 impl<O: Operation> Drop for Op<O> {
     fn drop(&mut self) {
         let (token, operation) = match self.end() {
-            Stage::Started(token, operation) => (token, Box::new(Unawaited(operation))),
+            Stage::Started(token, operation) => (token, operation),
             Stage::Refused(operation, error) => return drop(operation.rejected(error)),
             Stage::Ended => return,
         };
-        let dropped = self.shared.core.borrow_mut().slots.abandon(token, operation);
-        match dropped {
-            Dropped::Kept { was, cancel } => {
-                drop(was);
-                if cancel {
-                    // Without room for the cancel the operation runs to its own end.
-                    let _ = self.shared.cancel(token);
-                }
-            }
-            Dropped::Done(operation, res, flags) => operation.discard(res, flags),
-            Dropped::Lost(operation) => std::mem::forget(operation),
+        let found = self.shared.core.borrow_mut().slots.abandon(token);
+        match found {
+            Found::Done(res, flags) => operation.discard(to_result(res), flags),
+            Found::InFlight => self.shared.keep(token, Box::new(Unawaited(operation))),
+            Found::Lost => std::mem::forget(operation),
         }
     }
 }

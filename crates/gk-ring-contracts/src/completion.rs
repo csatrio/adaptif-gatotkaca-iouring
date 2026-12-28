@@ -6,6 +6,7 @@ use std::io;
 pub const F_MORE: u32 = 1 << 1;
 
 /// Whether more completions of the same entry follow one with these flags.
+#[inline]
 pub fn more(flags: u32) -> bool {
     flags & F_MORE != 0
 }
@@ -36,6 +37,7 @@ impl Completion {
 }
 
 /// The result of a completion as Rust knows it: a negative one is an errno.
+#[inline]
 pub fn to_result(res: i32) -> io::Result<u32> {
     u32::try_from(res).map_err(|_| io::Error::from_raw_os_error(res.wrapping_neg()))
 }

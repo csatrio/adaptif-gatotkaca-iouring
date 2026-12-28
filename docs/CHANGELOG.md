@@ -19,6 +19,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   two inside it (Q25).
 - The core retries nothing; `gk-ring-scheduler` makes room in a full queue and tries again (Q26).
 - The ring is built without the index array of the submission queue (`IORING_SETUP_NO_SQARRAY`).
+- The table of what is in flight finds and changes a slot in fewer steps (Q28): a NOP takes 129 ns instead of 147.
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
 
 ### Fixed against the source

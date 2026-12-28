@@ -5,6 +5,7 @@
 mod common;
 
 use std::{
+    cell::Cell,
     fs::File,
     io::{self, Read as _, Write as _},
     net::{TcpListener, TcpStream},
@@ -20,7 +21,7 @@ use gk_ring_core::{
         squeue::{Entry, Flags},
         types::{Fd, Timespec},
     },
-    ring::{Ends, GkRingBuilder, Operation, SharedFd},
+    ring::{Completion, Completions, Ends, GkRingBuilder, Handle, Operation, SharedFd},
 };
 use gk_ring_scheduler::Scheduler;
 
@@ -166,6 +167,48 @@ fn entries_that_do_not_fit_are_refused_and_the_owner_is_let_go() -> Test {
     // SAFETY: no pointers and no files; each entry has one completion.
     let refused = unsafe { ring.start_entries(entries, Ends::Each, owner.clone()) };
     assert_eq!((kind(refused), Rc::strong_count(&owner)), (Some(io::ErrorKind::InvalidInput), 1));
+    Ok(())
+}
+
+/// An owner that uses the ring while it is dropped.
+struct UsesRing(Handle, Rc<Cell<u32>>);
+
+impl Completions for UsesRing {
+    fn completed(&self, _completion: Completion) {}
+}
+
+impl Drop for UsesRing {
+    fn drop(&mut self) {
+        drop(self.0.start(Nop));
+        self.1.set(self.1.get() + 1);
+    }
+}
+
+#[test]
+fn a_refused_owner_can_use_the_ring_while_it_is_dropped() -> Test {
+    let settings = GkRingBuilder::new;
+    let dropped = Rc::new(Cell::new(0));
+    let (limited, full) = (settings().max_in_flight(1), settings().entries(1).full_queue_submits(0));
+    // `inbox`: whether an inbox is refused too, which needs no room in the queue.
+    for (settings, close, inbox) in [(limited, false, true), (full, false, false), (settings(), true, true)] {
+        let ring = Scheduler::build(&settings, ())?;
+        let handle = (*ring).clone();
+        let first = ring.start(Nop);
+        if close {
+            drop(ring);
+        }
+        dropped.set(0);
+        // SAFETY: no pointers and no files; the entry has one completion.
+        let refused =
+            unsafe { handle.start_entries([opcode::Nop::new().build()], Ends::Each, Rc::new(UsesRing(handle.clone(), dropped.clone()))) };
+        assert!(refused.is_err());
+        assert_eq!(dropped.get(), 1);
+        if inbox {
+            assert!(handle.open_inbox(Rc::new(UsesRing(handle.clone(), dropped.clone()))).is_err());
+            assert_eq!(dropped.get(), 2);
+        }
+        drop(first);
+    }
     Ok(())
 }
 
