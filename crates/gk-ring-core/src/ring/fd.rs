@@ -10,7 +10,7 @@ use std::{
 
 use io_uring::{opcode, squeue::Entry, types};
 
-use super::{Handle, Op, Operation};
+use super::{Handle, Op, Operation, is_errno};
 
 /// How an entry names a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +74,7 @@ impl SharedFd {
     ///
     /// The close happens also if the future is dropped.
     pub fn close(self, ring: &Handle) -> Result<Op<Close>, Self> {
-        self.try_into_owned().map(|fd| ring.start(Close { fd: Some(fd) }))
+        self.try_into_owned().map(|fd| ring.start(Close { fd }))
     }
 }
 
@@ -101,17 +101,17 @@ impl AsRawFd for SharedFd {
 #[derive(Debug)]
 pub struct Close {
     /// Ours until the kernel answered that it took the descriptor.
-    fd: Option<OwnedFd>,
+    fd: OwnedFd,
 }
 
 impl Close {
     /// The kernel looked at the close. A cancelled one did not happen; any other result means that the descriptor is gone,
     /// as with `close(2)`.
-    fn finish(mut self, result: io::Result<u32>) -> io::Result<()> {
-        let cancelled = matches!(&result, Err(error) if error.raw_os_error() == Some(libc::ECANCELED));
+    fn finish(self, result: io::Result<u32>) -> io::Result<()> {
+        let cancelled = matches!(&result, Err(error) if is_errno(error, &[libc::ECANCELED]));
         if !cancelled {
-            // The number may belong to another file by now.
-            let _ = self.fd.take().map(IntoRawFd::into_raw_fd);
+            // Not to be closed again: the number may belong to another file by now.
+            let _ = self.fd.into_raw_fd();
         }
         result.map(drop)
     }
@@ -123,18 +123,17 @@ unsafe impl Operation for Close {
     const CANCEL_ON_DROP: bool = false;
 
     fn entry(&mut self) -> Entry {
-        let fd = self.fd.as_ref().map_or(-1, AsRawFd::as_raw_fd);
-        opcode::Close::new(types::Fd(fd)).build()
+        opcode::Close::new(types::Fd(self.fd.as_raw_fd())).build()
     }
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
         self.finish(result)
     }
 
-    /// The kernel never saw it: close it here.
+    /// The kernel never saw it: close it here. Dropping the descriptor would hide an error.
     fn rejected(self, _error: io::Error) -> io::Result<()> {
-        drop(self.fd);
-        Ok(())
+        // SAFETY: the descriptor was owned here, and is given up.
+        if unsafe { libc::close(self.fd.into_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
     fn discard(self, result: io::Result<u32>, _flags: u32) {

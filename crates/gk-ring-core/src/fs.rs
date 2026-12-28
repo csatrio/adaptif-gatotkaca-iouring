@@ -2,7 +2,13 @@
 //!
 //! They are ordinary [`Operation`]s: this module uses nothing of the ring that another crate could not.
 
-use std::{ffi::CString, io, marker::PhantomData, os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::CString,
+    io,
+    marker::PhantomData,
+    os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    path::Path,
+};
 
 use io_uring::{
     opcode,
@@ -83,7 +89,7 @@ unsafe impl<F: AsTarget, B: IoBufMut<By>, By: 'static> Operation for Read<F, B, 
     }
 }
 
-/// The operation of [`write`] and [`write_at`].
+/// The operation of [`write()`] and [`write_at`].
 pub struct Write<F, B, By = ()> {
     file: F,
     buf: B,
@@ -305,7 +311,6 @@ unsafe impl Operation for Statx {
     type Output = io::Result<libc::statx>;
 
     fn entry(&mut self) -> Entry {
-        use std::os::fd::AsRawFd;
         let directory = self.file.as_ref().map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
         let answer: *mut libc::statx = &mut *self.answer;
         opcode::Statx::new(Fd(directory), self.path.as_ptr(), answer.cast()).flags(self.flags).mask(libc::STATX_ALL).build()

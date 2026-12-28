@@ -4,6 +4,8 @@
 
 | Symptom | Cause | The invariant that prevents it |
 |---|---|---|
+| `Ring::park` panics with "RefCell already borrowed" when `Extension::wait` uses the ring. | The hook was called as an argument of a method on `core.borrow_mut()`, and the receiver is borrowed first. | The answer of a hook goes into a `let` before the state is borrowed. |
+| A close that the ring could not take reports success when `close(2)` failed. | The fallback dropped the `OwnedFd`, which discards the error. | `Close::rejected` calls `close(2)` itself and returns its result. |
 
 ## Found in the source
 

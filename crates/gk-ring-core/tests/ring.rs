@@ -6,7 +6,7 @@ mod common;
 use std::{
     cell::RefCell,
     io::{ErrorKind, Read as _, Write as _},
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -273,4 +273,23 @@ fn p8_operations_wait_side_by_side() {
     let write = ring.start(Write(SharedFd::new(OwnedFd::from(writer)), "ping"));
     let ((read, buf), (written, _)) = block_on(&ring, async { (read.await, write.await) });
     assert_eq!((read.unwrap(), written.unwrap(), buf.as_slice()), (4, 4, &b"ping"[..]));
+}
+
+#[test]
+fn p32_a_close_that_the_ring_cannot_take_still_tells_of_an_error() {
+    let ring = Ring::new(4).unwrap();
+    let handle = (*ring).clone();
+    drop(ring);
+    let (reader, _writer) = pipe();
+    // A high number, which no other test gets meanwhile.
+    // SAFETY: a plain call on an open file.
+    let fd = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 900) };
+    assert!(fd >= 900);
+    // SAFETY: a new descriptor that nobody else has. It is closed behind its owner's back, for a close that fails.
+    let owned = unsafe { SharedFd::new(OwnedFd::from_raw_fd(fd)) };
+    let mut close = owned.close(&handle).unwrap();
+    // SAFETY: as above; the owner only tries to close it again.
+    assert_eq!(unsafe { libc::close(fd) }, 0);
+    let Poll::Ready(result) = poll_once(&mut close) else { panic!("not ended") };
+    assert_eq!(errno(result), Some(libc::EBADF));
 }

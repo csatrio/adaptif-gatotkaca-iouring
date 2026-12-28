@@ -27,7 +27,8 @@ use std::{
 /// the count from wrapping while other threads are between their increment and the abort.
 const MAX_REFS: u64 = i64::MAX as u64;
 
-/// The intrusive count of a [`GkRingArc`] value, added to a struct by [`gk_ring_arc_struct!`].
+/// The intrusive count of a [`GkRingArc`] value, added to a struct by
+/// [`gk_ring_arc_struct!`](crate::gk_ring_arc_struct).
 ///
 /// It takes no part in the value it is in: all counts compare equal and hash to nothing, and a
 /// clone is a new count of 1. So the struct around it can derive those traits.
@@ -84,7 +85,8 @@ impl Hash for GkRingCount {
     fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
-/// A type that carries its own reference count. Implemented by [`gk_ring_arc_struct!`].
+/// A type that carries its own reference count. Implemented by
+/// [`gk_ring_arc_struct!`](crate::gk_ring_arc_struct).
 ///
 /// # Safety
 /// `gk_count` must return the same [`GkRingCount`] on every call, one stored inline in `self` as a
@@ -126,7 +128,7 @@ unsafe impl<T: Intrusive + Send + Sync> Send for GkRingArc<T> {}
 unsafe impl<T: Intrusive + Send + Sync> Sync for GkRingArc<T> {}
 
 impl<T: Intrusive> GkRingArc<T> {
-    /// Move `value` to the heap, with one owner. [`gk_ring_arc!`] is the short form.
+    /// Move `value` to the heap, with one owner. [`gk_ring_arc!`](crate::gk_ring_arc) is the short form.
     #[inline]
     pub fn new(value: T) -> Self {
         // `value` is owned, so its count is 1 (module invariants).

@@ -449,6 +449,16 @@ fn a_message_from_another_ring() {
 }
 
 #[test]
+fn a_message_that_came_before_the_ring_is_dropped_is_delivered() {
+    let (here, there) = (Ring::new(8).unwrap(), Ring::new(8).unwrap());
+    let owner = Log::new(());
+    let inbox = here.open_inbox(owner.clone()).unwrap();
+    block_on(&there, there.start(Message { ring: here.as_raw_fd(), user_data: inbox.user_data() })).unwrap();
+    drop(here);
+    assert_eq!((owner.seen(), Rc::strong_count(&owner)), (vec![(0, 42, false)], 1));
+}
+
+#[test]
 fn cached_readiness() {
     let ring = Ring::new(8).unwrap();
     let (reader, mut writer) = pipe();
@@ -546,6 +556,29 @@ fn an_extension_shapes_the_wait() {
     assert!((40..4000).contains(&timed_park().as_millis()), "one completion is enough after 50 ms");
     let _two = (ring.start(Nop), ring.start(Nop));
     assert!(timed_park() < Duration::from_millis(40), "two are enough at once");
+}
+
+/// Starts what ends the sleep when it is asked how to sleep.
+#[derive(Default)]
+struct StartsInWait(RefCell<Option<Handle>>);
+
+impl Extension for StartsInWait {
+    fn attached(&self, ring: &Handle) -> io::Result<()> {
+        self.0.replace(Some(ring.clone()));
+        Ok(())
+    }
+
+    fn wait(&self) -> Wait {
+        drop(self.0.borrow().as_ref().unwrap().start(Nop));
+        Wait::default()
+    }
+}
+
+#[test]
+fn an_extension_may_use_the_ring_when_asked_how_to_wait() {
+    let ring = Ring::builder().entries(8).build_with(StartsInWait::default()).unwrap();
+    // Nothing else is in flight.
+    ring.park_timeout(Duration::from_secs(5)).unwrap();
 }
 
 #[test]

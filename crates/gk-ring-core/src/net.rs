@@ -259,9 +259,8 @@ unsafe impl<F: AsTarget> Operation for Accept<F> {
         Ok((socket, self.peer.read()))
     }
 
-    fn discard(self, result: io::Result<u32>, _flags: u32) {
-        // SAFETY: as in `complete`.
-        drop(result.map(|fd| unsafe { opened(fd) }));
+    fn discard(self, result: io::Result<u32>, flags: u32) {
+        drop(self.complete(result, flags));
     }
 }
 

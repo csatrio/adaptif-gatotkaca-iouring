@@ -208,16 +208,19 @@ impl Handle {
     /// - The files the entries name must stay open that long.
     /// - `ends` must be true of the entries. If the ring took an earlier completion for the last one, it would let go of
     ///   `owner` too early.
-    pub unsafe fn start_entries<const N: usize>(&self, entries: [Entry; N], ends: Ends, owner: Rc<dyn Completions>) -> io::Result<Token> {
+    pub unsafe fn start_entries<const N: usize>(
+        &self,
+        mut entries: [Entry; N],
+        ends: Ends,
+        owner: Rc<dyn Completions>,
+    ) -> io::Result<Token> {
         const { assert!(N > 0 && N <= MAX_ENTRIES, "between 1 and 127 entries can be started together") };
         let mut core = self.shared.core.borrow_mut();
         core.open()?;
         let token = core.slots.insert_owned(owner, N as u8, ends)?;
-        let mut number = 0;
-        let entries = entries.map(|entry| {
-            number += 1;
-            entry.user_data(entry_user_data(token, number - 1))
-        });
+        for (number, entry) in entries.iter_mut().enumerate() {
+            entry.set_user_data(entry_user_data(token, number));
+        }
         // SAFETY: the caller's promise; the slot keeps the owner until the last completion.
         let pushed = unsafe { core.push(&entries) };
         if let Err(error) = pushed {
@@ -390,15 +393,21 @@ impl<X: Extension> Ring<X> {
     }
 
     fn park_for(&self, timeout: Option<Duration>) -> io::Result<()> {
-        let may_sleep = self.handle.shared.core.borrow().pending.is_empty() && self.extension.before_sleep(&self.handle);
+        let core = &self.handle.shared.core;
+        let may_sleep = core.borrow().pending.is_empty() && self.extension.before_sleep(&self.handle);
         self.extension.before_enter(&self.handle);
-        // Starting something in the two hooks can have reaped completions.
-        if !may_sleep || !self.handle.shared.core.borrow().pending.is_empty() {
+        if !may_sleep {
             return self.submit_queued();
         }
-        let mut result = self.handle.shared.core.borrow_mut().sleep(self.extension.wait(), timeout);
+        // Asked before the state is borrowed: the extension may use the ring.
+        let wait = self.extension.wait();
+        // Starting something in these hooks can have reaped completions.
+        if !core.borrow().pending.is_empty() {
+            return self.submit_queued();
+        }
+        let mut result = core.borrow_mut().sleep(wait, timeout);
         self.extension.after_wait(&self.handle);
-        let reaped = self.handle.shared.core.borrow_mut().reap();
+        let reaped = core.borrow_mut().reap();
         if reaped > 0 && matches!(&result, Err(error) if is_errno(error, &[libc::EAGAIN, libc::EBUSY])) {
             // There is room again: the next call submits the rest.
             result = Ok(());
@@ -426,9 +435,9 @@ impl<X: Extension> Ring<X> {
 
     /// Cancel what is in flight and wait for the kernel to be done with it.
     fn drain(&self) {
-        let since = Instant::now();
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
         loop {
-            let left = {
+            let finished = {
                 let mut core = self.handle.shared.core.borrow_mut();
                 let (left, cancel) = core.slots.in_flight();
                 for token in cancel {
@@ -436,20 +445,20 @@ impl<X: Extension> Ring<X> {
                         core.slots.mark_cancelled(token);
                     }
                 }
-                if left > 0 && since.elapsed() < SHUTDOWN_WAIT {
-                    if core.sleep(Wait::default(), Some(SHUTDOWN_POLL)).is_err() {
-                        // Not to spin on an error that stays.
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                } else {
-                    // Closes and the like that nobody waits for still have to reach the kernel.
+                let finished = left == 0 || Instant::now() >= deadline;
+                if finished {
+                    // Messages to an inbox count as nothing in flight: this lets those that were sent come in. If it fails,
+                    // they are lost with the ring.
                     let _ = core.flush();
+                } else if core.sleep(Wait::default(), Some(SHUTDOWN_POLL)).is_err() {
+                    // Not to spin on an error that stays.
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 core.reap();
-                left
+                finished
             };
             self.deliver();
-            if left == 0 || since.elapsed() >= SHUTDOWN_WAIT {
+            if finished {
                 return;
             }
         }

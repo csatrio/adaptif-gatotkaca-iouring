@@ -2,6 +2,7 @@
 //!
 //! The kernel reads or writes a buffer after the call that started the operation returned, so an operation takes the
 //! buffer by value and hands it back with the result.
+//!
 //! # Buffers of another crate
 //!
 //! [`IoBuf`] and [`IoBufMut`] can be implemented for a type of a third crate, such as `bytes::BytesMut`, by whoever wants to
@@ -28,7 +29,8 @@
 //! ```
 //!
 //! A caller does not see it: `send(&ring, &socket, bytes, 0)` finds the implementation by itself, as long as there is one
-//! for that type. For `bytes` it exists: the crate `gk-ring-bytes`. The buffers of the standard library are implemented here, with `By` left at `()`.
+//! for that type. For `bytes` it exists: the crate `gk-ring-bytes`. The buffers of the standard library are implemented here,
+//! with `By` left at `()`.
 
 use std::{
     fmt,

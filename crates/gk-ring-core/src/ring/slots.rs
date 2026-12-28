@@ -14,6 +14,11 @@ pub(super) const MAX_ENTRIES: usize = 127;
 /// The `user_data` of an entry whose completion nobody looks at.
 pub(super) const IGNORED: u64 = u64::MAX;
 
+/// The token of what is in slot `index` now.
+fn token(index: u32, generation: u32) -> Token {
+    Token(u64::from(generation) << GENERATION_SHIFT | u64::from(index))
+}
+
 /// The `user_data` of entry number `entry` of `token`.
 pub(super) fn entry_user_data(token: Token, entry: usize) -> u64 {
     debug_assert!(entry < MAX_ENTRIES);
@@ -104,7 +109,7 @@ impl Slots {
         let slot = &mut self.slots[index as usize];
         slot.cancelled = false;
         slot.state = state;
-        Ok(Token(u64::from(slot.generation) << GENERATION_SHIFT | u64::from(index)))
+        Ok(token(index, slot.generation))
     }
 
     pub(super) fn insert_operation(&mut self, cancellable: bool) -> io::Result<Token> {
@@ -253,7 +258,7 @@ impl Slots {
     /// For the shutdown: how many the kernel still uses, and those that were not cancelled yet.
     pub(super) fn in_flight(&self) -> (usize, Vec<Token>) {
         let (mut count, mut cancel) = (0, Vec::new());
-        for (index, slot) in self.slots.iter().enumerate() {
+        for (index, slot) in (0..).zip(&self.slots) {
             let cancellable = match slot.state {
                 State::Running { cancellable, .. } | State::Dropped { cancellable, .. } => cancellable,
                 State::Owned { .. } => true,
@@ -261,7 +266,7 @@ impl Slots {
             };
             count += 1;
             if cancellable && !slot.cancelled {
-                cancel.push(Token(u64::from(slot.generation) << GENERATION_SHIFT | index as u64));
+                cancel.push(token(index, slot.generation));
             }
         }
         (count, cancel)
