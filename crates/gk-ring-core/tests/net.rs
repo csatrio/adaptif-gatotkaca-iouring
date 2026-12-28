@@ -17,8 +17,9 @@ use std::{
 use common::*;
 use gk_ring_core::{
     net::{self, Address},
-    ring::{Ring, SharedFd},
+    ring::SharedFd,
 };
+use gk_ring_scheduler::Scheduler;
 
 fn socket(family: i32) -> SharedFd {
     // SAFETY: a plain call; the result is checked and nobody else has it.
@@ -37,7 +38,7 @@ fn connected() -> (TcpStream, SharedFd) {
 
 #[test]
 fn p50_p51_p52_p53_a_conversation_over_ip() {
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     for (family, local) in [(libc::AF_INET, "127.0.0.1:0"), (libc::AF_INET6, "[::1]:0")] {
         let listener = TcpListener::bind(local).unwrap();
         let address = listener.local_addr().unwrap();
@@ -64,7 +65,7 @@ fn p50_p51_p52_p53_a_conversation_over_ip() {
 
 #[test]
 fn p52_p53_unix_addresses() {
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     let name = |what: &str| UnixAddress::from_abstract_name(format!("adaptif-gatotkaca-iouring-{}-{what}", std::process::id())).unwrap();
     let path = std::env::temp_dir().join(format!("adaptif-gatotkaca-iouring-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -99,7 +100,7 @@ fn p52_p53_unix_addresses() {
 
 #[test]
 fn p50_receive_flags() {
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     let (mut client, server) = connected();
     client.write_all(b"abcdef").unwrap();
     block_on(&ring, async {
@@ -125,7 +126,7 @@ fn p51_a_connection_that_is_gone_is_an_error_not_a_signal() {
     // Rust ignores SIGPIPE at the start; here it would end the process.
     // SAFETY: the default action of a signal.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     let (client, server) = connected();
     drop(client);
     block_on(&ring, async {
@@ -144,7 +145,7 @@ fn p51_a_connection_that_is_gone_is_an_error_not_a_signal() {
 
 #[test]
 fn p53_connecting_to_nobody() {
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     block_on(&ring, async {
         assert_eq!(net::connect(&ring, &socket(libc::AF_INET), address).await.unwrap_err().kind(), ErrorKind::ConnectionRefused);
@@ -155,7 +156,7 @@ fn p53_connecting_to_nobody() {
 
 #[test]
 fn p12_a_connection_nobody_waits_for_is_closed() {
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let accept = net::accept(&ring, &SharedFd::new(listener), 0);

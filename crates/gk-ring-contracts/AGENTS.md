@@ -1,0 +1,26 @@
+# AGENTS.md: `gk-ring-contracts`
+
+Scope: `crates/gk-ring-contracts/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
+Decision: `docs/QA.md` Q20.
+
+## What the crate is
+The interfaces between the gk-ring crates: traits, and the plain data that goes through them. One module per subject: `buf`
+(buffers), `target` (how an operation names its file), `completion` (what the kernel answered, and who is told), `work` (what
+completions leave to do, and where the ring puts it).
+
+## Dependencies
+None, of any kind: not even a dev-dependency or another crate of this workspace. `just check` refuses one.
+
+## Rules
+- A trait or a plain data type that a second crate implements, calls or passes on goes here. The crate that uses it imports it
+  from here; `gk-ring-core` re-exports those its own signatures name, for its users.
+- No implementation goes here: no state, no I/O, no decision. The buffers of the standard library are the exception, because
+  only the crate of a trait may implement it for them.
+- A type that needs `io-uring` in its definition stays in `gk-ring-core` (`Operation`, `with_target!`). So does one whose private
+  fields guard something, such as `Token`.
+- A change here changes every crate: `just verify` builds them all.
+- An `unsafe trait` states what an implementor must promise, under `# Safety`. A safe trait must not be able to cause undefined
+  behaviour, whatever its implementation does.
+
+## Tests
+In the module they test, and run by miri (`just miri-fast buf`): `buf` holds the pointer arithmetic of the buffers.

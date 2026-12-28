@@ -27,6 +27,7 @@ dependencies = [
  "bytes",
  "gk-ring-contracts",
  "gk-ring-core",
+ "gk-ring-scheduler",
 ]
 
 [[package]]
@@ -38,8 +39,18 @@ name = "gk-ring-core"
 version = "0.1.0"
 dependencies = [
  "gk-ring-contracts",
- "gk-ring-utils",
+ "gk-ring-scheduler",
  "io-uring",
+ "libc",
+]
+
+[[package]]
+name = "gk-ring-scheduler"
+version = "0.1.0"
+dependencies = [
+ "gk-ring-contracts",
+ "gk-ring-core",
+ "gk-ring-utils",
  "libc",
 ]
 

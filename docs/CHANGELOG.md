@@ -6,6 +6,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ### Added
 - A Cargo workspace: `gk-ring-core`, and `gk-ring-bytes` for the buffers of `bytes`.
+- `gk-ring-contracts`: the interfaces between the crates, without dependencies.
+- `gk-ring-scheduler`: `Scheduler` drives a ring (submit, park, shutdown), with `Extension`.
 - `gk-ring-core`: the io_uring core of `monoio-gatotkaca-zc` as a library without an executor: `ring` with its operation trait and hooks,
   `buf`, and the features `fs` and `net`. It needs Linux 6.13 and depends on `io-uring` and `libc`.
 - `gk-ring-utils` with `GkRingArc`, an intrusive pointer with a `u64` count and no weak pointers, adapted from `GkArc` of
@@ -18,6 +20,10 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## Retired decisions
 
+- Q5 (2026-12-28, user): no executor; the ring has submit and park. Q19 keeps the first half and moves submit and park to
+  `gk-ring-scheduler`.
+- Q12 (2026-12-28, user): the hooks cover all the source's driver does, and an unused one costs nothing: the extension is a type
+  parameter of the ring. Now of the scheduler (Q19).
 - Q1 (2026-12-28, user): one library crate, a workspace can come later. Replaced by Q15 the same day.
 - Q6 (2026-12-28, user): one crate with modules `ring`, `fs` and `net`. Q15 keeps that as the crate `gk-ring-core`.
 - Q14 (2026-12-28, user): the workspace with crates named `ring-core` and `ring-bytes`. Q15 is the same with the prefix `gk-`.

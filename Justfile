@@ -22,6 +22,7 @@ check: check-shell
     cargo clippy -q -p gk-ring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-core --lib --no-default-features --features net --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-bytes --lib --message-format=short -- -D warnings
+    cargo clippy -q -p gk-ring-scheduler --lib --message-format=short -- -D warnings
 
 # The done gate: run before declaring work finished.
 verify: check test miri-fast

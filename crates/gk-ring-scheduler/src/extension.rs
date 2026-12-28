@@ -1,39 +1,13 @@
-//! What a crate on top of the ring can plug in, beside operations of its own ([`Operation`](super::Operation)).
+//! Code that runs at fixed points of the scheduler.
 
-use std::{io, rc::Rc, task::Waker, time::Duration};
+use std::{io, rc::Rc, task::Waker};
 
-use super::Handle;
-
-/// Names what was started with [`Handle::start_entries`] or [`Handle::open_inbox`]. A token whose work has ended names
-/// nothing: using it does nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Token(pub(super) u64);
-
-impl Token {
-    /// The `user_data` of a completion for this token's owner, e.g. for a message another ring sends to an inbox.
-    pub fn user_data(self) -> u64 {
-        self.0
-    }
-}
-
-/// How [`Ring::park`](super::Ring::park) waits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wait {
-    /// Sleep until this many completions are there.
-    pub completions: u32,
-    /// After this long, one completion is enough (`IORING_FEAT_MIN_TIMEOUT`). Zero: no such limit.
-    pub at_most: Duration,
-}
-
-impl Default for Wait {
-    fn default() -> Self {
-        Self { completions: 1, at_most: Duration::ZERO }
-    }
-}
+use gk_ring_contracts::work::Wait;
+use gk_ring_core::ring::Handle;
 
 /// Code that runs at fixed points while the ring is driven.
 ///
-/// It is a type parameter of [`Ring`](super::Ring), called statically, so a method left at its default costs nothing. Two
+/// It is a type parameter of [`Scheduler`](crate::Scheduler), called statically, so a method left at its default costs nothing. Two
 /// extensions combine as a tuple. To choose at run time, use `Rc<dyn Extension>`.
 ///
 /// Every method is called while the ring's state is free, so it may use the [`Handle`]. An extension is dropped after the

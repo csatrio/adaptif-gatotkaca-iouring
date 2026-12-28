@@ -1,7 +1,8 @@
 # Precedence
 
 A request from the user in the conversation wins over this file. Where the user asks for something this file forbids or
-restricts, do what the user asked and say which rule was set aside. This file wins over any skill.
+restricts, do what the user asked and say which rule was set aside. This file wins over any skill. Each crate has its own
+`AGENTS.md`, which adds that crate's rules; where it and this file differ, the crate's file wins for work inside the crate.
 
 **Conflicts.** When two instructions, rules or documents disagree and the order above does not settle it, do not follow
 the first one you read and do not pick silently. Find which is more specific to the work, which is newer and which has a
@@ -11,11 +12,11 @@ Correct a document of ours that lost because it had gone stale, in the same chan
 
 # Description
 
-A Cargo workspace of Rust libraries: `gk-ring-core`, an io_uring core without an executor, crates on top of it, and
-`gk-ring-utils`, which any of them can use. The core is ported from the driver of `monoio-gatotkaca-zc` (an
-io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at `../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays
-small, and advanced features go in crates on top of its hooks (`docs/QA.md` Q3); a new dependency is asked for first (Q8);
-the source repository is read, never edited, from work here.
+A Cargo workspace of Rust libraries around `gk-ring-core`, a pure io_uring ring. The core is ported from the driver of
+`monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at
+`../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays small and schedules nothing
+(`docs/QA.md` Q19), and advanced features go in crates on top of its hooks (Q3); a new dependency is asked for first
+(Q8); the source repository is read, never edited, from work here.
 
 ## Taking a request
 
@@ -65,16 +66,23 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
 
 # Layout
 
-- `crates/gk-ring-core/`: the ring (`src/ring/`) and the features (`src/fs.rs`, `src/net.rs`). Files: `docs/ARCHITECTURE.md`.
-  `tests/`: on a real ring; `hooks.rs` builds each advanced feature on the hooks, `common/` is the executor of the tests.
-- `crates/gk-ring-bytes/`: the buffers of `bytes`.
-- `crates/gk-ring-utils/`: what the other crates share, without dependencies: `GkRingArc` (`src/arc.rs`). A struct of ours
-  that threads share is declared with `gk_ring_arc_struct!` instead of put in an `Arc`. On one thread it stays in an `Rc`
-  (`docs/QA.md` Q17).
-- Every crate name starts with `gk-` (`docs/QA.md` Q15). A new crate goes in `crates/gk-ring-<what>/`, depends on
-  `gk-ring-core`, never the other way round, and takes its versions and lints from the root `Cargo.toml`. Only
-  `gk-ring-utils` depends on nothing. A crate that needs a feature of `gk-ring-core` gets a line of its own in `just check`: the
-  workspace build hides a missing one.
+Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each file holds: `docs/ARCHITECTURE.md`.
+
+| Crate | Holds |
+|---|---|
+| `crates/gk-ring-contracts/` | what crosses crates: traits and plain data |
+| `crates/gk-ring-core/` | the ring, the operation hooks, `fs` and `net` |
+| `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
+| `crates/gk-ring-bytes/` | the buffers of `bytes` |
+| `crates/gk-ring-utils/` | `GkRingArc` |
+
+- Every crate name starts with `gk-` (`docs/QA.md` Q15). A new crate goes in `crates/gk-ring-<what>/`, takes its
+  versions and lints from the root `Cargo.toml`, and gets an `AGENTS.md` with a `CLAUDE.md` beside it that holds only
+  `@AGENTS.md`.
+- A crate that needs a feature of `gk-ring-core` gets a line of its own in `just check`: the workspace build hides a
+  missing one.
+- The helpers of the tests on a real ring are once, in `crates/gk-ring-core/tests/common/`; other crates include them by
+  path.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
 - `Cargo.toml`: members, dependency versions, lint levels. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
@@ -119,6 +127,12 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
 
 # Rules
 
+- The core contains no scheduling (`docs/QA.md` Q19, the user's rule). Code that keeps things to do later, or decides
+  when to enter the kernel, how long to sleep or in which order to run work, goes in `gk-ring-scheduler`. Where the core
+  has to hand something on, it does so through a trait of `gk-ring-contracts`. `just check` refuses a `VecDeque` in the
+  core.
+- What crosses crates goes in `gk-ring-contracts`, which has no dependencies of any kind (Q20, the user's rule). `just
+  check` refuses one.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

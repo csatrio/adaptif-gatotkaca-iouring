@@ -4,7 +4,7 @@ The index of this repository's documents. How they are kept: [AGENTS.md](../AGEN
 
 | Document | Holds |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | the crate as built |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | the crates as built |
 | [QA.md](QA.md) | the decision log: design decisions and their reasons |
 | [GOTCHAS.md](GOTCHAS.md) | errors and surprises, here and in the source being ported |
 | [TODO.md](TODO.md) | pending work |

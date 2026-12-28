@@ -13,17 +13,17 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 
 | Module of the source | Lines | Goes to |
 |---|---|---|
-| `driver/uring/mod.rs`, `lifecycle.rs` | 5,900 | `ring` (rewritten smaller) |
+| `driver/uring/mod.rs`, `lifecycle.rs` | 5,900 | `ring` (rewritten smaller); when it is driven: `gk-ring-scheduler` |
 | `driver/uring/ignored.rs` | 280 | drop: a dropped operation's data is boxed (R8) |
 | `driver/op.rs`, `op/submit.rs` | 310 | `ring`: the operation trait and its future |
 | `driver/op/{read,write,open,fsync,statx}.rs` | 650 | `fs` (one buffer; vectored: later, operation trait) |
 | `driver/op/{recv,send,accept,connect}.rs` | 1,020 | `net` (one buffer; `sendmsg`/`recvmsg`, eager send: later) |
 | `driver/op/close.rs` | 60 | `ring`, with the shared fd |
 | `driver/shared_fd.rs` | 970 | `ring`: a counted owned fd |
-| `buf/io_buf.rs`, `slice.rs` | 960 | `buf`: the two traits and one range view |
-| `driver/op/{multishot,accept_multi,recv_multi}.rs`, `buf_ring.rs` | 3,370 | later: stream hook, ring extension |
+| `buf/io_buf.rs`, `slice.rs` | 960 | `gk-ring-contracts`, `buf`: the two traits and one range view |
+| `driver/op/{multishot,accept_multi,recv_multi}.rs`, `buf_ring.rs` | 3,370 | later: stream hook, extension of the scheduler |
 | `driver/op/send_zc.rs`, `msghdr_pool.rs` | 1,480 | later: stream hook, or a plain operation |
-| `driver/{fixed_buf,fixed_files}.rs`, `op/fixed.rs` | 1,780 | later: registration access, `AsTarget`, ring extension |
+| `driver/{fixed_buf,fixed_files}.rs`, `op/fixed.rs` | 1,780 | later: registration access, `AsTarget`, extension of the scheduler |
 | `driver/chain.rs`, `op/{link_timeout,send_recv}.rs` | 1,050 | later: linked submission |
 | `driver/{thread,doorbell}.rs`, `uring/waker.rs`, `msg_ring/` | 2,600 | later: sleep hook, inbox |
 | `driver/readiness.rs`, `op/poll.rs` | 1,560 | later: stream hook |
@@ -31,7 +31,7 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 | `driver/kernel.rs` | 230 | `ring`: one check when the ring is built |
 | `driver/op/{fadvise,mkdir,rename,symlink,unlink,splice,shutdown,sockopt,cancel_fd}.rs` | 540 | later: operation trait |
 | `fs/`, `net/`, `io/`, `tls/` | 23,000 | drop: Q4 |
-| `runtime`, `scheduler`, `task`, `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q5 |
+| `runtime`, `scheduler`, `task`, `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q19 |
 
 ## Ring
 
@@ -40,20 +40,20 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 | P1 | An operation is queued when started and reaches the kernel at the next submit or park, or when the queue is full. | `uring/mod.rs` `push_op` | same | ported | `tests/ring.rs` p1 |
 | P2 | Queue full: it is submitted to make room; if that fails, the operation ends with the error and its buffer comes back. | `reserve_sqes`, `op/submit.rs` | same | ported | `tests/ring.rs` p2 |
 | P3 | `EAGAIN`/`EBUSY` from a submit: completions are reaped and it is tried again, but only while reaping makes progress; then the error is returned. | `UringInner::submit` | change: G1 | ported | `tests/ring.rs` p2_p3 passes through a full queue; the error return is by reading |
-| P4 | `submit` never waits, and enters the kernel only if something is queued, task work is flagged or completions overflowed. | `nothing_to_enter` | same | ported | `tests/ring.rs` p4; that it skips the kernel is by reading |
-| P5 | `park` waits for at least one completion; it does not sleep if collected wakes are pending. | `inner_park` | same | ported | `tests/ring.rs` p5 |
-| P6 | `park_timeout`: a time-out is a normal return. | `wait` | same | ported | `tests/ring.rs` p6 |
-| P7 | A signal during a park is a normal return. | `wait`, `runtime.rs` `driver_failed` | change: the source returns `EINTR` and its runtime ignores it | ported | `tests/ring.rs` p7 |
+| P4 | `submit` never waits, and enters the kernel only if something is queued, task work is flagged or completions overflowed. | `nothing_to_enter` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p4; that it skips the kernel is by reading |
+| P5 | `park` waits for at least one completion; it does not sleep if collected wakes are pending. | `inner_park` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p5 |
+| P6 | `park_timeout`: a time-out is a normal return. | `wait` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p6 |
+| P7 | A signal during a park is a normal return. | `wait`, `runtime.rs` `driver_failed` | change: the source returns `EINTR` and its runtime ignores it | ported | `crates/gk-ring-scheduler/tests/driving.rs` p7 |
 | P8 | An operation ends with its last completion (the one without `F_MORE`) and returns the first result. | `lifecycle.rs` `complete` | same | ported | `tests/ring.rs` p8, unit tests of `src/ring/slots.rs` |
 | P9 | A negative result is an error with that errno. | `Ref::result` | same | ported | `tests/ring.rs` p9 |
 | P10 | Dropping a future whose operation is in flight asks the kernel to cancel it; buffer and fd are kept until the last completion. | `drop_op_with` | same (the source has a feature to switch the cancel off: dropped) | ported | `tests/ring.rs` p10, unit tests of `src/ring/slots.rs` |
 | P11 | A close is never cancelled. | `Close::SKIP_CANCEL` | same | ported | `tests/ring.rs` p11 |
 | P12 | An fd delivered to an operation nobody waits for is closed. | `MaybeFd` | same, through the trait's `discard` | ported | unit tests of `src/ring/slots.rs`; `tests/fs.rs` and `tests/net.rs` p12 |
-| P13 | Wakers, drops and handlers run while the ring's state is not borrowed, so they may use the ring. | `run_deferred` | same | ported | `tests/ring.rs` p13 |
-| P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | ported | `tests/hooks.rs` p14; one queue, by reading `Ring::deliver` |
-| P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `tests/ring.rs` p15; the source loses it (G2), run on its own |
-| P16 | Dropping the ring cancels what is in flight and waits up to 2 s for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `tests/ring.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
-| P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `tests/ring.rs` p17 |
+| P13 | Wakers, drops and handlers run while the ring's state is not borrowed, so they may use the ring. | `run_deferred` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p13 |
+| P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | ported | `tests/hooks.rs` p14; one queue, by reading `Scheduler::deliver` |
+| P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `crates/gk-ring-scheduler/tests/driving.rs` p15; the source loses it (G2), run on its own |
+| P16 | Dropping the ring cancels what is in flight and waits up to 2 s for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
+| P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `crates/gk-ring-scheduler/tests/driving.rs` p17 |
 | P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it | dropped | |
 | P19 | Setup: `SINGLE_ISSUER`, `DEFER_TASKRUN`, `TASKRUN_FLAG`; 1024 entries. | `builder.rs`, `DEFAULT_ENTRIES` | same | ported | by reading, `Builder` |
 | P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it. | not set | change | ported | by reading, `Builder` |

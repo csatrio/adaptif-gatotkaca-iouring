@@ -7,13 +7,12 @@ use std::{
     task::{Context, Poll},
 };
 
-use gk_ring_contracts::completion::to_result;
+use gk_ring_contracts::{completion::to_result, work::Abandoned};
 use io_uring::squeue::Entry;
 
 use super::{
     Shared,
-    hooks::Token,
-    slots::{Abandoned, Dropped, Polled},
+    slots::{Dropped, Polled, Token},
 };
 
 /// One operation: how to ask the kernel for it, and what to make of the answer.
@@ -62,9 +61,12 @@ pub unsafe trait Operation: Unpin + 'static {
     }
 }
 
-impl<O: Operation> Abandoned for O {
+/// An operation whose future was dropped.
+struct Unawaited<O>(O);
+
+impl<O: Operation> Abandoned for Unawaited<O> {
     fn discard(self: Box<Self>, res: i32, flags: u32) {
-        Operation::discard(*self, to_result(res), flags);
+        self.0.discard(to_result(res), flags);
     }
 }
 
@@ -153,7 +155,7 @@ impl<O: Operation> Drop for Op<O> {
                 return;
             }
         };
-        let operation = Box::new(operation);
+        let operation = Box::new(Unawaited(operation));
         let dropped = self.shared.core.borrow_mut().slots.abandon(token, operation);
         match dropped {
             Dropped::Kept { waker, cancel } => {

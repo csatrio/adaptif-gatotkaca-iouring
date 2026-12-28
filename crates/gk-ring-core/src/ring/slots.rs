@@ -3,9 +3,10 @@
 
 use std::{rc::Rc, task::Waker};
 
-use gk_ring_contracts::completion::{Completion, Completions, Ends, F_MORE, more};
-
-use super::hooks::Token;
+use gk_ring_contracts::{
+    completion::{Completion, Completions, Ends, F_MORE, more},
+    work::{Abandoned, Work},
+};
 
 // `user_data`: the slot in bits 0..24, its generation in 24..56, the entry in 56..63. Bit 63 marks what belongs to no slot.
 // A slot and generation are used together only once: a late completion or an old token never names something newer.
@@ -16,6 +17,18 @@ const MAX_SLOTS: usize = 1 << GENERATION_SHIFT;
 pub(super) const MAX_ENTRIES: usize = 127;
 /// The `user_data` of an entry whose completion nobody looks at.
 pub(super) const IGNORED: u64 = u64::MAX;
+
+/// Names what was started with [`Handle::start_entries`](super::Handle::start_entries) or [`Handle::open_inbox`](super::Handle::open_inbox). A token whose work has ended names
+/// nothing: using it does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Token(pub(super) u64);
+
+impl Token {
+    /// The `user_data` of a completion for this token's owner, e.g. for a message another ring sends to an inbox.
+    pub fn user_data(self) -> u64 {
+        self.0
+    }
+}
 
 /// The token of what is in slot `index` now.
 fn token(index: u32, generation: u32) -> Token {
@@ -31,18 +44,6 @@ fn index(user_data: u64) -> u32 {
 pub(super) fn entry_user_data(token: Token, entry: usize) -> u64 {
     debug_assert!(entry < MAX_ENTRIES);
     token.0 | (entry as u64) << ENTRY_SHIFT
-}
-
-/// The data of an operation whose future was dropped, kept until the kernel is done with it.
-pub(super) trait Abandoned {
-    fn discard(self: Box<Self>, res: i32, flags: u32);
-}
-
-/// Something to do once the table is not borrowed.
-pub(super) enum Work {
-    Wake(Waker, i32),
-    Deliver(Rc<dyn Completions>, Completion),
-    Discard(Box<dyn Abandoned>, i32, u32),
 }
 
 enum State {
@@ -360,11 +361,8 @@ mod tests {
     }
 
     fn run(work: Option<Work>) {
-        match work {
-            Some(Work::Wake(waker, _)) => waker.wake(),
-            Some(Work::Deliver(owner, completion)) => owner.completed(completion),
-            Some(Work::Discard(data, res, flags)) => data.discard(res, flags),
-            None => {}
+        if let Some(work) = work {
+            work.run(|waker, _| waker.wake());
         }
     }
 

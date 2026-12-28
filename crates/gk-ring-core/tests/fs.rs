@@ -15,8 +15,9 @@ use common::*;
 use gk_ring_core::{
     buf::IoBufMut,
     fs::{self, OpenOptions},
-    ring::{Ring, SharedFd},
+    ring::SharedFd,
 };
+use gk_ring_scheduler::Scheduler;
 
 /// A path of its own for each test, removed at the end.
 struct Temp(PathBuf);
@@ -47,7 +48,7 @@ fn read_write() -> OpenOptions {
 
 #[test]
 fn p40_p43_reads_and_writes_at_an_offset() {
-    let (ring, temp) = (Ring::new(8).unwrap(), Temp::with("offset", b"hello world"));
+    let (ring, temp) = (Scheduler::new(8).unwrap(), Temp::with("offset", b"hello world"));
     block_on(&ring, async {
         let file = fs::open(&ring, &temp.0, &read_write()).await.unwrap();
         let (n, data) = fs::write_at(&ring, &file, "W", 6).await;
@@ -70,7 +71,7 @@ fn p40_p43_reads_and_writes_at_an_offset() {
 
 #[test]
 fn p41_reads_and_writes_at_the_file_position() {
-    let (ring, temp) = (Ring::new(8).unwrap(), Temp::with("position", b"abcdef"));
+    let (ring, temp) = (Scheduler::new(8).unwrap(), Temp::with("position", b"abcdef"));
     block_on(&ring, async {
         let file = fs::open(&ring, &temp.0, &read_write()).await.unwrap();
         assert_eq!(fs::read(&ring, &file, vec![0u8; 2]).await.1, b"ab");
@@ -82,7 +83,7 @@ fn p41_reads_and_writes_at_the_file_position() {
 
 #[test]
 fn p42_a_buffer_of_4_gib_is_read_into() {
-    let (ring, temp) = (Ring::new(8).unwrap(), Temp::with("large", b"content"));
+    let (ring, temp) = (Scheduler::new(8).unwrap(), Temp::with("large", b"content"));
     let file = SharedFd::new(File::open(&temp.0).unwrap());
     // Only address space: the pages are never touched.
     let (n, buf) = block_on(&ring, fs::read_at(&ring, &file, Vec::with_capacity(1 << 32), 0));
@@ -91,7 +92,7 @@ fn p42_a_buffer_of_4_gib_is_read_into() {
 
 #[test]
 fn p44_p45_opening() {
-    let (ring, temp) = (Ring::new(8).unwrap(), Temp::new("open"));
+    let (ring, temp) = (Scheduler::new(8).unwrap(), Temp::new("open"));
     let new = OpenOptions::new;
     let kind = |path: &std::path::Path, options: OpenOptions| block_on(&ring, fs::open(&ring, path, &options)).unwrap_err().kind();
     assert_eq!(kind(&temp.0, new().read(true)), ErrorKind::NotFound);
@@ -117,7 +118,7 @@ fn p44_p45_opening() {
 
 #[test]
 fn p12_a_file_nobody_waits_for_is_closed() {
-    let (ring, temp) = (Ring::new(8).unwrap(), Temp::new("fifo"));
+    let (ring, temp) = (Scheduler::new(8).unwrap(), Temp::new("fifo"));
     let path = std::ffi::CString::new(temp.0.to_str().unwrap()).unwrap();
     // SAFETY: a plain call with a C string.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
@@ -138,7 +139,7 @@ fn p12_a_file_nobody_waits_for_is_closed() {
 
 #[test]
 fn p46_p47_sync_and_statx() {
-    let (ring, temp) = (Ring::new(8).unwrap(), Temp::with("statx", b"12345"));
+    let (ring, temp) = (Scheduler::new(8).unwrap(), Temp::with("statx", b"12345"));
     block_on(&ring, async {
         let file = fs::open(&ring, &temp.0, &read_write()).await.unwrap();
         fs::write_at(&ring, &file, "678", 5).await.0.unwrap();

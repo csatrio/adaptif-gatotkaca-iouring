@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 gk-ring-contracts = { path = "crates/gk-ring-contracts" }
 gk-ring-core = { path = "crates/gk-ring-core", default-features = false }
+gk-ring-scheduler = { path = "crates/gk-ring-scheduler" }
 gk-ring-utils = { path = "crates/gk-ring-utils" }
 # Any 1.x, so that it is the same crate as that of the callers: its types are what `gk-ring-bytes` is about.
 bytes = "1"

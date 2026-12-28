@@ -1,0 +1,19 @@
+[package]
+name = "gk-ring-scheduler"
+description = "Drives a ring of gk-ring-core: when to submit, how long to sleep, and the work of completions in order."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gk-ring-contracts.workspace = true
+gk-ring-core.workspace = true
+
+[dev-dependencies]
+gk-ring-core = { workspace = true, features = ["fs", "net"] }
+gk-ring-utils.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

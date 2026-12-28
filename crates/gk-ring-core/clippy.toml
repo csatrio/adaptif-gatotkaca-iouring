@@ -1,0 +1,5 @@
+# The core schedules nothing (docs/QA.md Q19): what is to be done later goes to a `WorkQueue`, which gk-ring-scheduler
+# implements.
+disallowed-types = [
+    { path = "std::collections::VecDeque", reason = "a queue of things to do is scheduling: put it behind a trait of gk-ring-contracts" },
+]

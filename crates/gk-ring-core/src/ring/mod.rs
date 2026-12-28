@@ -6,26 +6,25 @@
 //! | multishot operations, zero-copy sends, linked chains | [`Completions`], [`Handle::start_entries`] |
 //! | registered buffers and files, buffer rings | [`Handle::with_submitter`], [`AsTarget`] |
 //! | messages from other rings | [`Handle::open_inbox`] |
-//! | a wake from another thread, another way to wait or to wake | [`Extension`] |
+//! | a scheduler: when to enter, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
 
 mod fd;
-mod hooks;
 mod op;
 mod slots;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
     fmt, io,
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub use gk_ring_contracts::{
     completion::{Completion, Completions, Ends},
     target::{AsTarget, Target},
+    work::{Wait, Work, WorkQueue},
 };
 use io_uring::{
     IoUring, Submitter, opcode,
@@ -35,17 +34,13 @@ use io_uring::{
 
 #[cfg(any(feature = "fs", feature = "net"))]
 pub(crate) use self::fd::opened;
-use self::slots::{IGNORED, MAX_ENTRIES, Slots, Work, entry_user_data};
+use self::slots::{IGNORED, MAX_ENTRIES, Slots, entry_user_data};
 pub use self::{
     fd::{Close, SharedFd},
-    hooks::{Extension, Token, Wait},
     op::{Op, Operation},
+    slots::Token,
 };
 
-/// How long dropping a ring waits for the last completions of what it cancelled.
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
-/// The longest single sleep of that wait.
-const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
 /// How often a full queue is submitted before starting an operation gives up.
 const PUSH_RETRIES: usize = 8;
 
@@ -60,11 +55,11 @@ struct Shared {
 struct Core {
     /// `None` once the ring is closed.
     uring: Option<IoUring>,
-    /// The ring is being dropped: nothing new is started.
+    /// The ring is shut down: nothing new is started.
     closing: bool,
     slots: Slots,
-    /// What the reaped completions leave to do, in the order they came. Done by [`Ring::deliver`].
-    pending: VecDeque<Work>,
+    /// Takes what the reaped completions leave to do, in the order they came.
+    queue: Rc<dyn WorkQueue>,
 }
 
 fn closed() -> io::Error {
@@ -80,13 +75,15 @@ impl Core {
         self.uring.as_mut().ok_or_else(closed)
     }
 
-    /// Take every completion off the queue. Runs no foreign code: what is to be done goes to `pending`.
+    /// Take every completion off the queue. Runs none of the work: that goes to `queue`.
     fn reap(&mut self) -> usize {
         let Some(uring) = &mut self.uring else { return 0 };
         let mut count = 0;
         for cqe in uring.completion() {
             count += 1;
-            self.pending.extend(self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()));
+            if let Some(work) = self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()) {
+                self.queue.push(work);
+            }
         }
         count
     }
@@ -306,13 +303,8 @@ impl Builder {
         self
     }
 
-    /// Build the ring. It belongs to this thread.
-    pub fn build(self) -> io::Result<Ring> {
-        self.build_with(())
-    }
-
-    /// Build the ring with an extension.
-    pub fn build_with<X: Extension>(self, extension: X) -> io::Result<Ring<X>> {
+    /// Build the ring. It belongs to this thread. What completions leave to do goes to `queue`.
+    pub fn build(self, queue: Rc<dyn WorkQueue>) -> io::Result<Ring> {
         let mut builder = IoUring::builder();
         builder.setup_single_issuer().setup_defer_taskrun().setup_taskrun_flag().setup_submit_all();
         if let Some(completions) = self.completions {
@@ -331,182 +323,89 @@ impl Builder {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel's io_uring is too old: Linux 6.13 or newer is needed"));
         }
         let fd = Cell::new(uring.as_raw_fd());
-        let core = RefCell::new(Core { uring: Some(uring), closing: false, slots: Slots::default(), pending: VecDeque::new() });
-        let ring = Ring { handle: Handle { shared: Rc::new(Shared { core, fd }) }, extension };
-        ring.extension.attached(&ring.handle)?;
-        Ok(ring)
+        let core = RefCell::new(Core { uring: Some(uring), closing: false, slots: Slots::default(), queue });
+        Ok(Ring { handle: Handle { shared: Rc::new(Shared { core, fd }) } })
     }
 }
 
-/// An io_uring ring: the side that drives it. It derefs to the [`Handle`] that starts operations.
+/// An io_uring ring: what drives it. It derefs to the [`Handle`] that starts operations.
 ///
-/// Whoever owns it runs the loop: poll the tasks that are ready, then [`submit`](Self::submit) if some are still ready,
-/// else [`park`](Self::park). Tasks are woken from inside these calls.
+/// It decides nothing: when to enter the kernel, how long to sleep, when the work of completions is done and how long to wait
+/// at the end is for a scheduler, such as that of `gk-ring-scheduler`. One round is [`submit`](Self::submit) or
+/// [`submit_and_wait`](Self::submit_and_wait), then [`reap`](Self::reap), then the work in the [`WorkQueue`].
 ///
-/// Dropping it cancels what is in flight and waits up to two seconds for the kernel to finish. Tasks that wait are woken
-/// and find the result. Memory the kernel might still use after that is leaked.
-pub struct Ring<X: Extension = ()> {
+/// Dropping it closes it at once. Memory the kernel might still use is leaked, and an operation in flight never ends: call
+/// [`shut_down`](Self::shut_down) first, until nothing is left.
+pub struct Ring {
     handle: Handle,
-    /// Dropped after `Drop::drop` closed the ring, so it can own memory registered with it.
-    extension: X,
 }
 
 impl Ring {
-    /// A ring with room for `entries` entries between two submits.
-    pub fn new(entries: u32) -> io::Result<Self> {
-        Self::builder().entries(entries).build()
-    }
-
-    /// Choose the sizes or add an extension.
+    /// Choose the sizes.
     pub fn builder() -> Builder {
         Builder { entries: 1024, completions: None }
     }
-}
 
-impl<X: Extension> Ring<X> {
-    /// The extension.
-    pub fn extension(&self) -> &X {
-        &self.extension
+    /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back.
+    pub fn needs_submit(&self) -> bool {
+        let mut core = self.handle.shared.core.borrow_mut();
+        let Ok(uring) = core.uring() else { return false };
+        let queue = uring.submission();
+        !queue.is_empty() || queue.taskrun() || queue.cq_overflow()
     }
 
-    /// Submit what is queued and deliver the completions that are there. Never waits. Enters the kernel only if there is
-    /// a reason to.
+    /// Hand the queued entries to the kernel, without waiting. While it has no room for them, completions are reaped to make
+    /// some.
     pub fn submit(&self) -> io::Result<()> {
-        self.extension.before_enter(&self.handle);
-        self.submit_queued()
+        self.handle.shared.core.borrow_mut().flush()
     }
 
-    fn submit_queued(&self) -> io::Result<()> {
-        let result = {
-            let mut core = self.handle.shared.core.borrow_mut();
-            let queue = core.uring()?.submission();
-            let idle = queue.is_empty() && !queue.taskrun() && !queue.cq_overflow();
-            drop(queue);
-            let result = if idle { Ok(()) } else { core.flush() };
-            core.reap();
-            result
-        };
-        self.deliver();
-        self.extension.after_reap(&self.handle);
-        result
+    /// Hand the queued entries to the kernel and sleep: until the completions `wait` asks for are there, `timeout` is over or a
+    /// signal comes. None of these is an error.
+    pub fn submit_and_wait(&self, wait: Wait, timeout: Option<Duration>) -> io::Result<()> {
+        self.handle.shared.core.borrow_mut().sleep(wait, timeout)
     }
 
-    /// Submit what is queued, sleep until a completion arrives, and deliver what is there. Returns early on a signal.
-    ///
-    /// With nothing in flight nothing ends the sleep, unless an [`Extension`] arranges for it.
-    pub fn park(&self) -> io::Result<()> {
-        self.park_for(None)
+    /// Take every completion off the queue and put what it leaves to do in the [`WorkQueue`]. Returns how many there were.
+    pub fn reap(&self) -> usize {
+        self.handle.shared.core.borrow_mut().reap()
     }
 
-    /// Like [`park`](Self::park), but sleep at most for `timeout`. That the time is over is not an error.
-    pub fn park_timeout(&self, timeout: Duration) -> io::Result<()> {
-        self.park_for(Some(timeout))
-    }
-
-    fn park_for(&self, timeout: Option<Duration>) -> io::Result<()> {
-        let core = &self.handle.shared.core;
-        let may_sleep = core.borrow().pending.is_empty() && self.extension.before_sleep(&self.handle);
-        self.extension.before_enter(&self.handle);
-        if !may_sleep {
-            return self.submit_queued();
-        }
-        // Asked before the state is borrowed: the extension may use the ring.
-        let wait = self.extension.wait();
-        // Starting something in these hooks can have reaped completions.
-        if !core.borrow().pending.is_empty() {
-            return self.submit_queued();
-        }
-        let mut result = core.borrow_mut().sleep(wait, timeout);
-        self.extension.after_wait(&self.handle);
-        let reaped = core.borrow_mut().reap();
-        if reaped > 0 && matches!(&result, Err(error) if is_errno(error, &[libc::EAGAIN, libc::EBUSY])) {
-            // There is room again: the next call submits the rest.
-            result = Ok(());
-        }
-        self.deliver();
-        self.extension.after_reap(&self.handle);
-        result
-    }
-
-    /// Do what the reaped completions left to do. Each piece is taken out before it runs, so what it starts is free to use
-    /// the ring, and a panic in one leaves the others for the next call.
-    fn deliver(&self) {
-        // Only what is there now, so that work which makes more work cannot keep the loop here.
-        let count = self.handle.shared.core.borrow().pending.len();
-        for _ in 0..count {
-            let work = self.handle.shared.core.borrow_mut().pending.pop_front();
-            match work {
-                Some(Work::Wake(waker, res)) => self.extension.wake(waker, res),
-                Some(Work::Deliver(owner, completion)) => owner.completed(completion),
-                Some(Work::Discard(data, res, flags)) => data.discard(res, flags),
-                None => return,
+    /// Start nothing new from now on, and ask the kernel to cancel what is in flight. Returns how many operations and owners it
+    /// is not done with: wait, reap and call this again until there are none.
+    pub fn shut_down(&self) -> usize {
+        let mut core = self.handle.shared.core.borrow_mut();
+        core.closing = true;
+        let (left, cancel) = core.slots.in_flight();
+        for token in cancel {
+            // One that could not be queued is tried again by the next call.
+            if core.cancel(token).is_ok() {
+                core.slots.mark_cancelled(token);
             }
         }
+        left
     }
 
-    /// Cancel what is in flight and wait for the kernel to be done with it.
-    fn drain(&self) {
-        let deadline = Instant::now() + SHUTDOWN_WAIT;
-        loop {
-            let finished = {
-                let mut core = self.handle.shared.core.borrow_mut();
-                let (left, cancel) = core.slots.in_flight();
-                for token in cancel {
-                    if core.cancel(token).is_ok() {
-                        core.slots.mark_cancelled(token);
-                    }
-                }
-                let finished = left == 0 || Instant::now() >= deadline;
-                if finished {
-                    // Messages to an inbox count as nothing in flight: this lets those that were sent come in. If it fails,
-                    // they are lost with the ring.
-                    let _ = core.flush();
-                } else if core.sleep(Wait::default(), Some(SHUTDOWN_POLL)).is_err() {
-                    // Not to spin on an error that stays.
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                core.reap();
-                finished
-            };
-            self.deliver();
-            if finished {
-                return;
-            }
-        }
-    }
-}
-
-/// Closes the ring when dropped, also when a waker or an owner panics while the ring is drained: the table must never free
-/// what the kernel may still use, and the extension must outlive the open ring.
-struct CloseOnDrop<'a>(&'a Shared);
-
-impl Drop for CloseOnDrop<'_> {
-    fn drop(&mut self) {
+    /// Close the ring, as dropping it does.
+    pub fn close(&self) {
+        let shared = &self.handle.shared;
         let (uring, let_go) = {
-            let mut core = self.0.core.borrow_mut();
+            let mut core = shared.core.borrow_mut();
             (core.uring.take(), core.slots.close())
         };
-        self.0.fd.set(-1);
+        shared.fd.set(-1);
         drop(uring);
         drop(let_go);
     }
 }
 
-impl<X: Extension> Drop for Ring<X> {
+impl Drop for Ring {
     fn drop(&mut self) {
-        let close = CloseOnDrop(&self.handle.shared);
-        self.extension.shutdown(&self.handle);
-        self.handle.shared.core.borrow_mut().closing = true;
-        self.drain();
-        drop(close);
-        // Nothing can be added any more.
-        while !self.handle.shared.core.borrow().pending.is_empty() {
-            self.deliver();
-        }
+        self.close();
     }
 }
 
-impl<X: Extension> Deref for Ring<X> {
+impl Deref for Ring {
     type Target = Handle;
 
     fn deref(&self) -> &Handle {
@@ -514,13 +413,13 @@ impl<X: Extension> Deref for Ring<X> {
     }
 }
 
-impl<X: Extension> AsRawFd for Ring<X> {
+impl AsRawFd for Ring {
     fn as_raw_fd(&self) -> RawFd {
         self.handle.as_raw_fd()
     }
 }
 
-impl<X: Extension> fmt::Debug for Ring<X> {
+impl fmt::Debug for Ring {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ring").field("fd", &self.as_raw_fd()).finish_non_exhaustive()
     }

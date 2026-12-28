@@ -1,0 +1,39 @@
+# AGENTS.md: `gk-ring-core`
+
+Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9 to Q11, Q18, Q19. Behaviours: `docs/PARITY.md`.
+
+## What the crate is
+One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
+off, keeps the table of what is in flight, and closes. `fs` and `net` are operations on top, each behind a feature.
+
+## No scheduling here
+The user's rule (Q19). This crate does not decide when to enter the kernel, how long to sleep, when or in which order the work
+of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler`.
+- What is to be done later goes to a `WorkQueue`. No `VecDeque` here: `clippy.toml` refuses it. Another container used as a queue
+  of things to do breaks the rule just as much.
+- A method of `Ring` does one step and returns. No loop that waits, no deadline, no `thread::sleep`.
+- `submit` and `push` do loop, but only to make room: while the kernel refuses entries, completions are reaped. Without it an
+  operation could not be started.
+- `gk-ring-scheduler` is a dev-dependency, to drive the ring in the tests, and never more.
+
+## Dependencies
+`gk-ring-contracts`, `io-uring`, `libc`. Another is the user's decision (Q8).
+
+## Layout
+- `src/ring/`: `mod.rs` (`Ring`, `Handle`, `Builder`), `op.rs`, `slots.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
+- A new operation goes in `fs` or `net` if it is basic (Q3, Q4); an advanced feature gets a crate of its own on the hooks.
+- `fs` and `net` use only what another crate could: the public trait, never the inside of `ring`.
+
+## Invariants
+In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
+- No code of a caller runs while `Shared::core` is borrowed. A waker is cloned, woken and dropped, and an owner dropped, after
+  the borrow ends; the answer of a caller's code goes into a `let` before it begins.
+- Memory the kernel may still use is leaked rather than freed.
+- `slots.rs` has no I/O and no `unsafe`, so that miri can run it.
+
+## Tests
+- `src/ring/slots.rs`: the state machine, under miri. `tests/` needs a real ring, which miri does not have.
+- `tests/ring.rs` (starting, dropping, closing), `hooks.rs` (each advanced feature in small), `by_hand.rs` (a ring without the
+  scheduler), `fs.rs`, `net.rs`. A test of driving, waiting or shutdown belongs in `gk-ring-scheduler`.
+- `tests/common/`: a small executor and operations, used by the tests of the other crates too.

@@ -66,13 +66,11 @@ fn p57_p59_bytes_keep_their_own_slice() {
 #[cfg(not(miri))] // io_uring is a system call miri does not know.
 #[test]
 fn p57_p58_bytes_travel_without_a_copy() {
-    use gk_ring_core::{
-        fs, net,
-        ring::{Ring, SharedFd},
-    };
+    use gk_ring_core::{fs, net, ring::SharedFd};
+    use gk_ring_scheduler::Scheduler;
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
-    let ring = Ring::new(8).unwrap();
+    let ring = Scheduler::new(8).unwrap();
     let (client, server) = UnixStream::pair().unwrap();
     let (client, server) = (SharedFd::new(client), SharedFd::new(server));
     common::block_on(&ring, async {

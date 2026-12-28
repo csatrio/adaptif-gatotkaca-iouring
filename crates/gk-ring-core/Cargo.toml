@@ -12,7 +12,8 @@ io-uring.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-gk-ring-utils.workspace = true
+# Drives the ring in the tests. Never a normal dependency: the core knows nothing of scheduling (docs/QA.md Q19).
+gk-ring-scheduler.workspace = true
 
 [features]
 default = ["fs", "net"]

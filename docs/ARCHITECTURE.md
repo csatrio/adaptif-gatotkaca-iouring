@@ -4,33 +4,38 @@ A workspace of library crates for Linux 6.13 or newer:
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `io-uring`, `libc`; its tests also `gk-ring-utils` |
-| `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-core`, `bytes` |
+| `crates/gk-ring-contracts` | the interfaces between the crates | nothing |
+| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc` |
+| `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core` |
+| `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-contracts`, `bytes` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
 
-`gk-ring-utils` stands alone. Every other crate depends on `gk-ring-core`, and `gk-ring-core` on none of them.
-One thread owns a ring and drives it; there is no executor and no global state.
-
-The files of `gk-ring-core`:
+The tests of the core use the scheduler to drive the ring; the core itself never does. One thread owns a ring and drives it;
+there is no executor and no global state.
 
 | File | Holds |
 |---|---|
-| `src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
-| `src/ring/mod.rs` | `Ring` drives (submit, park, deliver, shut down); `Handle` starts operations; `Builder` |
-| `src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
-| `src/ring/hooks.rs` | `Completions`, `Token`, `Ends`; `Extension`, `Wait` |
-| `src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, runs under miri |
-| `src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
-| `src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
-| `src/ring/fd.rs` | `AsTarget`, `Target`, `with_target!`; `SharedFd` and its close |
+| `gk-ring-contracts/src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
+| `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
+| `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
+| `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it; `Wait` |
+| `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told; `Builder` |
+| `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
+| `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, runs under miri; `Token` |
+| `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
+| `gk-ring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
+| `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
+| `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, park, deliver, shut down |
+| `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler |
 
 ## The path of an operation
 
 1. `Handle::start` asks the operation for its entry, takes a slot and queues the entry with the slot in its `user_data`.
-2. `Ring::submit` or `Ring::park` enters the kernel, then takes every completion off the queue. Each one changes its slot
-   and may leave work: a waker to wake, an owner to call, dropped data to discard. The work is queued.
-3. `Ring::deliver` does that work in order, one piece at a time.
-4. The woken future takes the result out of the slot, which frees it.
+2. `Scheduler::submit` or `Scheduler::park` decides whether to enter the kernel and how long to sleep, and tells the `Ring`.
+3. `Ring::reap` takes every completion off the queue. Each one changes its slot and may leave `Work`: a waker to wake, an owner
+   to call, dropped data to discard. It goes to the `WorkQueue`. A full queue can make starting an operation reap too.
+4. `Scheduler::deliver` does that work in order, one piece at a time.
+5. The woken future takes the result out of the slot, which frees it.
 
 `fs` and `net` are operations like those of any other crate: they use only the public trait.
 
@@ -42,23 +47,33 @@ The files of `gk-ring-core`:
 | `Handle::start_entries` with a `Completions` owner | multishot, zero-copy send in two steps, linked chains (also with `CQE_SKIP_SUCCESS`), link timeouts, readiness |
 | `Handle::with_submitter`, `AsTarget` | registered buffers and files, buffer rings |
 | `Handle::open_inbox` | messages from other rings |
-| `Extension`, the type parameter of `Ring` | before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
+| `WorkQueue` and the methods of `Ring` | a scheduler |
+| `Extension`, the type parameter of `Scheduler` | before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
 
-`tests/hooks.rs` builds each of these features in small. An extension left at its defaults costs nothing: 158.5 ns per NOP
-against 158.0 without one, 99.5 for the bare `io-uring` crate and 156.5 for the source (32 NOPs per submit, median of 9
-rounds of 640,000, one pinned core, Linux 7.0, 2026-12-28; the ranges of the first two overlap).
+`gk-ring-core/tests/hooks.rs` and `gk-ring-scheduler/tests/extension.rs` build each of these features in small, and
+`gk-ring-core/tests/by_hand.rs` drives a ring without the scheduler.
 
-The shared state and the file of a `SharedFd` are in an `Rc`. With an atomic count instead, a later benchmark took, per NOP
-and per empty read of `/dev/zero` (which also counts the file), as the median of six alternating runs: `Rc` 166 and 457 ns,
-`GkRingArc` 169 and 459, `Arc` 170 and 468 (same core and queue, 9 rounds of 320,000).
+## Speed
+
+All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each number is the median of its rounds.
+
+- An extension left at its defaults costs nothing: 158.5 ns per NOP against 158.0 without one, 99.5 for the bare `io-uring`
+  crate and 156.5 for the source (9 rounds of 640,000; the ranges of the first two overlap).
+- The shared state and the file of a `SharedFd` are in an `Rc`. With an atomic count instead, a NOP and an empty read of
+  `/dev/zero` (which also counts the file) took: `Rc` 166 and 457 ns, `GkRingArc` 169 and 459, `Arc` 170 and 468 (six
+  alternating runs of 9 rounds of 320,000).
+- The scheduler as a crate of its own, behind `WorkQueue`: a NOP that leaves a waker took 151 ns against 149 before, an empty
+  read the same (439 against 445, the ranges overlap; six alternating runs).
 
 ## Invariants
 
 - What the kernel may still use is never freed. It lives in the `Op`, then in the slot if the future is dropped, and is
   leaked if the ring closes before the kernel is done.
+- The core decides nothing about time or order (QA.md Q19).
 - No foreign code runs while the state (`Shared::core`) is borrowed: not wakers (clone, wake, drop), owners, operations or
-  dropped data. `Handle::with_submitter` is the one exception, and using the ring inside it panics.
-- Completions are delivered only by the `Ring`, never by a `Handle`. So nothing nests, and the order is the kernel's.
+  dropped data. Two exceptions: `Handle::with_submitter`, and `WorkQueue::push`, which only keeps the work. Using the ring
+  inside either panics.
+- The work of completions is done only by the scheduler, never by a `Handle`. So nothing nests, and the order is the kernel's.
 - An id is never used twice, so a late cancel, an old `Token` or a late message reaches nothing. The id is the slot (24 bits)
   and its generation (32 bits), and travels whole in `user_data`. A slot whose generations are used up is retired. At most
   2^24 operations, owners and inboxes are open at once; after that, starting one is an error.

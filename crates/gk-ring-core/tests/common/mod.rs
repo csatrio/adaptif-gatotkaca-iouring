@@ -2,8 +2,9 @@
 #![allow(dead_code, reason = "each test file uses its own part")]
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io::{self, PipeReader, PipeWriter},
+    net::{TcpListener, TcpStream},
     pin::pin,
     rc::Rc,
     sync::{
@@ -11,14 +12,20 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     task::{Context, Poll, Wake, Waker},
+    time::{Duration, Instant},
 };
 
 use gk_ring_core::{
     buf::{IoBuf, IoBufMut},
-    io_uring::{opcode, squeue::Entry, types::Timespec},
-    ring::{AsTarget, Extension, Operation, Ring, SharedFd},
+    io_uring::{
+        opcode,
+        squeue::Entry,
+        types::{Fd, Timespec},
+    },
+    ring::{AsTarget, Completion, Completions, Operation, SharedFd},
     with_target,
 };
+use gk_ring_scheduler::{Extension, Scheduler};
 
 #[derive(Default)]
 pub struct Flag(pub AtomicBool);
@@ -30,7 +37,7 @@ impl Wake for Flag {
 }
 
 /// Run `future` on `ring`: poll it when woken, else park.
-pub fn block_on<X: Extension, F: Future>(ring: &Ring<X>, future: F) -> F::Output {
+pub fn block_on<X: Extension, F: Future>(ring: &Scheduler<X>, future: F) -> F::Output {
     let flag = Arc::new(Flag(AtomicBool::new(true)));
     let waker = Waker::from(flag.clone());
     let mut future = pin!(future);
@@ -156,5 +163,67 @@ unsafe impl IoBufMut for Tracked {
     unsafe fn set_init(&mut self, len: usize) {
         // SAFETY: the caller's promise.
         unsafe { self.0.set_init(len) }
+    }
+}
+
+/// The errno of a failure.
+pub fn errno<T>(result: io::Result<T>) -> Option<i32> {
+    result.err().and_then(|error| error.raw_os_error())
+}
+
+/// An owner that writes down what it hears, and keeps `T` alive for the kernel.
+pub struct Log<T = ()> {
+    pub seen: RefCell<Vec<Completion>>,
+    _data: T,
+}
+
+impl<T: 'static> Log<T> {
+    pub fn new(data: T) -> Rc<Self> {
+        Rc::new(Self { seen: RefCell::default(), _data: data })
+    }
+
+    /// `(entry, res, last)` of each completion.
+    pub fn seen(&self) -> Vec<(u8, i32, bool)> {
+        self.seen.borrow().iter().map(|c| (c.entry, c.res, c.last)).collect()
+    }
+
+    /// Drive `ring` until `count` completions came.
+    pub fn wait<X: Extension>(&self, ring: &Scheduler<X>, count: usize) {
+        let start = Instant::now();
+        while self.seen.borrow().len() < count {
+            assert!(start.elapsed() < Duration::from_secs(10), "only {:?} came", self.seen());
+            ring.park_timeout(Duration::from_secs(1)).unwrap();
+        }
+    }
+}
+
+impl<T: 'static> Completions for Log<T> {
+    fn completed(&self, completion: Completion) {
+        self.seen.borrow_mut().push(completion);
+    }
+}
+
+pub fn tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    (client, listener.accept().unwrap().0)
+}
+
+/// A message to another ring.
+pub struct Message {
+    pub ring: i32,
+    pub user_data: u64,
+}
+
+// SAFETY: no pointers; the test keeps the other ring open.
+unsafe impl Operation for Message {
+    type Output = io::Result<u32>;
+
+    fn entry(&mut self) -> Entry {
+        opcode::MsgRingData::new(Fd(self.ring), 42, self.user_data, None).build()
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<u32> {
+        result
     }
 }
