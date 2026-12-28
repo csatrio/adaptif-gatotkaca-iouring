@@ -16,6 +16,7 @@ fmt: fmt-shell
 # Format check and lint, of the whole workspace and of the feature sets it hides. Writes nothing.
 check: check-shell
     cargo fmt --all -- --check -l
+    @[[ "$(cargo tree -q -p gk-ring-contracts -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-ring-contracts has a dependency (docs/QA.md Q20)"; exit 1; }
     cargo clippy -q --all-targets --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-core --lib --no-default-features --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-core --lib --no-default-features --features fs --message-format=short -- -D warnings

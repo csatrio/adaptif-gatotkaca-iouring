@@ -3,7 +3,9 @@
 
 use std::{rc::Rc, task::Waker};
 
-use super::hooks::{Completion, Completions, Ends, F_MORE, Token, more};
+use gk_ring_contracts::completion::{Completion, Completions, Ends, F_MORE, more};
+
+use super::hooks::Token;
 
 // `user_data`: the slot in bits 0..24, its generation in 24..56, the entry in 56..63. Bit 63 marks what belongs to no slot.
 // A slot and generation are used together only once: a late completion or an old token never names something newer.

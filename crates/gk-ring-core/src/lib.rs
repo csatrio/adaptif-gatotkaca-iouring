@@ -50,15 +50,19 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("io_uring exists only on Linux");
 
-pub mod buf;
 #[cfg(feature = "fs")]
 pub mod fs;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod ring;
 
+/// The buffers an operation can own.
+pub use gk_ring_contracts::buf::{self, BufResult};
 /// The crate the entries are built with, in the version this crate uses.
 pub use io_uring;
 
-/// A result and the buffer the operation used, which comes back in every case.
-pub type BufResult<T, B> = (std::io::Result<T>, B);
+/// The length of a buffer as an entry holds it. A longer buffer is used in part, which is a short read or write.
+#[cfg(any(feature = "fs", feature = "net"))]
+fn entry_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}

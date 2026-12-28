@@ -1,4 +1,4 @@
-//! How an operation names its file, and the counted file descriptor.
+//! Entries for a file of either kind, and the counted file descriptor.
 
 #[cfg(any(feature = "fs", feature = "net"))]
 use std::os::fd::FromRawFd;
@@ -8,29 +8,10 @@ use std::{
     rc::Rc,
 };
 
+use gk_ring_contracts::target::{AsTarget, Target};
 use io_uring::{opcode, squeue::Entry, types};
 
 use super::{Handle, Op, Operation, is_errno};
-
-/// How an entry names a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// By file descriptor.
-    Fd(RawFd),
-    /// By slot of the ring's registered file table.
-    Fixed(u32),
-}
-
-/// A file an operation can work on. The operation keeps the value until the kernel is done.
-///
-/// A type for registered files implements this, and every operation of this crate accepts it.
-///
-/// # Safety
-/// What [`target`](Self::target) names must be open, and stay the same open file, while the value lives.
-pub unsafe trait AsTarget: Unpin + 'static {
-    /// The file.
-    fn target(&self) -> Target;
-}
 
 /// Build an entry for a [`Target`]: `with_target!(file.target(), |fd| opcode::Read::new(fd, ptr, len).build())`.
 ///

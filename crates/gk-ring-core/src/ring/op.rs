@@ -7,11 +7,12 @@ use std::{
     task::{Context, Poll},
 };
 
+use gk_ring_contracts::completion::to_result;
 use io_uring::squeue::Entry;
 
 use super::{
     Shared,
-    hooks::{Token, to_result},
+    hooks::Token,
     slots::{Abandoned, Dropped, Polled},
 };
 

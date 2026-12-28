@@ -22,7 +22,8 @@ use io_uring::{opcode, squeue::Entry};
 
 use crate::{
     BufResult,
-    buf::{IoBuf, IoBufMut, entry_len},
+    buf::{IoBuf, IoBufMut},
+    entry_len,
     ring::{AsTarget, Handle, Op, Operation, SharedFd, opened},
     with_target,
 };

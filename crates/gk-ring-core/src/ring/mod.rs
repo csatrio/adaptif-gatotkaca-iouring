@@ -23,6 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use gk_ring_contracts::{
+    completion::{Completion, Completions, Ends},
+    target::{AsTarget, Target},
+};
 use io_uring::{
     IoUring, Submitter, opcode,
     squeue::Entry,
@@ -33,8 +37,8 @@ use io_uring::{
 pub(crate) use self::fd::opened;
 use self::slots::{IGNORED, MAX_ENTRIES, Slots, Work, entry_user_data};
 pub use self::{
-    fd::{AsTarget, Close, SharedFd, Target},
-    hooks::{Completion, Completions, Ends, Extension, Token, Wait},
+    fd::{Close, SharedFd},
+    hooks::{Extension, Token, Wait},
     op::{Op, Operation},
 };
 

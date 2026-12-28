@@ -10,7 +10,7 @@
 //! traits have the parameter `By`: put a type of your own there.
 //!
 //! ```
-//! use gk_ring_core::buf::IoBuf;
+//! use gk_ring_contracts::buf::IoBuf;
 //! # mod bytes { pub struct Bytes(pub Vec<u8>); impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { &self.0 } } }
 //!
 //! /// Whose implementation it is. It has no other use.
@@ -39,6 +39,9 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+/// A result and the buffer the operation used, which comes back in every case.
+pub type BufResult<T, B> = (std::io::Result<T>, B);
 
 /// A buffer the kernel can read from.
 ///
@@ -101,12 +104,6 @@ pub unsafe trait IoBufMut<By = ()>: Unpin + 'static {
         let (init, total) = (self.bytes_init(), self.bytes_total());
         Slice::new(self, range, init, total)
     }
-}
-
-/// The length of a buffer as an entry holds it. A longer buffer is used in part, which is a short read or write.
-#[cfg(any(feature = "fs", feature = "net"))]
-pub(crate) fn entry_len(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
 }
 
 /// A part of a buffer, see [`IoBuf::into_slice`] and [`IoBufMut::into_slice_mut`].

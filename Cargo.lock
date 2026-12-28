@@ -25,13 +25,19 @@ name = "gk-ring-bytes"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "gk-ring-contracts",
  "gk-ring-core",
 ]
+
+[[package]]
+name = "gk-ring-contracts"
+version = "0.1.0"
 
 [[package]]
 name = "gk-ring-core"
 version = "0.1.0"
 dependencies = [
+ "gk-ring-contracts",
  "gk-ring-utils",
  "io-uring",
  "libc",
