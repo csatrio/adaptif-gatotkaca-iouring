@@ -42,6 +42,7 @@ the same change as the code or decision.
 - `QA.md`: the design decisions that hold now, each with its reason and who decided. A replaced one is removed and
   listed under "Retired decisions" in `CHANGELOG.md`; ids are never reused.
 - `GOTCHAS.md`: errors and surprises, each with the invariant that prevents it. Add one for every crash or hang fixed.
+- `KERNEL_BUG.md`: the report of a bug in the kernel, for its developers. When it is sent or fixed, say so at its top.
 - `TODO.md`: pending work, one item per line with what it waits on. Remove an item in the change that finishes it.
 - `CHANGELOG.md`: the only history, newest first. An entry is written before a tag is created, in the same commit.
 - `PORTING.md`, `PARITY.md`: see "The source is a reference". `NOTES.md`: only what fits none of the above.

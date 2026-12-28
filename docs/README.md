@@ -7,6 +7,7 @@ The index of this repository's documents. How they are kept: [AGENTS.md](../AGEN
 | [ARCHITECTURE.md](ARCHITECTURE.md) | the crates as built |
 | [QA.md](QA.md) | the decision log: design decisions and their reasons |
 | [GOTCHAS.md](GOTCHAS.md) | errors and surprises, here and in the source being ported |
+| [KERNEL_BUG.md](KERNEL_BUG.md) | the report of a bug in io_uring: an empty message to a full Unix datagram socket |
 | [TODO.md](TODO.md) | pending work |
 | [CHANGELOG.md](CHANGELOG.md) | what changed, newest first |
 | [NOTES.md](NOTES.md) | what fits none of the other documents |

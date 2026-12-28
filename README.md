@@ -563,7 +563,7 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
 - **`SqPoll` and multishot receives.** With `SqPoll` the kernel can miss the end of a socket's stream, about once in 100,000 streams (Linux
   7.0, also with the bare `io-uring` crate). `Pool` uses ordinary receives there. With `recv_multi` of `advanced` you are on your own.
 - **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `gk_ring_core::net` a message that finds the peer full arrives
-  empty (Linux 7.0, also with the bare `io-uring` crate). `UnixDatagram` of `gk-ring-streams` avoids it.
+  empty ([a bug of Linux 7.0](docs/KERNEL_BUG.md)). `UnixDatagram` of `gk-ring-streams` avoids it.
 - **No `IO_DRAIN`.** While such an entry waits, the kernel can cancel nothing, and a shutdown takes its whole time.
 - **`read_file` is not for `O_DIRECT`**, which needs aligned buffers.
 - **A pool grows** when it is needed and does not shrink.

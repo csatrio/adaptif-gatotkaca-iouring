@@ -9,7 +9,7 @@
 //! sends, or several receives, at once on one stream have no order among them.
 //!
 //! A send on a Unix socket for messages must not wait: if it finds the queue of the receiver full, the kernel sends an empty message once
-//! there is room, and tells 0 (Linux 7.0, `docs/GOTCHAS.md`). Use `MSG_DONTWAIT` there and try again after `EAGAIN`, as `UnixDatagram` of
+//! there is room, and tells 0 (Linux 7.0, `docs/KERNEL_BUG.md`). Use `MSG_DONTWAIT` there and try again after `EAGAIN`, as `UnixDatagram` of
 //! `gk-ring-streams` does.
 
 use std::{
