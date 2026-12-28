@@ -56,9 +56,10 @@ there is no executor and no global state.
 
 ## Settings
 
-`GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes, `task_run`,
-`submit_all`, `max_in_flight` and `full_queue_submits`. `Scheduler::build` passes it on and keeps a copy for `wait` and the
-`shutdown_*` times. An `Extension` is given the configured `wait` and may answer another.
+`GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
+`task_run`, `submit_all`, `max_in_flight` and `full_queue_submits`, and keeps the whole for `Handle::settings`. There
+`fs` and `net` find the safety flags (Q22), and the `Scheduler` its `wait` and `shutdown_*` times. An `Extension` is
+given the configured `wait` and may answer another.
 
 ## Speed
 

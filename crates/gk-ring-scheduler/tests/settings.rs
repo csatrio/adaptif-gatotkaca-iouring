@@ -6,6 +6,7 @@ mod common;
 
 use std::{
     io::ErrorKind,
+    net::{TcpListener, TcpStream},
     os::fd::AsRawFd,
     task::Poll,
     time::{Duration, Instant},
@@ -14,12 +15,14 @@ use std::{
 use common::*;
 use gk_ring_contracts::{completion::Ends, work::Wait};
 use gk_ring_core::{
+    fs,
     io_uring::{
         opcode,
         squeue::Entry,
         types::{Fd, Timespec},
     },
-    ring::Operation,
+    net,
+    ring::{Operation, SharedFd},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler, TaskRun};
 
@@ -147,6 +150,51 @@ fn submit_all_decides_what_happens_behind_a_refused_entry() {
         ring.submit().unwrap();
         assert!(submit_all || poll_once(&mut behind).is_ready(), "it goes with the next submit");
     }
+}
+
+#[test]
+fn files_and_connections_are_closed_on_exec_unless_told_otherwise() {
+    // SAFETY: a plain call on an open file.
+    let closed_on_exec = |fd: SharedFd| unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) } == libc::FD_CLOEXEC;
+    // The descriptor of a file and of a connection, opened with flags of the caller.
+    let opened = |settings: GkRingBuilder, open_flags: i32, accept_flags: i32| {
+        let ring = build(settings);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        block_on(&ring, async {
+            let options = fs::OpenOptions::new().read(true).custom_flags(open_flags);
+            let file = fs::open(&ring, "/dev/null", &options).await.unwrap();
+            let connection = net::accept(&ring, &SharedFd::new(listener), accept_flags).await.unwrap().0;
+            (closed_on_exec(file), closed_on_exec(connection))
+        })
+    };
+    let new = GkRingBuilder::new;
+    assert_eq!(opened(new(), 0, 0), (true, true));
+    assert_eq!(opened(new().open_close_on_exec(false), 0, 0), (false, true));
+    assert_eq!(opened(new().accept_close_on_exec(false), 0, 0), (true, false));
+    // Off means that the caller decides.
+    let off = new().open_close_on_exec(false).accept_close_on_exec(false);
+    assert_eq!(opened(off, libc::O_CLOEXEC, libc::SOCK_CLOEXEC), (true, true));
+}
+
+#[test]
+fn the_defaults_are_the_safe_choice_and_sending_works_without_it() {
+    let settings = GkRingBuilder::new();
+    assert!(settings.open_close_on_exec && settings.accept_close_on_exec && settings.send_no_signal);
+    let ring = build(settings.send_no_signal(false));
+    let (client, server) = tcp_pair();
+    let server = SharedFd::new(server);
+    assert_eq!(block_on(&ring, net::send(&ring, &server, "ping", 0)).0.unwrap(), 4);
+    drop(client);
+    // The peer's answer that it is gone can take a moment.
+    for _ in 0..100 {
+        let (result, _) = block_on(&ring, net::send(&ring, &server, "x", 0));
+        if errno(result) == Some(libc::EPIPE) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("no EPIPE");
 }
 
 /// Leaves everything at its default.

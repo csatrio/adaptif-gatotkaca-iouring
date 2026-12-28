@@ -82,7 +82,6 @@ pub struct Scheduler<X: Extension = ()> {
     /// Closes itself when dropped, also after a panic in `Drop::drop`.
     ring: Ring,
     pending: Rc<Pending>,
-    settings: GkRingBuilder,
     /// Dropped after the ring, so it can own memory registered with it.
     extension: X,
 }
@@ -98,7 +97,7 @@ impl<X: Extension> Scheduler<X> {
     /// Build a ring and drive it with an extension; `()` is none.
     pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
         let pending = Rc::new(Pending::default());
-        let this = Self { ring: Ring::build(settings, pending.clone())?, pending, settings: settings.clone(), extension };
+        let this = Self { ring: Ring::build(settings, pending.clone())?, pending, extension };
         this.extension.attached(&this.ring)?;
         Ok(this)
     }
@@ -141,7 +140,7 @@ impl<X: Extension> Scheduler<X> {
         if !may_sleep {
             return self.submit_queued();
         }
-        let wait = self.extension.wait(self.settings.wait);
+        let wait = self.extension.wait(self.ring.settings().wait);
         // Starting something in these hooks can have reaped completions.
         if !self.pending.is_empty() {
             return self.submit_queued();
@@ -171,7 +170,7 @@ impl<X: Extension> Scheduler<X> {
 
     /// Cancel what is in flight and wait for the kernel to be done with it.
     fn drain(&self) {
-        let GkRingBuilder { shutdown_wait, shutdown_poll, shutdown_error_pause, .. } = self.settings;
+        let GkRingBuilder { shutdown_wait, shutdown_poll, shutdown_error_pause, .. } = *self.ring.settings();
         let start = Instant::now();
         loop {
             let left = self.ring.shut_down();

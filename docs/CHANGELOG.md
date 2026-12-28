@@ -22,6 +22,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 - Q5 (2026-12-28, user): no executor; the ring has submit and park. Q19 keeps the first half and moves submit and park to
   `gk-ring-scheduler`.
+- Q11 (2026-12-28, user): send, open and accept always set `MSG_NOSIGNAL`, `O_CLOEXEC` and `SOCK_CLOEXEC`. Q22 keeps that as the
+  default and makes each a setting.
 - Q12 (2026-12-28, user): the hooks cover all the source's driver does, and an unused one costs nothing: the extension is a type
   parameter of the ring. Now of the scheduler (Q19).
 - Q1 (2026-12-28, user): one library crate, a workspace can come later. Replaced by Q15 the same day.

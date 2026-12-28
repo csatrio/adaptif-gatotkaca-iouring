@@ -77,13 +77,13 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 | P57 | `Bytes` and `BytesMut` can be sent from where they are, and received into. | `buf/io_buf.rs` (feature `bytes`) | change: the crate `gk-ring-bytes`, Q13 | ported | `crates/gk-ring-bytes/tests/bytes.rs` p57, p58 |
 | P58 | A read into a `BytesMut` obeys P43 and may use all its room. | `IoBufMut for BytesMut` | change: G6, G7 | ported | `crates/gk-ring-bytes/tests/bytes.rs` p58 (also under miri) |
 | P59 | A part of a buffer is made with `into_slice` and `into_slice_mut`. | `IoBuf::slice`, `IoBufMut::slice_mut` | change: with the trait in scope, `slice` hid `Bytes::slice` | ported | `crates/gk-ring-bytes/tests/bytes.rs` p59 |
-| P44 | Open: flags and mode, relative to the working directory, `O_CLOEXEC` always. | `Open` | same | verified | `tests/fs.rs` p44; side by side (`O_CLOEXEC` and the mode: ours only) |
+| P44 | Open: flags and mode, relative to the working directory, `O_CLOEXEC` unless set otherwise. | `Open` | same | verified | `tests/fs.rs` p44; side by side (`O_CLOEXEC` and the mode: ours only) |
 | P45 | A path with a NUL byte is `InvalidInput`. | `util.rs` `cstr` | same | verified | `tests/fs.rs` p45; side by side |
 | P46 | `fsync` and `fdatasync`. No ordering against writes in flight, as documented. | `Fsync` | same | verified | `tests/fs.rs` p46; side by side |
 | P47 | `statx` by fd and by path (`STATX_ALL`). | `Statx` | same | verified | `tests/fs.rs` p47; side by side |
 | P50 | `recv` with `MSG_*` flags; 0 is the end of the stream. | `Recv` | same | verified | `tests/net.rs` p50; side by side |
-| P51 | `send` with `MSG_*` flags and always `MSG_NOSIGNAL`. | `Send` | same: Q11 | verified | `tests/net.rs` p51; side by side |
-| P52 | `accept` returns the socket and the peer address, `SOCK_CLOEXEC` always. | `Accept` | change: Q11 | verified | `tests/net.rs` p52; side by side (IPv4) |
+| P51 | `send` with `MSG_*` flags and `MSG_NOSIGNAL` unless set otherwise. | `Send` | same: Q22 | verified | `tests/net.rs` p51; side by side |
+| P52 | `accept` returns the socket and the peer address, `SOCK_CLOEXEC` unless set otherwise. | `Accept` | change: Q22 | verified | `tests/net.rs` p52; side by side (IPv4) |
 | P53 | `connect` to IPv4, IPv6 and Unix addresses. | `Connect`, `ConnectUnix` | same | verified | `tests/net.rs` p53; side by side (IPv4) |
 | P54 | `recv` with `MSG_TRUNC` returns the kernel's count and shows only bytes that were written, or zeros. | `Recv` | change: G4 | verified | `tests/net.rs` p50; side by side: the source shows old memory |
 | P55 | An abstract Unix name may have 107 bytes. | `socket_addr` | change: G5 | ported | unit test in `src/net.rs` |

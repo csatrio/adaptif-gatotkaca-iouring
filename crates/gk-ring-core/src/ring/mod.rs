@@ -48,6 +48,7 @@ struct Shared {
     core: RefCell<Core>,
     /// -1 once the ring is closed.
     fd: Cell<RawFd>,
+    settings: GkRingBuilder,
 }
 
 struct Core {
@@ -263,6 +264,11 @@ impl Handle {
         drop(owner);
     }
 
+    /// What the ring was built with. An operation of another crate can read it, as those of `fs` and `net` do.
+    pub fn settings(&self) -> &GkRingBuilder {
+        &self.shared.settings
+    }
+
     /// Call the kernel interface of the ring, to register buffers, files or buffer rings.
     ///
     /// # Panics
@@ -337,7 +343,7 @@ impl Ring {
         let fd = Cell::new(uring.as_raw_fd());
         let full_queue_submits = settings.full_queue_submits;
         let core = RefCell::new(Core { uring: Some(uring), closing: false, slots, full_queue_submits, queue });
-        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, fd }) } })
+        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, fd, settings: settings.clone() }) } })
     }
 
     /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back.

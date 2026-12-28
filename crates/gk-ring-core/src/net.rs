@@ -28,6 +28,11 @@ use crate::{
     with_target,
 };
 
+/// `flags` with the safety flag `safety`, if the settings of the ring want it. If not, the caller's own flags stand.
+fn with_safety(flags: i32, safety: i32, wanted: bool) -> i32 {
+    if wanted { flags | safety } else { flags }
+}
+
 /// The operation of [`recv`].
 pub struct Recv<F, B, By = ()> {
     socket: F,
@@ -80,12 +85,14 @@ pub struct Send<F, B, By = ()> {
     by: PhantomData<fn() -> By>,
 }
 
-/// Send the initialized bytes of `buf`, like `send(2)`. `flags` are `MSG_*` flags; `MSG_NOSIGNAL` is always added, so a
-/// connection that is gone is the error `EPIPE` and never a signal.
+/// Send the initialized bytes of `buf`, like `send(2)`. `flags` are `MSG_*` flags; `MSG_NOSIGNAL` is added, so a connection
+/// that is gone is the error `EPIPE` and never a signal, unless the setting
+/// [`send_no_signal`](crate::ring::GkRingBuilder#structfield.send_no_signal) is off.
 ///
 /// Returns how many bytes were taken, which can be fewer than there are.
 pub fn send<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, socket: &F, buf: B, flags: i32) -> Op<Send<F, B, By>> {
-    ring.start(Send { socket: socket.clone(), buf, flags: flags | libc::MSG_NOSIGNAL, by: PhantomData })
+    let flags = with_safety(flags, libc::MSG_NOSIGNAL, ring.settings().send_no_signal);
+    ring.start(Send { socket: socket.clone(), buf, flags, by: PhantomData })
 }
 
 // SAFETY: `IoBuf` promises that the memory stays in place while the value lives; the value holds the socket.
@@ -239,11 +246,13 @@ pub struct Accept<F> {
 }
 
 /// Accept a connection on a listening socket, like `accept4(2)`. `flags` are `SOCK_*` flags for the new socket;
-/// `SOCK_CLOEXEC` is always added, so it is closed on `exec`.
+/// `SOCK_CLOEXEC` is added, so it is closed on `exec`, unless the setting
+/// [`accept_close_on_exec`](crate::ring::GkRingBuilder#structfield.accept_close_on_exec) is off.
 ///
 /// If the future is dropped, a connection that came all the same is closed.
 pub fn accept<F: AsTarget + Clone>(ring: &Handle, socket: &F, flags: i32) -> Op<Accept<F>> {
-    ring.start(Accept { socket: socket.clone(), peer: RawAddress::empty(), flags: flags | libc::SOCK_CLOEXEC })
+    let flags = with_safety(flags, libc::SOCK_CLOEXEC, ring.settings().accept_close_on_exec);
+    ring.start(Accept { socket: socket.clone(), peer: RawAddress::empty(), flags })
 }
 
 // SAFETY: the address is on the heap; the value holds the socket.
@@ -299,6 +308,14 @@ unsafe impl<F: AsTarget> Operation for Connect<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `send` asks of the kernel. The effect cannot be seen: io_uring raised no signal in any case (docs/QA.md Q22).
+    #[test]
+    fn a_safety_flag_is_added_only_if_wanted_and_never_taken_away() {
+        let (more, safe) = (libc::MSG_MORE, libc::MSG_NOSIGNAL);
+        assert_eq!((with_safety(more, safe, true), with_safety(more, safe, false)), (more | safe, more));
+        assert_eq!(with_safety(more | safe, safe, false), more | safe);
+    }
 
     #[test]
     fn addresses_survive_the_way_to_the_kernel_and_back() {

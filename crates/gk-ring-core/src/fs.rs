@@ -181,7 +181,7 @@ impl OpenOptions {
         custom_flags: i32,
     }
 
-    fn flags(&self) -> io::Result<i32> {
+    fn flags(&self, close_on_exec: bool) -> io::Result<i32> {
         let access = match (self.read, self.write, self.append) {
             (true, false, false) => libc::O_RDONLY,
             (false, true, false) => libc::O_WRONLY,
@@ -203,7 +203,8 @@ impl OpenOptions {
             (false, true, false) => libc::O_TRUNC,
             (false, false, false) => 0,
         };
-        Ok(access | creation | libc::O_CLOEXEC | self.custom_flags & !libc::O_ACCMODE)
+        let safety = if close_on_exec { libc::O_CLOEXEC } else { 0 };
+        Ok(access | creation | safety | self.custom_flags & !libc::O_ACCMODE)
     }
 }
 
@@ -215,9 +216,10 @@ pub struct Open {
     mode: u32,
 }
 
-/// Open the file at `path`, relative to the working directory. It is always closed on `exec` (`O_CLOEXEC`).
+/// Open the file at `path`, relative to the working directory. It is closed on `exec` (`O_CLOEXEC`),
+/// unless the setting [`open_close_on_exec`](crate::ring::GkRingBuilder#structfield.open_close_on_exec) is off.
 pub fn open(ring: &Handle, path: impl AsRef<Path>, options: &OpenOptions) -> Op<Open> {
-    match (c_path(path.as_ref()), options.flags()) {
+    match (c_path(path.as_ref()), options.flags(ring.settings().open_close_on_exec)) {
         (Ok(path), Ok(flags)) => ring.start(Open { path, flags, mode: options.mode }),
         (Err(error), _) | (_, Err(error)) => ring.reject(Open { path: CString::default(), flags: 0, mode: 0 }, error),
     }

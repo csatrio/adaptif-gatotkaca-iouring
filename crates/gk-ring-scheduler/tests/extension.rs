@@ -349,5 +349,5 @@ fn an_extension_may_use_the_ring_when_asked_how_to_wait() {
 
 #[test]
 fn no_extension_costs_no_space() {
-    assert_eq!(size_of::<Scheduler>(), size_of::<(Ring, Rc<()>, GkRingBuilder)>());
+    assert_eq!(size_of::<Scheduler>(), size_of::<(Ring, Rc<()>)>());
 }

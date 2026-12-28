@@ -33,6 +33,16 @@ pub struct GkRingBuilder {
     /// How often a full submission queue is submitted to make room for an operation, before that ends with `EBUSY`. Zero: starting
     /// an operation never enters the kernel. Default: 8.
     pub full_queue_submits: u32,
+    /// Whether `fs::open` always adds `O_CLOEXEC`. If not, a program this process starts inherits the file, unless the options ask
+    /// for the flag. Default: true, the safe choice.
+    pub open_close_on_exec: bool,
+    /// Whether `net::accept` always adds `SOCK_CLOEXEC`. If not, a program this process starts inherits the connection, unless the
+    /// call asks for the flag. Default: true, the safe choice.
+    pub accept_close_on_exec: bool,
+    /// Whether `net::send` always adds `MSG_NOSIGNAL`, so that a connection that is gone is the error `EPIPE` and not the signal
+    /// `SIGPIPE`, which ends a process that does not handle it. Default: true, the safe choice. The kernel was seen to send no
+    /// signal for io_uring either way (Linux 7.0): the setting then only says what it is asked.
+    pub send_no_signal: bool,
     /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
     pub wait: Wait,
     /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
@@ -53,6 +63,9 @@ impl Default for GkRingBuilder {
             submit_all: true,
             max_in_flight: None,
             full_queue_submits: 8,
+            open_close_on_exec: true,
+            accept_close_on_exec: true,
+            send_no_signal: true,
             wait: Wait::default(),
             shutdown_wait: Duration::from_secs(2),
             shutdown_poll: Duration::from_millis(10),
@@ -85,6 +98,9 @@ impl GkRingBuilder {
         submit_all: bool,
         max_in_flight: u32,
         full_queue_submits: u32,
+        open_close_on_exec: bool,
+        accept_close_on_exec: bool,
+        send_no_signal: bool,
         wait: Wait,
         shutdown_wait: Duration,
         shutdown_poll: Duration,
