@@ -203,6 +203,9 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - The descriptor of the ring registered: one NOP at a time took 385 ns against 420, in groups of 32 the same 123, with one thread in
   the process or two. Keeping the `Submitter` for that costs nothing: 123 ns and 420 against 123 and 428 before (medians of five
   alternating runs of 9 rounds of 320,000, and of 100,000 one at a time).
+- The same for a ring that is made, reads 4 KiB at a time from a file in memory and is dropped, 2026-12-29: 21.1 µs without the registration
+  against 21.4 with it for no read, 29.1 and 30.7 for one, 41.7 and 41.8 for 10, 168 and 165 for 100, 1442 and 1413 for 1000 (medians of 41
+  alternating rounds; the quartiles of the difference include zero in each). So for a short life it is only about the 16 places of a thread.
 - `SqPoll`, with its thread on another core: a NOP took 220 ns against 123 in groups of 32, and 730 against 420 one at a time. NOPs are
   the worst case, as there is no work to move to the other core. With both threads on one core the same did not end within 20 s.
 - The hooks of QA.md Q37 at their defaults: 116.2 ns against 118.5 with `submit` in groups of 32, 120.1 against 119.4 with `park`, one at

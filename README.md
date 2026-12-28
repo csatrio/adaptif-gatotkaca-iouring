@@ -325,6 +325,32 @@ flags `open_close_on_exec`, `accept_close_on_exec` and `send_no_signal`) are des
 
 If more operations are started than there are slots, the rest wait in line and start in order.
 
+### A ring for one short job
+
+If you do not serve a network, and only make a ring to read something and drop it again, turn `register_ring_fd` off:
+
+```rust
+use std::io;
+
+use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+
+fn for_a_short_job() -> io::Result<Scheduler> {
+    Scheduler::build(&GkRingBuilder::new().register_ring_fd(false), ())
+}
+```
+
+By default a ring registers its own descriptor with the kernel, which saves about 40 ns of each system call. But a thread has only 16 places
+for that, which all its rings share. A ring that makes a few calls gains nothing from one, and can take it from a ring that lives long: that
+one still works, only without the saving.
+
+| The ring | `register_ring_fd` |
+|---|---|
+| made for a few reads, then dropped | off |
+| lives long or makes many calls, for sockets **or files** | on, the default |
+
+It is about the places, not about speed: from no read to 10 reads, the whole life of a ring took the same with it and without (21 to 42 µs).
+With 100 reads and more it tends to be faster on.
+
 ## Extensions
 
 An `Extension` is code that runs at fixed points while the ring is driven: timers, counters, wakes from other threads, buffers that are
