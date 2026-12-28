@@ -97,7 +97,7 @@ impl Wakeups {
     #[inline(never)]
     fn tell(&self, bell: &Bell, next: u64) -> Duration {
         let left = self.ticks.until(next);
-        // Not for a moment only: it would go off again and again until it is told otherwise, which can take until the ring is next driven.
+        // Not for a moment only: to limit the sleep costs no entry and no completion.
         if left >= self.ticks.length()
             && !matches!(self.told.get(), Told::Refused)
             && let Bell::Alarm(alarm) = bell

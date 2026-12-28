@@ -58,6 +58,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - Timers of a ring: late or lost when the kernel refused the entry that tells it of them, late with a `Wait` for several completions, never woken if
   a panic came as the ring was dropped, and a waker kept by a closed ring. `Wait::at_most` no longer makes a `park_timeout` longer
   (GOTCHAS.md).
+- Only `TaskRun::Deferred` rings keep a slot for the kernel's timer. With the others it filled the completion queue of a busy thread (Q46).
 
 ### Fixed against the source
 - GOTCHAS.md G1 to G5: an endless submit, lost wakes after a panic, 4 GiB buffers, `MSG_TRUNC`, long abstract names.

@@ -172,6 +172,9 @@ fn a_slot_is_kept_for_timers_if_there_is_one_to_spare() -> Test {
     assert_eq!(slots(new().completions(1))?, 1, "the only one is for operations");
     assert_eq!(slots(new().sq_poll(SqPoll::On { idle: Duration::from_millis(1) }))?, 4);
     assert_eq!(slots(new().io_poll(IoPoll::Spin))?, 4);
+    for task_run in [TaskRun::Immediate, TaskRun::Cooperative] {
+        assert_eq!(slots(new().task_run(task_run))?, 4);
+    }
     Ok(())
 }
 

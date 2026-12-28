@@ -239,8 +239,10 @@ impl<X: Extension> Scheduler<X> {
             extension: Rc::downgrade(&extension),
         });
         let ring = Ring::build(&settings, pending.clone())?;
-        // With `IoPoll` the kernel has no timers, and with `SqPoll` it could read the time while it is being changed.
-        let slot = settings.timer_slot && settings.sq_poll == SqPoll::Off && settings.io_poll == IoPoll::Off && ring.free_slots(2) == 2;
+        // With `IoPoll` the kernel has no timers, and with `SqPoll` it could read the time while it is being changed. Only a `Deferred` ring takes
+        // the completions of its timer when it is driven: the others would find one for each time that it went off while the thread was busy.
+        let fits = settings.task_run == TaskRun::Deferred && settings.sq_poll == SqPoll::Off && settings.io_poll == IoPoll::Off;
+        let slot = settings.timer_slot && fits && ring.free_slots(2) == 2;
         let bell = pending.timers.bell(&ring, slot);
         let this = Self { ring, pending, bell, extension };
         this.extension.attached(&this.ring)?;

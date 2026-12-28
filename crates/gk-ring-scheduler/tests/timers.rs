@@ -7,6 +7,7 @@ mod common;
 use std::{
     cell::{Cell, RefCell},
     io::ErrorKind,
+    os::fd::AsRawFd,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::pin,
     rc::Rc,
@@ -18,7 +19,10 @@ use std::{
 use common::*;
 use gk_ring_contracts::{completion::Ends, work::Wait};
 use gk_ring_core::{
-    io_uring::{opcode, types::CancelBuilder},
+    io_uring::{
+        opcode,
+        types::{CancelBuilder, Fd},
+    },
     ring::Handle,
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, IoPoll, Round, Scheduler, SqPoll, TaskRun};
@@ -287,9 +291,38 @@ fn a_timer_that_fires_while_the_next_waker_is_made_is_over() -> Test {
 }
 
 #[test]
+fn a_busy_thread_finds_at_most_one_completion_of_the_timer() -> Test {
+    for task_run in [TaskRun::Deferred, TaskRun::Cooperative, TaskRun::Immediate] {
+        let settings = GkRingBuilder::new().entries(8).completions(16).task_run(task_run);
+        let ring = Scheduler::build(&settings, Rounds::default())?;
+        let (reader, mut writer) = pipe()?;
+        let log = Log::new(());
+        let readable = opcode::PollAdd::new(Fd(reader.as_raw_fd()), libc::POLLIN as u32).multi(true).build();
+        // SAFETY: it points to nothing, and the pipe is open until the ring is gone.
+        unsafe { ring.start_entries([readable], Ends::Each, log.clone()) }?;
+        let mut sleep = sleep(&*ring, ms(4));
+        assert!(poll_once(&mut sleep).is_pending());
+        // The time that the kernel is told is what goes off again and again.
+        ring.park_timeout(Duration::from_micros(200))?;
+        let start = Instant::now();
+        while start.elapsed() < ms(100) {
+            // `Cooperative` rings take completions at a system call.
+            std::thread::yield_now();
+        }
+        std::io::Write::write_all(&mut writer, b"x")?;
+        ring.submit()?;
+        assert!(poll_once(&mut sleep).is_ready());
+        assert!(ring.extension().completions.get() <= 2, "{task_run:?}: {} completions", ring.extension().completions.get());
+        assert_eq!(log.seen(), [(0, 1, false)], "{task_run:?}: the multishot operation goes on");
+        drop(ring);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_timer_of_the_kernel_is_not_set_for_a_moment() -> Test {
-    // It would go off again and again while the thread does something else. The ticks are long, so that each time is a moment.
-    let settings = GkRingBuilder::new().task_run(TaskRun::Immediate).timer_tick(ms(40));
+    // To limit the sleep is cheaper. The ticks are long, so that each time is a moment.
+    let settings = GkRingBuilder::new().timer_tick(ms(40));
     let ring = Scheduler::build(&settings, Rounds::default())?;
     let mut sleep = sleep(&*ring, ms(1));
     assert!(poll_once(&mut sleep).is_pending());

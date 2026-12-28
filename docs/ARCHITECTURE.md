@@ -134,7 +134,8 @@ Times are counted in ticks (`timer_tick`), rounded up: a timer is late by up to 
 - After it went off it would do so again after the same time, so it is set to the next one, or to a time that never comes.
 - An inbox counts as nothing in flight: the shutdown does not wait for it. The kernel copies the time when the entry is submitted.
 - If there is no such slot, or it is a matter of less than a tick, the sleep itself is limited. That is also the way out when the kernel refuses or
-  ends its timer. With `SqPoll` there is none, because the kernel could read the time while it is written.
+  ends its timer. With `SqPoll` there is none, because the kernel could read the time while it is written, and with
+  `TaskRun::Immediate` and `Cooperative` neither, because it would add a completion each time it goes off while the thread is busy.
 - When the scheduler goes, tasks that wait are woken and get `NotConnected`, also if something panics meanwhile.
 
 **Global.** One lock around a wheel, and a thread that wakes what is due and sleeps until `next` in `epoll_pwait2`, which takes nanoseconds. Who
@@ -289,6 +290,8 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   110.2 for 110.1 (medians of seven alternating runs; the ranges overlap). `UnixStream::read` of a byte that comes after it was started, one at a time,
   with the write: 3045 ns for 3049 without a time limit, and 3142 for 4232 with one (medians of three alternating runs of 280,000). The limit
   costs about 90 ns for 1180: it was a timer of the kernel and its cancel for each read.
+- No kernel timer with `TaskRun::Immediate` and `Cooperative` (Q46), 2026-12-29: while a timer waits, a NOP and its `park` take 536 ns against 437, as each
+  sleep is told how long it may last. Without a timer, and with `Deferred`, nothing changes (medians of three alternating runs of 9 rounds of 150,000).
 - How late a timer is, in microseconds, median and most, with ticks of 1 ms and the next sleep begun right after the last, 1 ms to 6 s: 996 to 1257 and
   up to 1340 for a `GlobalTimer`, 770 to 999 and up to 1930 for a ring. A tick of that is the rounding.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and

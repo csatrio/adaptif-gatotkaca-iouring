@@ -79,8 +79,11 @@ extern "C" fn syscall(number: c_long, fd: c_long, submit: c_long, wait: c_long, 
                 HITS.set(HITS.get() + 1);
                 return REAL(number, fd, 1 + roll(submit as u64 - 1) as c_long, 0, flags, arg, size);
             }
-            // Only what waits can be interrupted.
-            _ if wait > 0 => return fail(libc::EINTR),
+            // Only what waits can be interrupted, and before it waits the kernel does the work that was there, such as of a timer that went off.
+            _ if wait > 0 => {
+                REAL(number, fd, 0, 0, flags, arg, size);
+                return fail(libc::EINTR);
+            }
             _ => {}
         }
     }

@@ -89,10 +89,8 @@ pub struct GkRingBuilder {
     pub timer_tick: Duration,
     /// Whether a scheduler keeps one slot of the ring for its timers: a timer of the kernel lies there and ends the sleep of the ring when
     /// the next one is due. So one operation fewer can be in flight. If not, or if the ring has only one slot, or with
-    /// [`sq_poll`](Self::sq_poll) or [`io_poll`](Self::io_poll), each sleep of the ring is told how long it may last instead: timers work the
-    /// same, and cost a little more while there are some. Turn it off for a ring with another [`task_run`](Self::task_run) than
-    /// [`TaskRun::Deferred`] whose thread is busy elsewhere for long: until the ring is driven, that timer goes off again and again, and each time
-    /// is a completion. Default: true.
+    /// [`sq_poll`](Self::sq_poll), [`io_poll`](Self::io_poll) or another [`task_run`](Self::task_run) than [`TaskRun::Deferred`], each sleep of the
+    /// ring is told how long it may last instead: timers work the same, and cost a little more while there are some. Default: true.
     pub timer_slot: bool,
     /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
     pub wait: Wait,
