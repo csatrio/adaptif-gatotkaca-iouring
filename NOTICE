@@ -3,6 +3,9 @@ adaptif-gatotkaca-iouring
 This product contains code derived from adaptif-gatotkaca-monoio, whose notice follows. The changes are described in
 docs/PARITY.md and docs/CHANGELOG.md.
 
+crates/gk-ring-utils/src/arc.rs is adapted from adaptif-gatotkaca-threadpool, Copyright (c) 2026 PT Adaptif Sinergi
+Dinamis (https://adaptif.co.id/), under the same MIT or Apache-2.0 terms.
+
 ===============================================================================
 
 adaptif-gatotkaca-monoio

@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 use io_uring::{
     IoUring, Submitter, opcode,
     squeue::Entry,
@@ -45,12 +46,14 @@ const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
 /// How often a full queue is submitted before starting an operation gives up.
 const PUSH_RETRIES: usize = 8;
 
-/// What the ring and its handles share.
-struct Shared {
-    /// Never borrowed while code of a caller runs, except in [`Handle::with_submitter`].
-    core: RefCell<Core>,
-    /// -1 once the ring is closed.
-    fd: Cell<RawFd>,
+gk_ring_arc_struct! {
+    /// What the ring and its handles share. The cells keep it, and with it every handle, on one thread.
+    struct Shared {
+        /// Never borrowed while code of a caller runs, except in [`Handle::with_submitter`].
+        core: RefCell<Core>,
+        /// -1 once the ring is closed.
+        fd: Cell<RawFd>,
+    }
 }
 
 struct Core {
@@ -180,7 +183,7 @@ impl Shared {
 /// A handle does not keep the ring open. After the [`Ring`] is dropped, what is started ends with an error.
 #[derive(Clone)]
 pub struct Handle {
-    shared: Rc<Shared>,
+    shared: GkRingArc<Shared>,
 }
 
 impl Handle {
@@ -318,7 +321,7 @@ impl Builder {
         }
         let fd = Cell::new(uring.as_raw_fd());
         let core = RefCell::new(Core { uring: Some(uring), closing: false, slots: Slots::default(), pending: VecDeque::new() });
-        let ring = Ring { handle: Handle { shared: Rc::new(Shared { core, fd }) }, extension };
+        let ring = Ring { handle: Handle { shared: gk_ring_arc!(Shared { core, fd }) }, extension };
         ring.extension.attached(&ring.handle)?;
         Ok(ring)
     }

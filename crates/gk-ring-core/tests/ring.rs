@@ -274,3 +274,34 @@ fn p8_operations_wait_side_by_side() {
     let ((read, buf), (written, _)) = block_on(&ring, async { (read.await, write.await) });
     assert_eq!((read.unwrap(), written.unwrap(), buf.as_slice()), (4, 4, &b"ping"[..]));
 }
+
+/// `<T as IsSend<_>>::NAMED` does not compile if `T` is `Send`: two implementations fit then.
+trait IsSend<A> {
+    const NAMED: () = ();
+}
+impl<T> IsSend<()> for T {}
+impl<T: Send> IsSend<u8> for T {}
+
+/// Rule R9 of docs/PORTING.md. The pointer to the shared state would allow it: it is the state that forbids it.
+const _: () = {
+    let () = <Handle as IsSend<_>>::NAMED;
+    let () = <Ring as IsSend<_>>::NAMED;
+    let () = <Op<Write<&'static str>> as IsSend<_>>::NAMED;
+};
+
+#[test]
+fn one_file_is_used_from_the_rings_of_two_threads() {
+    let (reader, writer) = pipe();
+    let writer = SharedFd::new(OwnedFd::from(writer));
+    let threads = [writer.clone(), writer].map(|writer| {
+        std::thread::spawn(move || {
+            let ring = Ring::new(4).unwrap();
+            block_on(&ring, ring.start(Write(writer, "ping"))).0.unwrap()
+        })
+    });
+    assert_eq!(threads.map(|thread| thread.join().unwrap()), [4, 4]);
+    let mut text = String::new();
+    // Ends only if the last handle closed the file.
+    (&reader).read_to_string(&mut text).unwrap();
+    assert_eq!(text, "pingping");
+}

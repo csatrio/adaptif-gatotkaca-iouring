@@ -26,6 +26,7 @@ use gk_ring_core::{
     },
     ring::{AsTarget, Completion, Completions, Ends, Extension, Handle, Operation, Ring, SharedFd, Target, Wait},
 };
+use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 
 /// An owner that writes down what it hears, and keeps `T` alive for the kernel.
 struct Log<T = ()> {
@@ -331,9 +332,17 @@ fn registered_files_and_buffers() {
     assert_eq!((owner.seen()[0].1, &ring.extension().0.borrow()[..6]), (6, &b"buffer"[..]));
 }
 
-/// Wakes from other threads: a queue of wakers and an eventfd that ends the sleep.
+gk_ring_arc_struct! {
+    /// What the threads share: the wakers to wake, and the eventfd that ends the sleep.
+    struct Mailbox {
+        wakers: Mutex<Vec<Waker>>,
+        eventfd: File,
+    }
+}
+
+/// Wakes from other threads.
 struct Remote {
-    shared: Arc<(Mutex<Vec<Waker>>, File)>,
+    shared: GkRingArc<Mailbox>,
     armed: Rc<Armed>,
 }
 
@@ -341,7 +350,7 @@ struct Remote {
 struct Armed {
     on: Cell<bool>,
     count: Box<Cell<u64>>,
-    shared: Arc<(Mutex<Vec<Waker>>, File)>,
+    shared: GkRingArc<Mailbox>,
 }
 
 impl Completions for Armed {
@@ -354,7 +363,7 @@ impl Remote {
     fn new() -> Self {
         // SAFETY: a new descriptor that nobody else has.
         let eventfd = File::from(unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC)) });
-        let shared = Arc::new((Mutex::default(), eventfd));
+        let shared = gk_ring_arc!(Mailbox { wakers: Mutex::default(), eventfd });
         Self { armed: Rc::new(Armed { on: Cell::new(false), count: Box::default(), shared: shared.clone() }), shared }
     }
 }
@@ -362,11 +371,11 @@ impl Remote {
 impl Extension for Remote {
     fn before_sleep(&self, ring: &Handle) -> bool {
         if !self.armed.on.replace(true) {
-            let entry = opcode::Read::new(Fd(self.armed.shared.1.as_raw_fd()), self.armed.count.as_ptr().cast(), 8).build();
+            let entry = opcode::Read::new(Fd(self.armed.shared.eventfd.as_raw_fd()), self.armed.count.as_ptr().cast(), 8).build();
             // SAFETY: the owner holds the eventfd and the number; one completion.
             unsafe { ring.start_entries([entry], Ends::Each, self.armed.clone()) }.unwrap();
         }
-        let wakers = std::mem::take(&mut *self.shared.0.lock().unwrap());
+        let wakers = std::mem::take(&mut *self.shared.wakers.lock().unwrap());
         let sleep = wakers.is_empty();
         wakers.into_iter().for_each(Waker::wake);
         sleep
@@ -392,8 +401,8 @@ fn wake_from_another_thread() {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(50));
                     done.wake();
-                    shared.0.lock().unwrap().push(waker);
-                    (&shared.1).write_all(&1u64.to_ne_bytes()).unwrap();
+                    shared.wakers.lock().unwrap().push(waker);
+                    (&shared.eventfd).write_all(&1u64.to_ne_bytes()).unwrap();
                 })
             });
             std::task::Poll::Pending

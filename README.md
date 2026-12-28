@@ -12,6 +12,9 @@ crates plug in more. Linux 6.13 or newer. Ported from the driver of `monoio-gato
 
 `crates/gk-ring-bytes`: send a `Bytes` and receive into a `BytesMut`, without a copy.
 
+`crates/gk-ring-utils`: what the others share. `GkRingArc` is an `Arc` that keeps its count inside the value and has no
+weak pointers.
+
 ```toml
 [dependencies]
 gk-ring-core = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-core" }

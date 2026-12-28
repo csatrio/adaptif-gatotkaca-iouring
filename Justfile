@@ -57,7 +57,7 @@ export stall_checks := "3"
 # Miri and loom run in two tiers. The fast tier is every test outside a module named `full`, under a deadline that
 # fails the run: run it on every change. The full tier adds the `full` modules and more seeds, and starts only
 # after the fast tier passes. An optional filter narrows either to one module. `miri-fast` is part of `verify`;
-# `loom-fast` joins it when the repository has such tests (nothing is shared between threads yet).
+# `loom-fast` joins it when the repository has such tests (docs/TODO.md).
 # They need a nightly toolchain with the miri component, and the loom models behind `cfg(loom)` in tests whose
 # path contains `loom`.
 fast_deadline := "180"

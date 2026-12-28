@@ -1,0 +1,10 @@
+[package]
+name = "gk-ring-utils"
+description = "Building blocks shared by the gk-ring crates: an intrusive reference-counted pointer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

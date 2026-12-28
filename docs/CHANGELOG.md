@@ -7,7 +7,10 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ### Added
 - A Cargo workspace: `gk-ring-core`, and `gk-ring-bytes` for the buffers of `bytes`.
 - `gk-ring-core`: the io_uring core of `monoio-gatotkaca-zc` as a library without an executor: `ring` with its operation trait and hooks,
-  `buf`, and the features `fs` and `net`. It needs Linux 6.13 and depends on `io-uring` and `libc`.
+  `buf`, and the features `fs` and `net`. It needs Linux 6.13 and depends on `gk-ring-utils`, `io-uring` and `libc`.
+- `gk-ring-utils` with `GkRingArc`, an intrusive pointer with a `u64` count and no weak pointers, adapted from `GkArc` of
+  `adaptif-gatotkaca-threadpool`. `gk-ring-core` uses it instead of `Rc` for its shared state and for `SharedFd`, which can
+  now go to other threads.
 - Buffer traits that another crate can implement for foreign types such as `bytes::BytesMut`.
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
 
