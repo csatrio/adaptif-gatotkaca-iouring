@@ -40,6 +40,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `IoBufMut::into_spare`, to receive behind what a buffer holds; `advanced::read_multi`; `Handle::cancel_or_later`, for a `drop`.
 - `gk_ring_streams::net`: `TcpListener`, `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`, which behave like those of
   the standard library (Q42), and the setting `send_retry` (Q43).
+- The settings `accept_multishot` and `accept_ahead`: a `TcpListener` accepts all its connections with one entry (Q48).
 - The streams of a pool find the end of a Unix stream that comes right behind much data (Q44). The time limits of `net` count from the call, and
   those of a listener hold for it and its connections.
 - Timers, on a wheel: `gk-timer-wheel` (Q45), those of a ring (Q46), and `gk-ring-timers` with `sleep`, `timeout` and `GlobalTimer`, for deadlines

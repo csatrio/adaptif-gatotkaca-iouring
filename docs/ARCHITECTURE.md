@@ -44,7 +44,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-timer-wheel/src/wheel.rs`, `ticks.rs` | the wheel; time as it counts it |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`: one multishot entry for a socket, a pipe or a terminal |
-| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs` |
+| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs`; `accept.rs` the multishot accept |
 | `gk-ring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
 ## The path of an operation
@@ -193,8 +193,13 @@ socket of the standard library and what the kernel notes for it but does not loo
 - In non-blocking mode a transfer carries `MSG_DONTWAIT`, and an accept is that of the standard library.
 - A message is sent with `MSG_DONTWAIT` always. After `EAGAIN` the socket is polled for room and the send starts anew (QA.md Q43). For a
   peer that is not connected polling tells nothing, so every second time it pauses for `send_retry`.
+- With `accept_multishot` (QA.md Q48) the connections of a `TcpListener` come from one multishot entry. It belongs to a `Feed`, which has a
+  descriptor of its own and keeps what came until a task takes it. The descriptors of one listener share it (`Accepts`), and the last of them
+  cancels it. Tasks stand in line, a connection wakes the first, and whoever leaves the line wakes the next if there is something to do. With
+  `accept_ahead` connections waiting the entry is cancelled, and the next `accept` that finds none starts it again. If it cannot start, for want
+  of a slot, each task does an ordinary accept, and the entry does not start before those are over.
 
-`tests/as_std.rs` runs the same scenarios on the sockets of the standard library and on these, and compares each step, on four kinds of ring.
+`tests/as_std.rs` runs the same scenarios on the sockets of the standard library and on these, and compares each step, on six kinds of ring.
 
 ## Settings
 
@@ -292,6 +297,9 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   costs about 90 ns for 1180: it was a timer of the kernel and its cancel for each read.
 - No kernel timer with `TaskRun::Immediate` and `Cooperative` (Q46), 2026-12-29: while a timer waits, a NOP and its `park` take 536 ns against 437, as each
   sleep is told how long it may last. Without a timer, and with `Deferred`, nothing changes (medians of three alternating runs of 9 rounds of 150,000).
+- Multishot accept (Q48), 2026-12-29, one pinned core, TCP on loopback, only the time to take connections that were there: 64 at once with `incoming`
+  2.45 µs each for 3.44, with `accept`, which asks for the address, 3.09 for 3.58; one at a time 3.87 for 4.14 and 4.18 for 3.96, where the ranges
+  overlap (medians of three runs of 7 rounds).
 - How late a timer is, in microseconds, median and most, with ticks of 1 ms and the next sleep begun right after the last, 1 ms to 6 s: 996 to 1257 and
   up to 1340 for a `GlobalTimer`, 770 to 999 and up to 1930 for a ring. A tick of that is the rounding.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and

@@ -62,6 +62,14 @@ pub struct GkRingBuilder {
     /// Whether `net::accept` always adds `SOCK_CLOEXEC`. If not, a program this process starts inherits the connection, unless the
     /// call asks for the flag. Default: true, the safe choice.
     pub accept_close_on_exec: bool,
+    /// Whether a `TcpListener` of `gk_ring_streams::net` accepts with one entry for all its connections (`IORING_ACCEPT_MULTISHOT`), and not
+    /// with one for each. It begins with the first `accept` and goes on by itself, so a connection can be there before it is asked for. It keeps
+    /// a slot of the ring and one more file descriptor for as long as the listener is there. Default: false.
+    pub accept_multishot: bool,
+    /// How many connections may wait there for a task to take them, with [`accept_multishot`](Self::accept_multishot). Then the listener stops,
+    /// and goes on once they were taken; those that come meanwhile wait in the kernel, as they do without multishot. A few more can come before
+    /// it has stopped. At least one. Default: 128.
+    pub accept_ahead: u32,
     /// Whether `net::send` always adds `MSG_NOSIGNAL`, so that a connection that is gone is the error `EPIPE` and not the signal
     /// `SIGPIPE`, which ends a process that does not handle it. Default: true, the safe choice. The kernel was seen to send no
     /// signal for io_uring either way (Linux 7.0): the setting then only says what it is asked.
@@ -115,6 +123,8 @@ impl Default for GkRingBuilder {
             full_queue_submits: 8,
             open_close_on_exec: true,
             accept_close_on_exec: true,
+            accept_multishot: false,
+            accept_ahead: 128,
             send_no_signal: true,
             cancel_retry: Duration::from_millis(10),
             file_chunk: 128 * 1024,
@@ -167,6 +177,8 @@ impl GkRingBuilder {
         full_queue_submits: u32,
         open_close_on_exec: bool,
         accept_close_on_exec: bool,
+        accept_multishot: bool,
+        accept_ahead: u32,
         send_no_signal: bool,
         cancel_retry: Duration,
         file_chunk: u32,

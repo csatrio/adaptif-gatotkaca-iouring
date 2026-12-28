@@ -16,7 +16,7 @@ use gk_ring_core::{
     ring::Handle,
 };
 
-use super::{Socket, as_std, limited, open, socket, stream};
+use super::{Socket, as_std, limited, open, plain, socket, stream};
 
 /// The address as the standard library has it: a peer without a name has an address too.
 fn unix(address: Address) -> io::Result<SocketAddr> {
@@ -33,6 +33,7 @@ fn unix(address: Address) -> io::Result<SocketAddr> {
 pub struct UnixStream(Socket<std_net::UnixStream>);
 
 socket!(UnixStream, std::os::unix::net::UnixStream, SocketAddr);
+plain!(UnixStream, std::os::unix::net::UnixStream);
 limited!(UnixStream, std::os::unix::net::UnixStream, SocketAddr);
 stream!(UnixStream);
 
@@ -62,6 +63,7 @@ impl UnixStream {
 pub struct UnixListener(Socket<std_net::UnixListener>);
 
 socket!(UnixListener, std::os::unix::net::UnixListener, SocketAddr);
+plain!(UnixListener, std::os::unix::net::UnixListener);
 
 impl UnixListener {
     /// Listen at `path`, where the socket is created. If something is there, it is the error `AddrInUse`, and nobody removes the path
@@ -82,7 +84,7 @@ impl UnixListener {
             let (stream, peer) = self.0.0.std.accept()?;
             return Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), peer));
         }
-        let (stream, peer) = self.0.accept().await?;
+        let (stream, peer) = self.0.accept(self.0.accept_end()).await?;
         Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), unix(peer)?))
     }
 
@@ -112,6 +114,7 @@ impl UnixIncoming<'_> {
 pub struct UnixDatagram(Socket<std_net::UnixDatagram>);
 
 socket!(UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr);
+plain!(UnixDatagram, std::os::unix::net::UnixDatagram);
 limited!(UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr);
 
 impl UnixDatagram {

@@ -421,6 +421,30 @@ fn a_pool_has_the_buffers_that_were_set() -> Test {
 }
 
 #[test]
+fn a_listener_accepts_ahead_only_if_it_is_told_and_only_so_many() -> Test {
+    let accepted = |settings: GkRingBuilder| {
+        let ring = build(settings)?;
+        let listener = gk_ring_streams::net::TcpListener::bind(&ring, "127.0.0.1:0")?;
+        let mut clients = vec![TcpStream::connect(listener.local_addr()?)?];
+        block_on(&ring, listener.accept())?;
+        for _ in 0..12 {
+            clients.push(TcpStream::connect(listener.local_addr()?)?);
+            ring.park_timeout(Duration::from_millis(1))?;
+        }
+        // Those that were not accepted are still there for others.
+        listener.set_nonblocking(true)?;
+        let other = std::net::TcpListener::from(std::os::fd::AsFd::as_fd(&listener).try_clone_to_owned()?);
+        Test::Ok(12 - std::iter::from_fn(|| other.accept().ok()).count())
+    };
+    let new = GkRingBuilder::new;
+    assert_eq!(accepted(new())?, 0);
+    assert_eq!(accepted(new().accept_multishot(true))?, 12);
+    let few = accepted(new().accept_multishot(true).accept_ahead(4))?;
+    assert!((4..=6).contains(&few), "{few}");
+    Ok(())
+}
+
+#[test]
 fn a_full_peer_is_tried_again_so_often() -> Test {
     use std::os::unix::net::UnixDatagram as Std;
     for (retry, waits) in [(1, false), (300, true)] {

@@ -50,7 +50,21 @@
 //!
 //! [`Pool::recv`](crate::Pool::recv) takes each of these sockets, and then receives into buffers it shares: the way for many connections.
 //! It does not look at the time limit or the non-blocking mode.
+//!
+//! # One entry for all connections
+//!
+//! With the setting [`accept_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_multishot) a [`TcpListener`] accepts with
+//! one entry of the ring for all its connections. Its methods are the same. What is different:
+//!
+//! - It begins with the first `accept` and goes on by itself: up to
+//!   [`accept_ahead`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_ahead) connections wait here for a task that takes them. So
+//!   take them all with this listener. One that shares its port with other threads or processes keeps what it has accepted from them.
+//! - Nothing is lost by dropping a future of `accept`, or by its time limit: the connection waits for the next one. Those that nobody took are
+//!   closed with the listener.
+//! - The kernel does not tell the address of the peer, so [`accept`](TcpListener::accept) asks for it with a system call, and passes over a
+//!   connection that its peer has already reset, which has none any more. [`incoming`](TcpListener::incoming) spares that.
 
+mod accept;
 mod tcp;
 mod udp;
 mod unix;
@@ -160,6 +174,11 @@ impl<S> Socket<S> {
         Ok(Self::with(ring, std, modes))
     }
 
+    /// Whether there is no other handle, and nothing in flight that holds one.
+    fn is_only_one(&self) -> bool {
+        Rc::strong_count(&self.0) == 1
+    }
+
     fn into_std(self) -> Result<S, Self> {
         // UNWRAP: does not panic. If this is not the only handle, it comes back as the error.
         Rc::try_unwrap(self.0).map(|shared| shared.std).map_err(Self)
@@ -250,10 +269,14 @@ impl<S: AsRawFd + 'static> Socket<S> {
         self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
     }
 
-    /// Accept a connection, as the type `T` of the standard library, within the limit of time for receives.
-    async fn accept<T: From<OwnedFd>>(&self) -> io::Result<(T, Address)> {
+    /// Until when an accept that begins now waits: as long as a receive may.
+    fn accept_end(&self) -> Deadline {
+        Deadline::after(self.0.modes.read_limit.get())
+    }
+
+    /// Accept a connection, as the type `T` of the standard library, and wait for it until `end`.
+    async fn accept<T: From<OwnedFd>>(&self, end: Deadline) -> io::Result<(T, Address)> {
         loop {
-            let end = Deadline::after(self.0.modes.read_limit.get());
             let (result, stopped) = within(&self.0.ring, end, RingError::WouldBlock, |ring| net::accept(ring, self, 0)).await;
             match stopped.tell(result) {
                 Ok((fd, peer)) => {
@@ -453,9 +476,9 @@ macro_rules! as_std {
     )*};
 }
 
-/// What every type has: `$name` around the type `$std`.
-macro_rules! socket {
-    ($name:ident, $std:ty, $address:ty) => {
+/// The way from and to the standard library, for a type that is nothing but its socket.
+macro_rules! plain {
+    ($name:ident, $std:ty) => {
         impl $name {
             /// Take over a socket of the standard library.
             pub fn from_std(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<Self> {
@@ -474,7 +497,14 @@ macro_rules! socket {
                 let shared = &self.0.0;
                 Ok(Self($crate::net::Socket::with(&shared.ring, shared.std.try_clone()?, shared.modes.clone())))
             }
+        }
+    };
+}
 
+/// What every type has: `$name` around the type `$std`.
+macro_rules! socket {
+    ($name:ident, $std:ty, $address:ty) => {
+        impl $name {
             /// Whether what would have to wait fails with `WouldBlock` instead, as in the standard library. Not what a socket needs to
             /// be used with a ring: nothing here blocks the thread.
             pub fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
@@ -598,7 +628,7 @@ macro_rules! stream {
     };
 }
 
-use {as_std, limited, socket, stream};
+use {as_std, limited, plain, socket, stream};
 
 #[cfg(test)]
 mod tests {

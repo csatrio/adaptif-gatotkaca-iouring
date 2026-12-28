@@ -11,7 +11,7 @@ use gk_ring_contracts::{
 };
 use gk_ring_core::{net::Address, ring::Handle};
 
-use super::{Socket, as_std, limited, socket};
+use super::{Socket, as_std, limited, plain, socket};
 
 /// A UDP socket: [`std::net::UdpSocket`] on a ring.
 ///
@@ -19,6 +19,7 @@ use super::{Socket, as_std, limited, socket};
 pub struct UdpSocket(Socket<std::net::UdpSocket>);
 
 socket!(UdpSocket, std::net::UdpSocket, SocketAddr);
+plain!(UdpSocket, std::net::UdpSocket);
 limited!(UdpSocket, std::net::UdpSocket, SocketAddr);
 
 impl UdpSocket {

@@ -377,6 +377,8 @@ fn settings(dice: &Dice) -> (GkRingBuilder, bool) {
         .full_queue_submits([1, 8][dice.roll(2)])
         .submit_all(dice.roll(2) == 0)
         .cancel_retry(Duration::from_millis(1))
+        .accept_multishot(dice.roll(2) == 0)
+        .accept_ahead(1 + dice.roll(4) as u32)
         .timer_slot(dice.roll(3) > 0)
         .timer_tick(Duration::from_micros([1000, 100, 7][dice.roll(3)]));
     let settings = match dice.roll(6) {

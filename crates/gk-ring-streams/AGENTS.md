@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-streams`
 
 Scope: `crates/gk-ring-streams/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q40 to Q44, and Q46.
+Decisions: `docs/QA.md` Q40 to Q44, Q46 and Q48.
 
 ## What the crate is
 The sockets of the standard library on the ring (`src/net/`), and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gk-ring-core`. `src/file.rs`: `read_file`, for files with an end.
@@ -32,11 +32,17 @@ both is the task. There is no executor.
   also ends what waits for one.
 - A time limit cancels with `Op::cancel` and takes the result; dropping the operation would lose what just came.
 - A socket for messages sends only through `send_message`: the kernel empties a message that waits.
+- `accept.rs`: a task in line is woken only once per place. So whoever leaves the line, in any way, calls `Feed::pass_on`: otherwise a connection waits
+  while a task sleeps. The multishot entry and ordinary accepts never run at the same time.
+- A file that the kernel accepted is an `OwnedFd` from its completion on, so that every way out closes it.
 - What the kernel notes for the open socket is in `Modes`, which `try_clone` shares.
 
 ## Tests
 A method of `net` gets a step in `tests/as_std/scenarios.rs`, which runs on the standard library and on ours (`SHOW=1` with `--nocapture` prints
-what each step saw). What only the ring can do wrong is in `tests/net.rs`.
+what each step saw). What only the ring can do wrong is in `tests/net.rs`, and for `accept_multishot` in
+`tests/accept.rs`, with a random test. Run it longer in a network of its own: its many TCP connections fill the table in which the kernel tracks them, and
+then new ones of the whole machine are dropped. `unshare -rn sh -c 'ip link set lo up; ACCEPT_SEEDS=1500 cargo test --offline --release -p
+gk-ring-streams --test accept every_connection'` (about 5 s).
 `tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
 run it longer after a change to `pool.rs` or `buffers.rs`: `STREAM_SEEDS=12000 cargo test --release -p gk-ring-streams --test storm`
 (about 50 s). `tests/net_storm.rs` is the same for `net` and for streams of many full buffers, with tasks that are polled only when they are
