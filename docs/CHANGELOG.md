@@ -6,7 +6,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ### Added
 - A Cargo workspace: `gk-ring-core`, and `gk-ring-bytes` for the buffers of `bytes`.
-- `gk-ring-contracts`: the interfaces between the crates, without dependencies.
+- `gk-ring-contracts`: the interfaces between the crates, without dependencies, and `GkRingBuilder`, which holds every setting.
 - `gk-ring-scheduler`: `Scheduler` drives a ring (submit, park, shutdown), with `Extension`.
 - `gk-ring-core`: the io_uring core of `monoio-gatotkaca-zc` as a library without an executor: `ring` with its operation trait and hooks,
   `buf`, and the features `fs` and `net`. It needs Linux 6.13 and depends on `io-uring` and `libc`.

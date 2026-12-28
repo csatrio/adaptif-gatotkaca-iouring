@@ -50,13 +50,9 @@ use std::{
 };
 
 pub use extension::Extension;
+pub use gk_ring_contracts::builder::{GkRingBuilder, TaskRun};
 use gk_ring_contracts::work::{Wait, Work, WorkQueue};
-use gk_ring_core::ring::{Builder, Handle, Ring};
-
-/// How long dropping a scheduler waits for the last completions of what it cancelled.
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
-/// The longest single sleep of that wait.
-const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
+use gk_ring_core::ring::{Handle, Ring};
 
 /// What the reaped completions leave to do, in the order they came.
 #[derive(Default)]
@@ -79,28 +75,30 @@ impl Pending {
 /// Whoever owns it runs the loop: poll the tasks that are ready, then [`submit`](Self::submit) if some are still ready,
 /// else [`park`](Self::park). Tasks are woken from inside these calls.
 ///
-/// Dropping it cancels what is in flight and waits up to two seconds for the kernel to finish. Tasks that wait are woken
+/// Dropping it cancels what is in flight and waits for the kernel to finish, for as long as
+/// the setting [`shutdown_wait`](GkRingBuilder#structfield.shutdown_wait) says. Tasks that wait are woken
 /// and find the result. Memory the kernel might still use after that is leaked.
 pub struct Scheduler<X: Extension = ()> {
     /// Closes itself when dropped, also after a panic in `Drop::drop`.
     ring: Ring,
     pending: Rc<Pending>,
+    settings: GkRingBuilder,
     /// Dropped after the ring, so it can own memory registered with it.
     extension: X,
 }
 
 impl Scheduler {
-    /// A ring with room for `entries` entries between two submits.
+    /// A ring with room for `entries` entries between two submits, and every other setting at its default.
     pub fn new(entries: u32) -> io::Result<Self> {
-        Self::build(Ring::builder().entries(entries), ())
+        Self::build(&GkRingBuilder::new().entries(entries), ())
     }
 }
 
 impl<X: Extension> Scheduler<X> {
     /// Build a ring and drive it with an extension; `()` is none.
-    pub fn build(ring: Builder, extension: X) -> io::Result<Self> {
+    pub fn build(settings: &GkRingBuilder, extension: X) -> io::Result<Self> {
         let pending = Rc::new(Pending::default());
-        let this = Self { ring: ring.build(pending.clone())?, pending, extension };
+        let this = Self { ring: Ring::build(settings, pending.clone())?, pending, settings: settings.clone(), extension };
         this.extension.attached(&this.ring)?;
         Ok(this)
     }
@@ -143,7 +141,7 @@ impl<X: Extension> Scheduler<X> {
         if !may_sleep {
             return self.submit_queued();
         }
-        let wait = self.extension.wait();
+        let wait = self.extension.wait(self.settings.wait);
         // Starting something in these hooks can have reaped completions.
         if !self.pending.is_empty() {
             return self.submit_queued();
@@ -173,17 +171,20 @@ impl<X: Extension> Scheduler<X> {
 
     /// Cancel what is in flight and wait for the kernel to be done with it.
     fn drain(&self) {
-        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        let GkRingBuilder { shutdown_wait, shutdown_poll, shutdown_error_pause, .. } = self.settings;
+        let start = Instant::now();
         loop {
             let left = self.ring.shut_down();
-            let finished = left == 0 || Instant::now() >= deadline;
+            // Not a point in time to end at: `Duration::MAX` from now is none.
+            let time_left = shutdown_wait.saturating_sub(start.elapsed());
+            let finished = left == 0 || time_left.is_zero();
             if finished {
                 // Messages to an inbox count as nothing in flight: this lets those that were sent come in. If it fails, they
                 // are lost with the ring.
                 let _ = self.ring.submit();
-            } else if self.ring.submit_and_wait(Wait::default(), Some(SHUTDOWN_POLL)).is_err() {
+            } else if self.ring.submit_and_wait(Wait::default(), Some(shutdown_poll.min(time_left))).is_err() {
                 // Not to spin on an error that stays.
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(shutdown_error_pause.min(time_left));
             }
             self.ring.reap();
             self.deliver();

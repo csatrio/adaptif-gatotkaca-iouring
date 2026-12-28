@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decision: `docs/QA.md` Q19.
+Decisions: `docs/QA.md` Q19 and Q21.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, how long to sleep, the queue of
@@ -29,3 +29,4 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 
 ## Tests
 `tests/driving.rs`: submit, park, shutdown (rows P4 to P7, P13, P15 to P17). `tests/extension.rs`: what an extension can do.
+`tests/settings.rs`: each setting of `GkRingBuilder` changes what it says.

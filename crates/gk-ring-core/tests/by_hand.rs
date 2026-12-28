@@ -12,7 +12,7 @@ use std::{
 };
 
 use common::{Hour, Nop, Read, Tracked, errno, pipe, poll_once};
-use gk_ring_core::ring::{Ring, SharedFd, Wait, Work, WorkQueue};
+use gk_ring_core::ring::{GkRingBuilder, Ring, SharedFd, TaskRun, Wait, Work, WorkQueue};
 
 /// Keeps the work in a list.
 #[derive(Default)]
@@ -33,7 +33,7 @@ impl List {
 
 fn ring() -> (Ring, Rc<List>) {
     let list = Rc::new(List::default());
-    (Ring::builder().entries(4).build(list.clone()).unwrap(), list)
+    (Ring::build(&GkRingBuilder::new().entries(4), list.clone()).unwrap(), list)
 }
 
 #[test]
@@ -80,4 +80,20 @@ fn dropping_a_ring_with_work_in_flight_frees_nothing() {
     drop(ring);
     drop(read);
     assert!(!freed.get(), "the kernel may still write to it");
+}
+
+#[test]
+fn only_a_deferred_completion_waits_to_be_asked_for() {
+    for (task_run, comes_by_itself) in [(TaskRun::Deferred, false), (TaskRun::Cooperative, true), (TaskRun::Immediate, true)] {
+        let ring = Ring::build(&GkRingBuilder::new().task_run(task_run), Rc::new(List::default())).unwrap();
+        let (reader, mut writer) = pipe();
+        let _read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), Vec::with_capacity(1)));
+        ring.submit().unwrap();
+        // The write makes the read complete, without a call into the ring.
+        std::io::Write::write_all(&mut writer, b"x").unwrap();
+        assert_eq!((ring.reap() == 1, ring.needs_submit()), (comes_by_itself, !comes_by_itself), "{task_run:?}");
+        ring.submit().unwrap();
+        ring.reap();
+        assert!(!ring.needs_submit());
+    }
 }

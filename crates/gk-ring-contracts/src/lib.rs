@@ -4,8 +4,10 @@
 //! - [`target`]: how an operation names its file.
 //! - [`completion`]: what the kernel answered, and who is told.
 //! - [`work`]: what completions leave to do, and where the ring puts it.
+//! - [`builder`]: every setting of a ring and of what drives it.
 
 pub mod buf;
+pub mod builder;
 pub mod completion;
 pub mod target;
 pub mod work;

@@ -2,6 +2,8 @@
 
 use std::{io, rc::Rc, task::Waker};
 
+#[cfg(doc)]
+use gk_ring_contracts::builder::GkRingBuilder;
 use gk_ring_contracts::work::Wait;
 use gk_ring_core::ring::Handle;
 
@@ -31,9 +33,9 @@ pub trait Extension {
         true
     }
 
-    /// How to sleep.
-    fn wait(&self) -> Wait {
-        Wait::default()
+    /// How to sleep. `configured` is the setting [`wait`](GkRingBuilder#structfield.wait); return it to keep that.
+    fn wait(&self, configured: Wait) -> Wait {
+        configured
     }
 
     /// `park` slept and is awake again; the completions are not looked at yet.
@@ -61,7 +63,8 @@ pub trait Extension {
 /// No extension.
 impl Extension for () {}
 
-/// Both extensions, the first one first. `wait` and `wake` can have only one answer: that of the first.
+/// Both extensions, the first one first. `wake` is only for the first. For `wait` the first has the last word: it is given the
+/// answer of the second.
 impl<A: Extension, B: Extension> Extension for (A, B) {
     fn attached(&self, ring: &Handle) -> io::Result<()> {
         self.0.attached(ring)?;
@@ -78,8 +81,8 @@ impl<A: Extension, B: Extension> Extension for (A, B) {
         self.0.before_sleep(ring) & self.1.before_sleep(ring)
     }
 
-    fn wait(&self) -> Wait {
-        self.0.wait()
+    fn wait(&self, configured: Wait) -> Wait {
+        self.0.wait(self.1.wait(configured))
     }
 
     fn after_wait(&self, ring: &Handle) {
@@ -115,8 +118,8 @@ impl<T: Extension + ?Sized> Extension for Rc<T> {
         (**self).before_sleep(ring)
     }
 
-    fn wait(&self) -> Wait {
-        (**self).wait()
+    fn wait(&self, configured: Wait) -> Wait {
+        (**self).wait(configured)
     }
 
     fn after_wait(&self, ring: &Handle) {

@@ -35,6 +35,13 @@ let file = fs::open(&ring, "data.bin", &fs::OpenOptions::new().read(true)).await
 let (result, buf) = fs::read_at(&ring, &file, Vec::with_capacity(4096), 0).await;
 ```
 
+Every size, time and limit is a setting, with a default (`GkRingBuilder` documents them), and one builder can make many rings:
+
+```rust
+let settings = GkRingBuilder::new().entries(4096).max_in_flight(100_000).shutdown_wait(Duration::from_secs(30));
+let ring = Scheduler::build(&settings, ())?;
+```
+
 A whole program, with the loop that drives the ring, is at the top of `crates/gk-ring-scheduler/src/lib.rs`.
 
 Developing it: [AGENTS.md](AGENTS.md). Documents: [docs/README.md](docs/README.md). Licence: MIT or Apache-2.0; see

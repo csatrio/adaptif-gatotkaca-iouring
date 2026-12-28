@@ -22,6 +22,7 @@ use std::{
 };
 
 pub use gk_ring_contracts::{
+    builder::{GkRingBuilder, TaskRun},
     completion::{Completion, Completions, Ends},
     target::{AsTarget, Target},
     work::{Wait, Work, WorkQueue},
@@ -41,9 +42,6 @@ pub use self::{
     slots::Token,
 };
 
-/// How often a full queue is submitted before starting an operation gives up.
-const PUSH_RETRIES: usize = 8;
-
 /// What the ring and its handles share.
 struct Shared {
     /// Never borrowed while code of a caller runs, except in [`Handle::with_submitter`].
@@ -58,6 +56,8 @@ struct Core {
     /// The ring is shut down: nothing new is started.
     closing: bool,
     slots: Slots,
+    /// How often a full queue is submitted before starting an operation gives up.
+    full_queue_submits: u32,
     /// Takes what the reaped completions leave to do, in the order they came.
     queue: Rc<dyn WorkQueue>,
 }
@@ -110,7 +110,8 @@ impl Core {
     /// # Safety
     /// As for [`Handle::start_entries`]; the slot their `user_data` names must exist.
     unsafe fn push(&mut self, entries: &[Entry]) -> io::Result<()> {
-        for _ in 0..PUSH_RETRIES {
+        let mut submits = self.full_queue_submits;
+        loop {
             let mut queue = self.uring()?.submission();
             // SAFETY: the caller's promise.
             if unsafe { queue.push_multiple(entries) }.is_ok() {
@@ -120,9 +121,12 @@ impl Core {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "more entries than the submission queue holds"));
             }
             drop(queue);
+            if submits == 0 {
+                return Err(io::Error::from_raw_os_error(libc::EBUSY));
+            }
+            submits -= 1;
             self.flush()?;
         }
-        Err(io::Error::from_raw_os_error(libc::EBUSY))
     }
 
     /// Whether something new can be started.
@@ -283,51 +287,6 @@ impl fmt::Debug for Handle {
     }
 }
 
-/// How to build a [`Ring`].
-#[derive(Clone, Debug)]
-pub struct Builder {
-    entries: u32,
-    completions: Option<u32>,
-}
-
-impl Builder {
-    /// The size of the submission queue: how many entries fit between two submits. 1024 unless set.
-    pub fn entries(mut self, entries: u32) -> Self {
-        self.entries = entries;
-        self
-    }
-
-    /// The size of the completion queue. Twice the submission queue unless set.
-    pub fn completions(mut self, completions: u32) -> Self {
-        self.completions = Some(completions);
-        self
-    }
-
-    /// Build the ring. It belongs to this thread. What completions leave to do goes to `queue`.
-    pub fn build(self, queue: Rc<dyn WorkQueue>) -> io::Result<Ring> {
-        let mut builder = IoUring::builder();
-        builder.setup_single_issuer().setup_defer_taskrun().setup_taskrun_flag().setup_submit_all();
-        if let Some(completions) = self.completions {
-            builder.setup_cqsize(completions);
-        }
-        let uring = builder.build(self.entries)?;
-        let params = uring.params();
-        let needed = [
-            params.is_feature_nodrop(),
-            params.is_feature_submit_stable(),
-            params.is_feature_ext_arg(),
-            params.is_feature_skip_cqe_on_success(),
-            params.is_feature_min_timeout(),
-        ];
-        if needed.contains(&false) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel's io_uring is too old: Linux 6.13 or newer is needed"));
-        }
-        let fd = Cell::new(uring.as_raw_fd());
-        let core = RefCell::new(Core { uring: Some(uring), closing: false, slots: Slots::default(), queue });
-        Ok(Ring { handle: Handle { shared: Rc::new(Shared { core, fd }) } })
-    }
-}
-
 /// An io_uring ring: what drives it. It derefs to the [`Handle`] that starts operations.
 ///
 /// It decides nothing: when to enter the kernel, how long to sleep, when the work of completions is done and how long to wait
@@ -341,9 +300,44 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// Choose the sizes.
-    pub fn builder() -> Builder {
-        Builder { entries: 1024, completions: None }
+    /// Build a ring. It belongs to this thread. What completions leave to do goes to `queue`.
+    pub fn build(settings: &GkRingBuilder, queue: Rc<dyn WorkQueue>) -> io::Result<Self> {
+        let slots = Slots::new(settings.max_in_flight)?;
+        let mut builder = IoUring::builder();
+        // Not a setting: a ring cannot leave its thread.
+        builder.setup_single_issuer();
+        // `needs_submit` reads the flag that `setup_taskrun_flag` asks for.
+        match settings.task_run {
+            TaskRun::Deferred => {
+                builder.setup_defer_taskrun().setup_taskrun_flag();
+            }
+            TaskRun::Cooperative => {
+                builder.setup_coop_taskrun().setup_taskrun_flag();
+            }
+            TaskRun::Immediate => {}
+        }
+        if settings.submit_all {
+            builder.setup_submit_all();
+        }
+        if let Some(completions) = settings.completions {
+            builder.setup_cqsize(completions);
+        }
+        let uring = builder.build(settings.entries)?;
+        let params = uring.params();
+        let needed = [
+            params.is_feature_nodrop(),
+            params.is_feature_submit_stable(),
+            params.is_feature_ext_arg(),
+            params.is_feature_skip_cqe_on_success(),
+            params.is_feature_min_timeout(),
+        ];
+        if needed.contains(&false) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel's io_uring is too old: Linux 6.13 or newer is needed"));
+        }
+        let fd = Cell::new(uring.as_raw_fd());
+        let full_queue_submits = settings.full_queue_submits;
+        let core = RefCell::new(Core { uring: Some(uring), closing: false, slots, full_queue_submits, queue });
+        Ok(Self { handle: Handle { shared: Rc::new(Shared { core, fd }) } })
     }
 
     /// Whether there is a reason to enter the kernel: entries are queued, or it holds completions back.

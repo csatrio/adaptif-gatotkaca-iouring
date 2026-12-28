@@ -1,0 +1,104 @@
+//! Every setting of a ring and of what drives it, with its default. No other place of these crates decides such a value.
+
+use std::time::Duration;
+
+use crate::work::Wait;
+
+/// The settings of a ring. `Ring::build` of `gk-ring-core` and `Scheduler::build` of `gk-ring-scheduler` take it, and so can a
+/// scheduler of your own: the fields are public. Each has a setter of the same name. One can build many rings.
+///
+/// ```
+/// use std::time::Duration;
+/// use gk_ring_contracts::builder::GkRingBuilder;
+///
+/// let settings = GkRingBuilder::new().entries(256).max_in_flight(10_000).shutdown_wait(Duration::from_secs(30));
+/// assert_eq!((settings.entries, settings.max_in_flight), (256, Some(10_000)));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GkRingBuilder {
+    /// The size of the submission queue: how many entries fit between two submits. The kernel rounds it up to a power of two.
+    /// Default: 1024.
+    pub entries: u32,
+    /// The size of the completion queue. Default: `None`, which is twice the submission queue.
+    pub completions: Option<u32>,
+    /// When the kernel finishes the work of completions. Default: [`TaskRun::Deferred`].
+    pub task_run: TaskRun,
+    /// Whether the kernel goes on with the entries behind one that it refuses. If not, they go with the next submit.
+    /// Default: true.
+    pub submit_all: bool,
+    /// How many operations, started groups of entries and inboxes can be open at once. One more is refused with `OutOfMemory`.
+    /// Default: `None`, which is as many as there are ids for: 2^24. It cannot be more, nor zero.
+    pub max_in_flight: Option<u32>,
+    /// How often a full submission queue is submitted to make room for an operation, before that ends with `EBUSY`. Zero: starting
+    /// an operation never enters the kernel. Default: 8.
+    pub full_queue_submits: u32,
+    /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
+    pub wait: Wait,
+    /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
+    /// `Duration::MAX`: as long as it takes. Default: 2 s.
+    pub shutdown_wait: Duration,
+    /// The longest single sleep of that wait. After it, what could not be cancelled is tried again. Default: 10 ms.
+    pub shutdown_poll: Duration,
+    /// The pause of that wait after an error of the kernel, so as not to spin on one that stays. Default: 1 ms.
+    pub shutdown_error_pause: Duration,
+}
+
+impl Default for GkRingBuilder {
+    fn default() -> Self {
+        Self {
+            entries: 1024,
+            completions: None,
+            task_run: TaskRun::Deferred,
+            submit_all: true,
+            max_in_flight: None,
+            full_queue_submits: 8,
+            wait: Wait::default(),
+            shutdown_wait: Duration::from_secs(2),
+            shutdown_poll: Duration::from_millis(10),
+            shutdown_error_pause: Duration::from_millis(1),
+        }
+    }
+}
+
+macro_rules! setters {
+    ($($name:ident: $ty:ty),* $(,)?) => {$(
+        #[doc = concat!("Set the field [`", stringify!($name), "`](#structfield.", stringify!($name), ").")]
+        #[must_use]
+        pub fn $name(mut self, $name: $ty) -> Self {
+            self.$name = $name.into();
+            self
+        }
+    )*};
+}
+
+impl GkRingBuilder {
+    /// The defaults.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    setters! {
+        entries: u32,
+        completions: u32,
+        task_run: TaskRun,
+        submit_all: bool,
+        max_in_flight: u32,
+        full_queue_submits: u32,
+        wait: Wait,
+        shutdown_wait: Duration,
+        shutdown_poll: Duration,
+        shutdown_error_pause: Duration,
+    }
+}
+
+/// When the kernel finishes the work of completions, which it does on the thread of the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskRun {
+    /// When the thread asks for completions (`IORING_SETUP_DEFER_TASKRUN`). The least interruption.
+    Deferred,
+    /// At the next system call of the thread, whichever it is (`IORING_SETUP_COOP_TASKRUN`).
+    Cooperative,
+    /// At once: the kernel interrupts the thread. Completions are there without a system call, at the cost of the rest.
+    Immediate,
+}

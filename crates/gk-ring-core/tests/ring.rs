@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::ring::{Handle, Ring, SharedFd};
+use gk_ring_core::ring::{GkRingBuilder, Handle, SharedFd};
 use gk_ring_scheduler::Scheduler;
 
 #[test]
@@ -31,7 +31,7 @@ fn p1_an_operation_reaches_the_kernel_when_the_ring_is_driven() {
 
 #[test]
 fn p2_p3_more_operations_than_the_queues_hold_all_complete() {
-    let ring = Scheduler::build(Ring::builder().entries(4).completions(8), ()).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).completions(8), ()).unwrap();
     let ops: Vec<_> = (0..500).map(|_| ring.start(Nop)).collect();
     block_on(&ring, async {
         for op in ops {

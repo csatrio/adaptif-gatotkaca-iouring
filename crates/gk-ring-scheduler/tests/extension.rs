@@ -18,6 +18,7 @@ use std::{
 
 use common::*;
 use gk_ring_contracts::{
+    builder::GkRingBuilder,
     completion::{Completion, Completions, Ends},
     target::{AsTarget, Target},
     work::Wait,
@@ -102,7 +103,7 @@ impl Drop for Buffers {
 
 #[test]
 fn multishot_receive_into_provided_buffers() {
-    let ring = Scheduler::build(Ring::builder().entries(8), Buffers::new()).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Buffers::new()).unwrap();
     let (mut client, server) = tcp_pair();
     let entry = opcode::RecvMulti::new(Fd(server.as_raw_fd()), 7).build();
     let owner = Log::new(server);
@@ -143,7 +144,7 @@ impl Extension for Registered {
 
 #[test]
 fn registered_files_and_buffers() {
-    let ring = Scheduler::build(Ring::builder().entries(8), Registered(RefCell::new(Box::new([0; 64])))).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Registered(RefCell::new(Box::new([0; 64])))).unwrap();
     let (reader, mut writer) = pipe();
     ring.with_submitter(|submitter| submitter.register_files(&[reader.as_raw_fd()])).unwrap().unwrap();
     writer.write_all(b"fixed").unwrap();
@@ -213,7 +214,7 @@ impl Extension for Remote {
 
 #[test]
 fn wake_from_another_thread() {
-    let ring = Scheduler::build(Ring::builder().entries(8), Remote::new()).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Remote::new()).unwrap();
     let shared = ring.extension().shared.clone();
     // The task shares only a flag with the thread, never the ring.
     let done = Arc::new(Flag::default());
@@ -264,7 +265,7 @@ impl Extension for Steps {
         !self.busy.get()
     }
 
-    fn wait(&self) -> Wait {
+    fn wait(&self, _configured: Wait) -> Wait {
         self.wait.get()
     }
 
@@ -292,7 +293,7 @@ impl Extension for Steps {
 fn an_extension_is_called_at_each_step() {
     let steps = Rc::new(Steps::default());
     let dynamic: Rc<dyn Extension> = steps.clone();
-    let ring = Scheduler::build(Ring::builder().entries(8), (dynamic, Steps::default())).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), (dynamic, Steps::default())).unwrap();
     let mut nop = ring.start(Nop);
     assert!(poll_once(&mut nop).is_pending());
     ring.park().unwrap();
@@ -310,7 +311,7 @@ fn an_extension_is_called_at_each_step() {
 
 #[test]
 fn an_extension_shapes_the_wait() {
-    let ring = Scheduler::build(Ring::builder().entries(8), Steps::default()).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Steps::default()).unwrap();
     ring.extension().wait.set(Wait { completions: 2, at_most: Duration::from_millis(50) });
     let timed_park = || {
         let start = Instant::now();
@@ -333,7 +334,7 @@ impl Extension for StartsInWait {
         Ok(())
     }
 
-    fn wait(&self) -> Wait {
+    fn wait(&self, _configured: Wait) -> Wait {
         drop(self.0.borrow().as_ref().unwrap().start(Nop));
         Wait::default()
     }
@@ -341,12 +342,12 @@ impl Extension for StartsInWait {
 
 #[test]
 fn an_extension_may_use_the_ring_when_asked_how_to_wait() {
-    let ring = Scheduler::build(Ring::builder().entries(8), StartsInWait::default()).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), StartsInWait::default()).unwrap();
     // Nothing else is in flight.
     ring.park_timeout(Duration::from_secs(5)).unwrap();
 }
 
 #[test]
 fn no_extension_costs_no_space() {
-    assert_eq!(size_of::<Scheduler>(), size_of::<(Ring, Rc<()>)>());
+    assert_eq!(size_of::<Scheduler>(), size_of::<(Ring, Rc<()>, GkRingBuilder)>());
 }

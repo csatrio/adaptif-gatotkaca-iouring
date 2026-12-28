@@ -14,7 +14,7 @@
 //! ```
 //! # #[cfg(feature = "fs")] {
 //! use std::{cell::RefCell, pin::Pin, rc::Rc, task::{Context, Poll, Waker}};
-//! use gk_ring_core::{fs, ring::{Ring, Wait, Work, WorkQueue}};
+//! use gk_ring_core::{fs, ring::{GkRingBuilder, Ring, Wait, Work, WorkQueue}};
 //!
 //! /// Keeps what completions leave to do.
 //! #[derive(Default)]
@@ -27,7 +27,7 @@
 //! }
 //!
 //! let later = Rc::new(Later::default());
-//! let ring = Ring::builder().build(later.clone())?;
+//! let ring = Ring::build(&GkRingBuilder::new(), later.clone())?;
 //! let mut open = fs::open(&ring, "Cargo.toml", &fs::OpenOptions::new().read(true));
 //! ring.submit_and_wait(Wait::default(), None)?;
 //! ring.reap();

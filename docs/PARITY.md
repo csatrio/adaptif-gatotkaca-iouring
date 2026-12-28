@@ -52,12 +52,12 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 | P13 | Wakers, drops and handlers run while the ring's state is not borrowed, so they may use the ring. | `run_deferred` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p13 |
 | P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | ported | `tests/hooks.rs` p14; one queue, by reading `Scheduler::deliver` |
 | P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `crates/gk-ring-scheduler/tests/driving.rs` p15; the source loses it (G2), run on its own |
-| P16 | Dropping the ring cancels what is in flight and waits up to 2 s for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
+| P16 | Dropping the ring cancels what is in flight and waits up to 2 s (a setting) for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `crates/gk-ring-scheduler/tests/driving.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
 | P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `crates/gk-ring-scheduler/tests/driving.rs` p17 |
 | P18 | The 10 s wait for marked writes at shutdown. | `SHUTDOWN_FINISH_WAIT` | drop: only the staged file writes used it | dropped | |
-| P19 | Setup: `SINGLE_ISSUER`, `DEFER_TASKRUN`, `TASKRUN_FLAG`; 1024 entries. | `builder.rs`, `DEFAULT_ENTRIES` | same | ported | by reading, `Builder` |
-| P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it. | not set | change | ported | by reading, `Builder` |
-| P21 | Completion queue size: the kernel's default (twice the entries) unless set. | `builder.rs` (a larger minimum) | change | ported | by reading, `Builder` |
+| P19 | Setup: `SINGLE_ISSUER`, `DEFER_TASKRUN`, `TASKRUN_FLAG`; 1024 entries. The size, and when completions are finished, are settings (Q21). | `builder.rs`, `DEFAULT_ENTRIES` | same | ported | `tests/by_hand.rs`, `crates/gk-ring-scheduler/tests/settings.rs` |
+| P20 | Setup: `SUBMIT_ALL`, so one bad entry does not stop the ones after it, unless set otherwise. | not set | change | ported | `crates/gk-ring-scheduler/tests/settings.rs` |
+| P21 | Completion queue size: the kernel's default (twice the entries) unless set. | `builder.rs` (a larger minimum) | change | ported | by reading, `Ring::build` |
 | P22 | A kernel without the needed features is refused with `Unsupported`. | `check_min_kernel` | same | ported | by reading: no older kernel at hand |
 | P23 | Registered ring fd, bounded drain, batching wait, submit batch, `SQPOLL`, `IOPOLL`, counters. | `EnterConfig`, `DriverStats` | drop: R8 | dropped | |
 | P24 | A stale handle to a finished operation reaches nothing. | none: slot numbers are reused | change: the number carries a generation | ported | unit tests of `src/ring/slots.rs` |

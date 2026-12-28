@@ -133,6 +133,9 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   core.
 - What crosses crates goes in `gk-ring-contracts`, which has no dependencies of any kind (Q20, the user's rule). `just
   check` refuses one.
+- No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be
+  another is a field of `GkRingBuilder`, with its default there only and a test in `gk-ring-scheduler/tests/settings.rs`.
+  A constant stays in the code if another value would be wrong, and its comment says why.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

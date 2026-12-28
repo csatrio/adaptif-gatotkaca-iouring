@@ -133,6 +133,7 @@ struct RawAddress {
     len: libc::socklen_t,
 }
 
+/// Where the kernel expects the path in a `sockaddr_un`.
 const UNIX_PATH_OFFSET: usize = mem::offset_of!(libc::sockaddr_un, sun_path);
 
 impl RawAddress {

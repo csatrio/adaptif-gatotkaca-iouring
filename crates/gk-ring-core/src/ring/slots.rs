@@ -1,7 +1,7 @@
 //! The table of what is in flight, and what each completion means for it. No I/O and no foreign code: whatever may run code
 //! of a caller (a waker, an owner, dropped data) is handed out as [`Work`], to be run once the table is not borrowed.
 
-use std::{rc::Rc, task::Waker};
+use std::{io, rc::Rc, task::Waker};
 
 use gk_ring_contracts::{
     completion::{Completion, Completions, Ends, F_MORE, more},
@@ -12,8 +12,9 @@ use gk_ring_contracts::{
 // A slot and generation are used together only once: a late completion or an old token never names something newer.
 const GENERATION_SHIFT: u32 = 24;
 const ENTRY_SHIFT: u32 = 56;
-const MAX_SLOTS: usize = 1 << GENERATION_SHIFT;
-/// The most entries that can be started together.
+/// As many as there are numbers for.
+const MAX_SLOTS: u32 = 1 << GENERATION_SHIFT;
+/// The most entries that can be started together: the last number is that of `IGNORED`.
 pub(super) const MAX_ENTRIES: usize = 127;
 /// The `user_data` of an entry whose completion nobody looks at.
 pub(super) const IGNORED: u64 = u64::MAX;
@@ -37,7 +38,7 @@ fn token(index: u32, generation: u32) -> Token {
 
 /// The index of the slot `user_data` names.
 fn index(user_data: u64) -> u32 {
-    user_data as u32 % MAX_SLOTS as u32
+    user_data as u32 % MAX_SLOTS
 }
 
 /// The `user_data` of entry number `entry` of `token`.
@@ -99,21 +100,33 @@ pub(super) enum Dropped {
     Lost(Box<dyn Abandoned>),
 }
 
-#[derive(Default)]
 pub(super) struct Slots {
     slots: Vec<Slot>,
     free: Vec<u32>,
+    /// How many slots are neither in use nor free, because their generations are used up.
+    retired: usize,
+    /// How many may be in use at once.
+    limit: usize,
 }
 
 impl Slots {
+    /// A table for at most `limit` at once; `None` for as many as there are numbers for.
+    pub(super) fn new(limit: Option<u32>) -> io::Result<Self> {
+        let limit = limit.unwrap_or(MAX_SLOTS);
+        if !(1..=MAX_SLOTS).contains(&limit) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "max_in_flight must be between 1 and 2^24"));
+        }
+        Ok(Self { slots: Vec::new(), free: Vec::new(), retired: 0, limit: limit as usize })
+    }
+
     /// Whether something can be inserted. Asked first, so that a refused owner is still the caller's.
     pub(super) fn has_room(&self) -> bool {
-        !self.free.is_empty() || self.slots.len() < MAX_SLOTS
+        self.slots.len() - self.free.len() - self.retired < self.limit && (!self.free.is_empty() || self.slots.len() < MAX_SLOTS as usize)
     }
 
     fn insert(&mut self, state: State) -> Token {
         let index = self.free.pop().unwrap_or_else(|| {
-            assert!(self.slots.len() < MAX_SLOTS, "`has_room` was not asked");
+            assert!(self.slots.len() < MAX_SLOTS as usize, "`has_room` was not asked");
             self.slots.push(Slot { generation: 0, cancelled: false, state: State::Free });
             self.slots.len() as u32 - 1
         });
@@ -156,6 +169,8 @@ impl Slots {
         if let Some(next) = slot.generation.checked_add(1) {
             slot.generation = next;
             self.free.push(index);
+        } else {
+            self.retired += 1;
         }
         std::mem::replace(&mut slot.state, State::Free)
     }
@@ -368,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_result_is_handed_out_once_and_wakes_the_last_task_that_asked() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let token = slots.insert_operation(true);
         let (first, second) = (Arc::new(Count::default()), Arc::new(Count::default()));
         let (a, b) = (Waker::from(first.clone()), Waker::from(second.clone()));
@@ -390,7 +405,7 @@ mod tests {
 
     #[test]
     fn the_first_result_counts_and_the_last_completion_ends() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let token = slots.insert_operation(true);
         assert!(slots.complete(token.0, 100, MORE).is_none());
         assert!(matches!(slots.poll(token, Waker::noop()), Polled::NeedsWaker));
@@ -400,7 +415,7 @@ mod tests {
 
     #[test]
     fn dropped_data_lives_until_the_last_completion() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let token = slots.insert_operation(true);
         let (boxed, discarded, alive) = data();
         assert!(matches!(slots.abandon(token, boxed), Dropped::Kept { waker: None, cancel: true }));
@@ -412,7 +427,7 @@ mod tests {
 
     #[test]
     fn dropping_says_when_a_cancel_makes_sense() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let never = slots.insert_operation(false);
         assert!(matches!(slots.abandon(never, data().0), Dropped::Kept { cancel: false, .. }));
         let half = slots.insert_operation(true);
@@ -427,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_stale_token_reaches_nothing() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let old = slots.insert_operation(true);
         assert!(slots.complete(old.0, 1, 0).is_none());
         assert!(matches!(slots.poll(old, Waker::noop()), Polled::Ready(1, 0)));
@@ -441,7 +456,7 @@ mod tests {
 
     #[test]
     fn an_owner_hears_of_every_completion_and_of_the_last_one() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let log = Rc::new(Log::default());
         let token = slots.insert_owned(log.clone(), 2, Ends::Each);
         for (entry, res, flags) in [(0, 1, MORE), (1, 2, 0), (0, 3, MORE), (0, 4, 0)] {
@@ -454,7 +469,7 @@ mod tests {
 
     #[test]
     fn a_quiet_chain_ends_with_its_one_completion() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let log = Rc::new(Log::default());
         let token = slots.insert_owned(log.clone(), 3, Ends::Once);
         assert_eq!(slots.cancel_count(token), 3);
@@ -465,7 +480,7 @@ mod tests {
 
     #[test]
     fn an_inbox_stays_open_until_it_is_closed() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let log = Rc::new(Log::default());
         let token = slots.insert_inbox(log.clone());
         run(slots.complete(token.0, 1, 0));
@@ -478,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_late_message_to_a_closed_inbox_never_completes_an_operation() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let inbox = slots.insert_inbox(Rc::new(Log::default()));
         drop(slots.close_inbox(inbox));
         // Where a generation of 24 bits would be that of the inbox again, and where one of 32 bits ends.
@@ -494,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_slot_is_given_up_when_its_generations_are_used_up() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         slots.insert_operation(true);
         slots.slots[0].generation = u32::MAX;
         let last = token(0, u32::MAX);
@@ -508,11 +523,30 @@ mod tests {
         assert_eq!(slots.in_flight(), (1, vec![next]));
     }
 
+    #[test]
+    fn the_limit_counts_what_is_open_and_not_what_was_given_up() {
+        let mut slots = Slots::new(Some(2)).unwrap();
+        for _ in 0..5 {
+            let (a, b) = (slots.insert_operation(true), slots.insert_inbox(Rc::new(Log::default())));
+            assert!(!slots.has_room());
+            slots.withdraw(a);
+            assert!(slots.has_room());
+            drop(slots.close_inbox(b));
+            // The next use of each slot is its last one.
+            slots.slots.iter_mut().for_each(|slot| slot.generation = u32::MAX);
+        }
+        assert!(slots.retired >= 2);
+        for wrong in [0, MAX_SLOTS + 1] {
+            assert_eq!(Slots::new(Some(wrong)).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(Slots::new(Some(MAX_SLOTS)).is_ok());
+    }
+
     // Leaks on purpose, which miri reports.
     #[cfg_attr(miri, ignore)]
     #[test]
     fn closing_never_frees_what_the_kernel_may_use() {
-        let mut slots = Slots::default();
+        let mut slots = Slots::new(None).unwrap();
         let log = Rc::new(Log::default());
         let running = slots.insert_operation(true);
         let (dropped, owned) = (slots.insert_operation(true), slots.insert_owned(log.clone(), 1, Ends::Each));

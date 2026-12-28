@@ -19,7 +19,8 @@ there is no executor and no global state.
 | `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it; `Wait` |
-| `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told; `Builder` |
+| `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun` |
+| `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, runs under miri; `Token` |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
@@ -53,6 +54,12 @@ there is no executor and no global state.
 `gk-ring-core/tests/hooks.rs` and `gk-ring-scheduler/tests/extension.rs` build each of these features in small, and
 `gk-ring-core/tests/by_hand.rs` drives a ring without the scheduler.
 
+## Settings
+
+`GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes, `task_run`,
+`submit_all`, `max_in_flight` and `full_queue_submits`. `Scheduler::build` passes it on and keeps a copy for `wait` and the
+`shutdown_*` times. An `Extension` is given the configured `wait` and may answer another.
+
 ## Speed
 
 All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each number is the median of its rounds.
@@ -64,6 +71,8 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   alternating runs of 9 rounds of 320,000).
 - The scheduler as a crate of its own, behind `WorkQueue`: a NOP that leaves a waker took 151 ns against 149 before, an empty
   read the same (439 against 445, the ranges overlap; six alternating runs).
+- The settings, read from the ring instead of compiled in, and the limit in flight: the same NOP took 148 ns against 146 (six
+  alternating runs of 9 rounds of 320,000).
 
 ## Invariants
 
@@ -76,5 +85,6 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - The work of completions is done only by the scheduler, never by a `Handle`. So nothing nests, and the order is the kernel's.
 - An id is never used twice, so a late cancel, an old `Token` or a late message reaches nothing. The id is the slot (24 bits)
   and its generation (32 bits), and travels whole in `user_data`. A slot whose generations are used up is retired. At most
-  2^24 operations, owners and inboxes are open at once; after that, starting one is an error.
+  2^24 operations, owners and inboxes are open at once, or `max_in_flight`; after that, starting one is an error. The limit
+  counts what is open: a retired slot does not use it up.
 - The extension is dropped after the ring is closed, so it can own memory registered with the kernel.

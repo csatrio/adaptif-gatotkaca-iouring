@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9 to Q11, Q18, Q19. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9 to Q11, Q18, Q19, Q21. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -14,14 +14,14 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
   of things to do breaks the rule just as much.
 - A method of `Ring` does one step and returns. No loop that waits, no deadline, no `thread::sleep`.
 - `submit` and `push` do loop, but only to make room: while the kernel refuses entries, completions are reaped. Without it an
-  operation could not be started.
+  operation could not be started. How often is the setting `full_queue_submits`.
 - `gk-ring-scheduler` is a dev-dependency, to drive the ring in the tests, and never more.
 
 ## Dependencies
 `gk-ring-contracts`, `io-uring`, `libc`. Another is the user's decision (Q8).
 
 ## Layout
-- `src/ring/`: `mod.rs` (`Ring`, `Handle`, `Builder`), `op.rs`, `slots.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
+- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `slots.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
 - A new operation goes in `fs` or `net` if it is basic (Q3, Q4); an advanced feature gets a crate of its own on the hooks.
 - `fs` and `net` use only what another crate could: the public trait, never the inside of `ring`.
 
