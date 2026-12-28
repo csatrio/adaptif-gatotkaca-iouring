@@ -48,7 +48,7 @@ source; none has been run yet.
 | P11 | A close is never cancelled. | `Close::SKIP_CANCEL` | same | ported | `tests/ring.rs` p11 |
 | P12 | An fd delivered to an operation nobody waits for is closed. | `MaybeFd` | same, through the trait's `discard` | ported | unit tests of `src/ring/slots.rs` |
 | P13 | Wakers, drops and handlers run while the ring's state is not borrowed, so they may use the ring. | `run_deferred` | same | ported | `tests/ring.rs` p13 |
-| P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | open | |
+| P14 | Completions of one owner are delivered in the order they were posted, always. | `run_deferred`, "best effort" | change: guaranteed | ported | `tests/hooks.rs` p14; one queue, by reading `Ring::deliver` |
 | P15 | A panic in a waker or handler loses no other wake or completion. | `run_deferred` | change: G2 | ported | `tests/ring.rs` p15 |
 | P16 | Dropping the ring cancels what is in flight and waits up to 2 s for the last completions; memory the kernel may still use after that is leaked, never freed. | `shutdown`, `final_drain` | same | ported | `tests/ring.rs` p16, unit tests of `src/ring/slots.rs` (the leak) |
 | P17 | Dropping the ring wakes the waiting tasks; their operations end with their real result, or `ECANCELED`. | `shutdown` | change: the source drops its own tasks instead; there is no executor here | ported | `tests/ring.rs` p17 |
