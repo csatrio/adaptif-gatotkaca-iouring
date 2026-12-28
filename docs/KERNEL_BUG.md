@@ -97,7 +97,7 @@ Why some are right:
   is so for every pair, and for `SOCK_SEQPACKET`, whose sockets are always connected both ways. So a test with one socket pair does not show
   the bug.
 - **`POLL_FIRST`.** It waits before the first attempt. On a connected socket the poll looks at the queue of the peer. Without a connection it
-  cannot, says at once that there is room, and the attempt fails as before.
+  cannot: unless the sender's own buffer is more than half full, it says at once that there is room, and the attempt fails as before.
 
 Not tested: UDP and other protocols. By reading, UDP reserves memory before it copies. Any other `sendmsg` that returns `-EAGAIN` after it took
 data from the iterator would lose it in the same way.
@@ -111,9 +111,11 @@ gcc -Wall -O2 -o unix-dgram-empty unix-dgram-empty.c && ./unix-dgram-empty
 ```
 
 One sender with a large send buffer fills the queue of the receiver. Then the message is submitted, and has to wait. Then the receiver takes
-messages until the send is done, and the last one is looked at. The sender's buffer has to hold a whole queue: with `net.core.wmem_max` at its
-usual 212992 it holds 684 of these messages, enough for `max_dgram_qlen` at 512. If the program shows about as many messages for `SEND` as for
-"only the sender's own buffer is full", the limit is too low for this test.
+messages until the send is done, and the last one is looked at. The sender's buffer has to hold a whole queue. Here `net.core.wmem_max` was raised, so
+the program got the 1 MiB it asked for. The 212992 that is usual elsewhere is enough too. A run that asked for only that much differed in two
+points: a socket pair took 555 messages, and `POLL_FIRST` without a connection came out right. By reading, that is because the sender's own
+buffer was then more than half full with what it had queued, so the poll did wait. A sender that did not fill the queue itself has no such luck.
+If `SEND` shows about as many messages as "only the sender's own buffer is full", the limit is too low for this test.
 
 ```c
 /*
