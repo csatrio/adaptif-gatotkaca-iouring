@@ -45,7 +45,7 @@ pub use self::{
     slots::Token,
 };
 use self::{
-    slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, entry_user_data},
+    slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, cancel_user_data, entry_user_data},
     uring::Uring,
 };
 
@@ -98,8 +98,10 @@ impl Core {
         let mut count = 0;
         for cqe in uring.completion() {
             count += 1;
-            if let Reaped::Work(work) = self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()) {
-                queue.push(work);
+            match self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()) {
+                Reaped::Work(work) => queue.push(work),
+                Reaped::Cancel(id) => queue.cancel_later(id),
+                Reaped::Nothing | Reaped::Empty => {}
             }
         }
         count
@@ -144,8 +146,9 @@ impl Core {
         }
         let mut queue = Self::room(self.uring()?, entries.into())?;
         for entry in 0..entries {
-            // The answer is of no use: the cancelled entry has its own completion.
-            let cancel = opcode::AsyncCancel::new(entry_user_data(token, entry.into())).build().user_data(IGNORED);
+            // One answer is enough to know whether to ask again: that for the last entry, which a chain begins last.
+            let answer = if entry + 1 == entries { cancel_user_data(token) } else { IGNORED };
+            let cancel = opcode::AsyncCancel::new(entry_user_data(token, entry.into())).build().user_data(answer);
             // SAFETY: a cancel points to no memory.
             unsafe { queue.push(&cancel) }.map_err(|_| RingError::QueueFull)?;
         }
@@ -314,6 +317,9 @@ impl Handle {
     /// set here. `owner` is kept until the last completion that `ends` tells of. On an error nothing was started: `InvalidInput` is for
     /// more entries than the submission queue holds, the others are those of [`RingError`].
     ///
+    /// Do not set `IO_DRAIN`: the kernel holds back everything that is queued behind such an entry until its turn comes, and so the
+    /// cancels. Until then nothing on the ring can be cancelled.
+    ///
     /// # Safety
     /// - Every pointer in the entries must stay valid until the last completion, for as long as `owner` lives, also if it
     ///   is leaked.
@@ -327,6 +333,9 @@ impl Handle {
     }
 
     /// Ask the kernel to stop what `token` names. Its last completion still comes, often with `ECANCELED`.
+    ///
+    /// Between two entries of a chain the kernel finds nothing to stop, and goes on with the next. A scheduler is told
+    /// ([`WorkQueue::cancel_later`]) and asks again until it worked. An error means that nothing was asked, for want of room in the queue.
     pub fn cancel(&self, token: Token) -> io::Result<()> {
         self.shared.cancel(token)
     }
@@ -546,16 +555,25 @@ impl Ring {
         left
     }
 
-    /// Close the ring, as dropping it does.
-    pub fn close(&self) {
+    /// Ask the kernel again to cancel what `id` names, which came from [`WorkQueue::cancel_later`] or [`Reaped::Cancel`]. If that ended
+    /// meanwhile, this does nothing. On an error there was no room for it.
+    pub fn cancel_again(&self, id: u64) -> io::Result<()> {
+        self.handle.shared.cancel(Token(id))
+    }
+
+    /// Close the ring, as dropping it does. Returns how many operations and owners the kernel was not done with. If there are any, it can
+    /// still use what they work on for a while: also buffers that were registered with the ring, or handed over for it to pick from.
+    /// Those must not be freed then.
+    pub fn close(&self) -> usize {
         let shared = &self.handle.shared;
-        let (uring, let_go) = {
+        let (uring, left, let_go) = {
             let mut core = shared.core.borrow_mut();
-            (core.uring.take(), core.slots.close())
+            (core.uring.take(), core.slots.in_flight().0, core.slots.close())
         };
         shared.fd.set(-1);
         drop(uring);
         drop(let_go);
+        left
     }
 }
 

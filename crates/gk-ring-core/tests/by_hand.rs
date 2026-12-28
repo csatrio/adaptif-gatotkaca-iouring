@@ -12,16 +12,23 @@ use std::{
     time::Duration,
 };
 
-use common::{Hour, Nop, Read, Test, Tracked, errno, pipe, poll_once};
+use common::{Hour, Log, Nop, Read, Test, Tracked, errno, pipe, poll_once};
 #[cfg(kernel = "5.13")]
 use gk_ring_core::advanced::{IoPoll, SqPoll};
-use gk_ring_core::ring::{GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue};
+use gk_ring_core::{
+    io_uring::{opcode, squeue::Flags, types::Timespec},
+    ring::{Ends, GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Wait, Work, WorkQueue},
+};
 
 /// Keeps the work in a list.
 #[derive(Default)]
-struct List(RefCell<Vec<Work>>);
+struct List(RefCell<Vec<Work>>, RefCell<Vec<u64>>);
 
 impl WorkQueue for List {
+    fn cancel_later(&self, id: u64) {
+        self.1.borrow_mut().push(id);
+    }
+
     fn push(&self, work: Work) {
         self.0.borrow_mut().push(work);
     }
@@ -120,9 +127,33 @@ fn shutting_down_and_closing() -> Test {
     }
     let Poll::Ready(result) = poll_once(&mut hour) else { panic!("not ended") };
     assert_eq!(errno(result), Some(libc::ECANCELED));
-    ring.close();
+    assert_eq!(ring.close(), 0);
     assert_eq!((ring.as_raw_fd(), ring.needs_submit(), ring.reap()), (-1, false, 0));
     ring.close();
+    Ok(())
+}
+
+/// The kernel finds nothing between two entries of a chain. Whoever drives the ring hears of it, and asks again.
+#[test]
+fn a_cancel_that_missed_is_told_and_can_be_asked_again() -> Test {
+    static HOUR: Timespec = Timespec::new().sec(3600);
+    let (ring, list) = ring()?;
+    let log = Log::new(());
+    let entries = [opcode::Nop::new().build().flags(Flags::IO_LINK), opcode::Timeout::new(&raw const HOUR).build()];
+    // SAFETY: the time is static, and each entry has one completion.
+    let token = unsafe { ring.start_entries(entries, Ends::Each, log.clone()) }?;
+    ring.cancel(token)?;
+    let mut asked = 0;
+    for _ in 0..10 {
+        ring.submit_and_wait(Wait::default(), Duration::from_millis(50))?;
+        ring.reap();
+        list.run();
+        for id in list.1.take() {
+            ring.cancel_again(id)?;
+            asked += 1;
+        }
+    }
+    assert_eq!((log.seen(), asked > 0), (vec![(0, 0, false), (1, -libc::ECANCELED, true)], true));
     Ok(())
 }
 
@@ -133,6 +164,7 @@ fn dropping_a_ring_with_work_in_flight_frees_nothing() -> Test {
     let (buf, freed) = Tracked::new(16);
     let read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf));
     ring.submit()?;
+    assert_eq!((ring.close(), ring.close()), (1, 0), "the kernel is not done with the read");
     drop(ring);
     drop(read);
     assert!(!freed.get(), "the kernel may still write to it");
@@ -163,8 +195,9 @@ fn a_full_queue_refuses_and_nothing_is_submitted_unasked() -> Test {
     assert_eq!(ring.room(), 0);
     let Poll::Ready(refused) = poll_once(&mut ring.start(Nop)) else { panic!("not refused") };
     assert_eq!(errno(refused), Some(libc::EBUSY));
-    // Without room for the cancel it is dropped, and the timer goes on.
+    // Without room for the cancel the timer goes on, and that is left to do.
     drop(hours.pop());
+    assert_eq!(list.1.take().len(), 1);
     assert_eq!((ring.room(), ring.shut_down()), (0, 4), "nothing left the queue");
     // Room comes only when the caller submits: first the timers go, then their cancels.
     ring.submit()?;

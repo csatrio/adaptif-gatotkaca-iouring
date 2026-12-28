@@ -25,6 +25,8 @@ const ID: u64 = !(0x7f << ENTRY_SHIFT);
 const UNUSED: u64 = 1 << ENTRY_SHIFT;
 /// The most entries that can be started together: the last number is that of `IGNORED`.
 pub(super) const MAX_ENTRIES: usize = 127;
+/// The bit in the `user_data` of a cancel, next to the id of what it cancels: its answer tells whether the kernel found that.
+const ANSWER: u64 = 1 << 63;
 /// The `user_data` of an entry whose completion nobody looks at.
 pub(super) const IGNORED: u64 = u64::MAX;
 
@@ -45,6 +47,12 @@ impl Token {
 pub(super) fn entry_user_data(token: Token, entry: usize) -> u64 {
     debug_assert!(entry < MAX_ENTRIES);
     token.0 | (entry as u64) << ENTRY_SHIFT
+}
+
+/// The `user_data` of the last cancel for `token`.
+#[inline]
+pub(super) fn cancel_user_data(token: Token) -> u64 {
+    token.0 | ANSWER
 }
 
 /// What a slot is used for, and so which field of its [`Held`] is there.
@@ -84,7 +92,7 @@ struct Slot {
     res: i32,
     flags: u32,
     state: State,
-    /// The first completion of an operation came. More follow, unless it is done.
+    /// The first completion of an operation came, or of a single entry with an owner. More follow, unless it is done.
     has_result: bool,
     /// Whether dropping the future or the ring asks the kernel to stop it.
     cancellable: bool,
@@ -254,7 +262,7 @@ impl Slots {
     #[inline]
     pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32) -> Reaped {
         let id = user_data & ID;
-        let Some(slot) = self.get(id) else { return Reaped::Nothing };
+        let Some(slot) = self.get(id) else { return self.answered(user_data, res) };
         let more = more(flags);
         // First what is ordinary: the one completion of an operation a task waits for.
         if slot.state == State::Waiting && !more {
@@ -279,6 +287,7 @@ impl Slots {
                 Reaped::Work(Work::Discard(data, res, flags))
             }
             State::Owned => {
+                slot.has_result = true;
                 slot.left -= u8::from(!more);
                 let last = slot.left == 0;
                 let completion = Completion { res, flags, entry: (user_data >> ENTRY_SHIFT) as u8, last };
@@ -298,6 +307,20 @@ impl Slots {
             }
             // The kernel posts nothing after the last completion.
             State::Done | State::Free => Reaped::Nothing,
+        }
+    }
+
+    /// A completion arrived that is for no slot. If it is the answer to a cancel that found nothing (`ENOENT`), although its target is in
+    /// flight, there is something to do: an entry of a chain can only be found once it began.
+    #[cold]
+    fn answered(&mut self, user_data: u64, res: i32) -> Reaped {
+        if user_data & ANSWER == 0 || res != -libc::ENOENT {
+            return Reaped::Nothing;
+        }
+        let id = user_data & !ANSWER;
+        match self.get(id) {
+            Some(slot) if slot.can_be_cancelled() => Reaped::Cancel(id),
+            _ => Reaped::Nothing,
         }
     }
 
@@ -464,6 +487,16 @@ impl Slot {
         Rc::clone(unsafe { &self.held.owner })
     }
 
+    /// Whether a cancel can still change something. With one result a single entry has done its work, or is multishot and would have
+    /// been found: what is awaited is the release of its memory.
+    fn can_be_cancelled(&self) -> bool {
+        match self.in_kernel() {
+            0 => false,
+            1 => !self.has_result,
+            _ => true,
+        }
+    }
+
     /// How many entries the kernel may still be busy with.
     fn in_kernel(&self) -> u8 {
         match self.state {
@@ -575,6 +608,7 @@ mod tests {
         match slots.complete(user_data, res, flags) {
             Reaped::Work(work) => vec![work],
             Reaped::Nothing | Reaped::Empty => vec![],
+            Reaped::Cancel(id) => panic!("{id} is to be cancelled"),
         }
     }
 
@@ -659,6 +693,33 @@ mod tests {
         assert!(matches!(slots.abandon(done), Found::Lost), "its slot is free");
         run(complete(&mut slots, never.0, 0, 0));
         run(complete(&mut slots, half.0, 0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_that_found_nothing_is_to_be_asked_again_while_its_target_runs() -> Result<(), RingError> {
+        let mut slots = Slots::new(8);
+        let again = |slots: &mut Slots, token: Token, res| match slots.complete(cancel_user_data(token), res, 0) {
+            Reaped::Cancel(id) => id == token.0,
+            Reaped::Nothing => false,
+            Reaped::Work(_) | Reaped::Empty => panic!("something else"),
+        };
+        let chain = slots.vacant()?.owned(Rc::new(Log::default()), 2, Ends::Each);
+        let running = slots.vacant()?.operation(true);
+        for (answer, expected) in [(-libc::ENOENT, true), (0, false), (-libc::EALREADY, false), (-libc::EINVAL, false)] {
+            assert_eq!((again(&mut slots, chain, answer), again(&mut slots, running, answer)), (expected, expected), "{answer}");
+        }
+        // Of a chain the next entry can still begin. A single entry with a result only holds its memory.
+        run(complete(&mut slots, chain.0, 0, 0));
+        assert!(complete(&mut slots, running.0, 1, MORE).is_empty());
+        assert_eq!((again(&mut slots, chain, -libc::ENOENT), again(&mut slots, running, -libc::ENOENT)), (true, false));
+        run(complete(&mut slots, entry_user_data(chain, 1), 0, 0));
+        let inbox = slots.vacant()?.inbox(Rc::new(Log::default()));
+        for ended in [chain, inbox] {
+            assert!(!again(&mut slots, ended, -libc::ENOENT), "nothing is in flight");
+        }
+        assert!(complete(&mut slots, IGNORED, -libc::ENOENT, 0).is_empty());
+        assert!(complete(&mut slots, running.0, 0, 0).is_empty());
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31 and Q33 to Q35. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35 and Q39. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -17,6 +17,7 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
   `ETIME` of `submit_and_wait`, the answer to the caller's own timeout.
 - If the submission queue is full, `Shared::start` and `Shared::cancel` ask `WorkQueue::make_room` once, while the state is free. What does not fit
   then is refused with `EBUSY`.
+- A cancel that missed is told to the `WorkQueue` (`cancel_later`), not repeated.
 - That a woken operation starts when it is polled again is no retry of the core: the scheduler said when.
 - `gk-ring-scheduler` is a dev-dependency, to drive the ring in the tests, and never more.
 

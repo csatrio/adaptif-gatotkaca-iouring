@@ -41,6 +41,9 @@ pub enum Reaped {
     Nothing,
     /// One that leaves this to do.
     Work(Work),
+    /// The answer to a cancel that did not find its target, which is in flight all the same. What it leaves to do is said at
+    /// [`WorkQueue::cancel_later`], which is called with this id where the completions are not taken one at a time.
+    Cancel(u64),
 }
 
 /// The data of an operation whose future was dropped, kept until the kernel is done with it.
@@ -91,6 +94,15 @@ pub trait WorkQueue {
     /// Keep `work` for later. Called while the ring's state is borrowed, also while an operation is started: running the work
     /// or using the ring from here panics.
     fn push(&self, work: Work);
+
+    /// Ask the kernel again to cancel what `id` names, with `Ring::cancel_again` of `gk-ring-core`: it is in flight, but the cancel found
+    /// nothing or had no room in the queue. That can last, so not at once each time. What ended meanwhile is left alone. If this does
+    /// nothing, as it does unless implemented, what was to be cancelled runs to its own end, if it has one.
+    ///
+    /// Called like [`push`](Self::push), and with the same rules.
+    fn cancel_later(&self, id: u64) {
+        let _ = id;
+    }
 
     /// `entries` more are to be queued, for something that is started or cancelled, and the submission queue has not that much
     /// room. Make some with the steps of `ring`, or do nothing, as this does unless implemented: what does not fit after the call

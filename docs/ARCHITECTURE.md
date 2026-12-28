@@ -32,6 +32,7 @@ there is no executor and no global state.
 | `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, try again, make room, park, deliver, shut down |
 | `gk-ring-scheduler/src/line.rs` | the operations that wait for a slot |
+| `gk-ring-scheduler/src/cancels.rs` | what the kernel did not find when it was to be cancelled |
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 
 ## The path of an operation
@@ -92,6 +93,16 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 - `start_entries` and `open_inbox` cannot wait, as they answer at once. They take any free slot, and are refused if there is none.
 - A slot is in use until the future returned its result. A task that starts more operations than there are slots and waits for one of
   the last before it polls the first waits for ever.
+
+## Cancelling
+
+Dropping an `Op`, `Handle::cancel` and the shutdown queue one cancel for each entry. The entry itself still has its last completion, and
+until then its slot keeps what the kernel uses.
+
+A cancel can miss: between two entries of a chain the kernel has nothing under the id. So the last cancel of each group has the id in its
+`user_data`, with bit 63, and `Slots::complete` looks at the answer. `ENOENT` for something still in flight is handed to the scheduler, as is
+a cancel for a dropped operation that found no room (QA.md Q39). `cancels.rs` keeps these ids. The scheduler asks again at the next `submit`
+or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. `tests/storm.rs` does all of this at random.
 
 ## The hooks
 
@@ -180,6 +191,9 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - The hooks of QA.md Q37 at their defaults: 116.2 ns against 118.5 with `submit` in groups of 32, 120.1 against 119.4 with `park`, one at
   a time 322 against 322 and 386 against 388 (medians of seven alternating runs of 9 rounds of 320,000, and of 100,000 one at a time);
   3 % fewer user instructions.
+- Looking at the answers of cancels (QA.md Q39): a NOP took 115.9 ns against 116.2 in groups of 32, 330.6 against 329.7 one at a time,
+  dropped at once 642 against 638, with an owner 109.5 against 106.4 (medians of nine alternating runs of 9 rounds of 320,000). As a fourth
+  kind of `Work` it had cost every operation 5 ns.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 
@@ -194,7 +208,7 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   a `Weak` to the extension: handles that outlive the scheduler keep `Pending`, but not the extension.
 - The core decides nothing about time or order (QA.md Q19), and does each step once (Q26).
 - No foreign code runs while the state (`Shared::core`) is borrowed: not wakers (clone, wake, drop), owners, operations or
-  dropped data. Two exceptions: `Handle::with_submitter`, and `WorkQueue::push`, which only keeps the work. Using the ring
+  dropped data. Two exceptions: `Handle::with_submitter`, and `WorkQueue::push` and `cancel_later`, which only keep what they are given. Using the ring
   inside either panics.
 - The work of completions is done only by the scheduler, never by a `Handle`, and its order is the kernel's. What the `WorkQueue` has
   is always older than what the ring still has.
@@ -205,4 +219,6 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   state at once.
 - An operation that waited is noted as in flight before any code of the scheduler runs again: that code can panic, and the kernel has
   the buffer.
-- The extension is dropped after the ring is closed, so it can own memory registered with the kernel.
+- The extension is dropped after the ring is closed, so it can own memory registered with the kernel. It is leaked if something is in
+  flight then.
+- What was to be cancelled is asked for until it ended. Nothing else would end an idle read whose future is gone.

@@ -37,7 +37,8 @@ pub struct Round {
 /// extensions combine as a tuple. To choose at run time, use `Rc<dyn Extension>`.
 ///
 /// Every method is called while the ring's state is free, so it may use the [`Handle`]. An extension is dropped after the
-/// ring is closed: memory registered with the kernel can live in it.
+/// ring is closed: memory registered with the kernel can live in it. If the kernel is not done with everything then, because the
+/// shutdown took too long or panicked, the extension is leaked instead.
 ///
 /// # The advanced features
 ///

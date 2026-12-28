@@ -1,11 +1,11 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, and Q36 to Q38.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, and Q36 to Q39.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
-room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/extension.rs` is `Extension`,
+room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/cancels.rs` what the kernel is to be asked again to cancel; `src/extension.rs` is `Extension`,
 code at fixed points of it. It is no executor: it wakes tasks and never polls one.
 
 ## Dependencies
@@ -24,9 +24,11 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - Work is done in the order it came, and one call does only what was there when it began.
 - Who waits for a slot is woken when one is free, at the start of `park` and after each round of work. A woken one leaves the line, so
   one that never comes holds nobody up.
-- `park` does not sleep while there is work, nor when it woke one that waits. Every hook that can start something is called before that is looked at.
+- `park` does not sleep while there is work, nor when it woke one that waits. Every hook that can start or drop something is called before that is looked at.
+- What is in `Cancels` limits every sleep, in `park` and in the shutdown, and is asked for in every path that submits.
 - The fields of `Scheduler` are dropped in order: the ring closes before the extension goes, also after a panic. Memory
-  registered with the kernel can so live in the extension.
+  registered with the kernel can so live in the extension. If the ring closed with something in flight, the extension is leaked
+  (`Closing`), also after a panic.
 - An extension left at its defaults costs nothing: it is a type parameter, called statically.
 - `Extension::publish` comes directly before every enter, in every path. Only `Scheduler` owns the extension; `Pending` has a `Weak`.
 - The thread sleeps only on the ring. `yield_now` in `wait_for_room` is no sleep: it waits for a thread of the kernel that is at work.
@@ -45,4 +47,6 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 ## Tests
 `tests/driving.rs`: submit, park, shutdown (rows P4 to P7, P13, P15 to P17). `tests/extension.rs`: what an extension can do.
 `tests/runtime.rs`: the same for what the driver of a runtime needs.
-`tests/line.rs`: more operations than slots. `tests/settings.rs`: each setting of `GkRingBuilder` changes what it says. In `src/lib.rs`: the retries, against a scripted ring.
+`tests/line.rs`: more operations than slots. `tests/cancel.rs`: cancels that miss, and memory after a shutdown that gave up.
+`tests/storm.rs`: random work on random settings, checked for lost wakes, leaks and use after free; run it longer after a change to starting,
+dropping, cancelling or shutdown: `STORM_SEEDS=40000 cargo test --release -p gk-ring-scheduler --test storm`. `tests/settings.rs`: each setting of `GkRingBuilder` changes what it says. In `src/lib.rs`: the retries, against a scripted ring.

@@ -33,6 +33,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   `Handle::backlog` for counters, `hold_shutdown` for writes that finish at the end (Q37).
 - `Extension::publish`, called before every enter of the kernel, and `Ring::wait`, which sleeps without submitting. No crate calls
   `thread::sleep`; the setting `shutdown_error_pause` is gone (Q38).
+- `GkRingBuilder::cancel_retry`, `WorkQueue::cancel_later`, `Reaped::Cancel` and `Ring::cancel_again`: a cancel that missed is asked for
+  again (Q39). `Ring::close` returns how much the kernel is not done with.
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

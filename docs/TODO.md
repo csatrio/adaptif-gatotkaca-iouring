@@ -7,4 +7,6 @@
 - Left out because nobody listed them (vectored I/O, `sendmsg`/`recvmsg`, `shutdown`): waits on a caller that needs one.
 - `IoPoll` with a device that has queues for it: here only its refusal (`EOPNOTSUPP`) was seen, as the drive has none. Waits on the
   user: the parameter `nvme.poll_queues` of the kernel and a restart. `just test-watch asks_the_device` then checks the real read.
+- A shutdown while an entry with `IO_DRAIN` waits (GOTCHAS.md): `IORING_REGISTER_SYNC_CANCEL` cancels without an entry and would get
+  through. Waits on a caller that needs the flag.
 - Compare speed with the source on real traffic, then decide on its tuning (PARITY.md P23): waits on the user.

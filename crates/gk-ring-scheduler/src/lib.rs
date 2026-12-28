@@ -38,6 +38,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod cancels;
 mod extension;
 mod line;
 
@@ -45,12 +46,14 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fmt, io,
+    mem::ManuallyDrop,
     ops::Deref,
     rc::{Rc, Weak},
     task::Waker,
     time::{Duration, Instant},
 };
 
+use cancels::Cancels;
 pub use extension::{Entered, Extension, Round};
 pub use gk_ring_contracts::builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun};
 use gk_ring_contracts::{
@@ -69,6 +72,8 @@ struct Pending<X> {
     early: Cell<bool>,
     /// The operations for which the ring had no slot.
     line: Line,
+    /// What the kernel did not find when it was to be cancelled.
+    cancels: Cancels,
     /// For [`Round::early_submits`].
     early_submits: Cell<u32>,
     /// The setting of that name.
@@ -84,6 +89,10 @@ impl<X: Extension> WorkQueue for Pending<X> {
     fn push(&self, work: Work) {
         self.work.borrow_mut().push_back(work);
         self.early.set(true);
+    }
+
+    fn cancel_later(&self, id: u64) {
+        self.cancels.add(id);
     }
 
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
@@ -182,12 +191,12 @@ fn unless_signal(result: io::Result<()>) -> io::Result<()> {
 ///
 /// Dropping it cancels what is in flight and waits for the kernel to finish, for as long as
 /// the setting [`shutdown_wait`](GkRingBuilder#structfield.shutdown_wait) says. Tasks that wait are woken
-/// and find the result. Memory the kernel might still use after that is leaked.
+/// and find the result. Memory the kernel might still use after that is leaked, and the extension too, whose memory it can be.
 pub struct Scheduler<X: Extension = ()> {
     /// Closes itself when dropped, also after a panic in `Drop::drop`.
     ring: Ring,
     pending: Rc<Pending<X>>,
-    /// Dropped after the ring, so it can own memory registered with it.
+    /// Dropped after the ring, so it can own memory registered with it; not at all if the kernel is not done ([`Closing`]).
     extension: Rc<X>,
 }
 
@@ -211,6 +220,7 @@ impl<X: Extension> Scheduler<X> {
             work: RefCell::default(),
             early: Cell::new(false),
             line: Line::default(),
+            cancels: Cancels::default(),
             early_submits: Cell::new(0),
             full_queue_submits: settings.full_queue_submits,
             sq_poll: settings.sq_poll != SqPoll::Off,
@@ -236,6 +246,7 @@ impl<X: Extension> Scheduler<X> {
     }
 
     fn submit_queued(&self) -> io::Result<()> {
+        self.cancel_again();
         self.extension.publish();
         let (entered, result) = if self.ring.needs_submit() { (Entered::Submit, submit_all(&self.ring)) } else { (Entered::No, Ok(())) };
         self.end_round(entered, result)
@@ -269,7 +280,8 @@ impl<X: Extension> Scheduler<X> {
 
     /// Submit what is queued, sleep until a completion arrives, and deliver what is there. Returns early on a signal.
     ///
-    /// With nothing in flight nothing ends the sleep, unless an [`Extension`] arranges for it.
+    /// With nothing in flight nothing ends the sleep, unless an [`Extension`] arranges for it. While something cannot be cancelled yet, it
+    /// returns now and then without a completion (setting [`cancel_retry`](GkRingBuilder#structfield.cancel_retry)).
     pub fn park(&self) -> io::Result<()> {
         self.park_timeout(Duration::MAX)
     }
@@ -284,10 +296,12 @@ impl<X: Extension> Scheduler<X> {
             return self.submit_queued();
         }
         let wait = self.extension.wait(self.ring.settings().wait);
-        let timeout = self.extension.limit(timeout).min(timeout);
-        // Starting something in these hooks can have reaped completions. And with a thread of the kernel, what is waited for can be
-        // there without a system call.
-        if !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize) {
+        // The last of these: the hooks can have dropped something whose cancel found no room.
+        let timeout = self.extension.limit(timeout).min(timeout).min(self.cancel_again());
+        // Starting something in these hooks can have reaped completions, and dropping something can have freed a slot for one that waits.
+        // And with a thread of the kernel, what is waited for can be there without a system call.
+        if self.admit() || !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize)
+        {
             return self.submit_queued();
         }
         self.extension.publish();
@@ -317,6 +331,7 @@ impl<X: Extension> Scheduler<X> {
             match self.ring.reap_one() {
                 Reaped::Work(work) => self.run(work),
                 Reaped::Nothing => {}
+                Reaped::Cancel(id) => self.pending.cancels.add(id),
                 Reaped::Empty => break,
             }
             done += 1;
@@ -341,6 +356,28 @@ impl<X: Extension> Scheduler<X> {
     #[inline]
     fn run(&self, work: Work) {
         work.run(|waker, res| self.extension.wake(waker, res));
+    }
+
+    /// Ask the kernel again to cancel what it did not find, if it is time to. Returns how long until the next time.
+    #[inline]
+    fn cancel_again(&self) -> Duration {
+        if self.pending.cancels.any() { self.cancel_what_is_left() } else { Duration::MAX }
+    }
+
+    #[cold]
+    fn cancel_what_is_left(&self) -> Duration {
+        let (cancels, every) = (&self.pending.cancels, self.ring.settings().cancel_retry);
+        let left = cancels.due_in(every);
+        if !left.is_zero() {
+            return left;
+        }
+        for id in cancels.take() {
+            if self.ring.cancel_again(id).is_err() {
+                // There is still no room.
+                cancels.add(id);
+            }
+        }
+        if cancels.any() { every } else { Duration::MAX }
     }
 
     /// Wake as many operations that wait for a slot as there are free slots. Whether there was one to wake.
@@ -379,6 +416,7 @@ impl<X: Extension> Scheduler<X> {
         let start = Instant::now();
         loop {
             let left = self.ring.shut_down();
+            let asks_again_in = self.cancel_again();
             // Not a point in time to end at: `Duration::MAX` from now is none.
             let time_left = shutdown_wait.saturating_sub(start.elapsed());
             let mut finished = left == 0 || time_left.is_zero();
@@ -389,7 +427,7 @@ impl<X: Extension> Scheduler<X> {
                 let _ = submit_all(&self.ring);
             } else {
                 // As in `hold`. What is still in flight when it does not let us wait is leaked.
-                let time = shutdown_poll.min(time_left);
+                let time = shutdown_poll.min(time_left).min(asks_again_in);
                 finished = unless_signal(self.ring.submit_and_wait(Wait::default(), time)).is_err() && self.wait(time).is_err();
             }
             self.deliver();
@@ -405,12 +443,27 @@ fn is_out_of_room(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ResourceBusy)
 }
 
+/// Closes the ring at the end of the shutdown, also if that panics. What the kernel is not done with can use memory of the extension:
+/// that is then never dropped.
+struct Closing<'a, X: Extension>(&'a Scheduler<X>);
+
+impl<X: Extension> Drop for Closing<'_, X> {
+    fn drop(&mut self) {
+        // Held before the ring closes, which drops wakers: code that can panic.
+        let extension = ManuallyDrop::new(self.0.extension.clone());
+        if self.0.ring.close() == 0 {
+            drop(ManuallyDrop::into_inner(extension));
+        }
+    }
+}
+
 impl<X: Extension> Drop for Scheduler<X> {
     fn drop(&mut self) {
+        let closing = Closing(self);
         self.extension.shutdown(&self.ring);
         self.hold();
         self.drain();
-        self.ring.close();
+        drop(closing);
         // Nothing can be added any more.
         while !self.pending.is_empty() {
             self.deliver();
@@ -477,6 +530,7 @@ mod tests {
             work: RefCell::default(),
             early: Cell::new(false),
             line: Line::default(),
+            cancels: Cancels::default(),
             early_submits: Cell::new(0),
             full_queue_submits,
             sq_poll: false,

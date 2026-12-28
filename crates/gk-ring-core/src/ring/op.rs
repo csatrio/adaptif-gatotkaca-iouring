@@ -32,6 +32,7 @@ use super::{
 ///   dropped: also when the value is moved, and also when it is leaked. So it points to the heap or to static memory, not
 ///   into the value itself.
 /// - The entry must work on an open file that the value keeps open.
+/// - The entry should not carry `IO_DRAIN`: see `start_entries`.
 /// - The entry must end by itself, not be part of a linked chain and not carry `CQE_SKIP_SUCCESS`: chains go through
 ///   [`Handle::start_entries`](super::Handle::start_entries).
 pub unsafe trait Operation: Unpin + 'static {
@@ -249,9 +250,9 @@ impl Shared {
         match kept {
             Ok((was, cancel)) => {
                 drop(was);
-                if cancel {
-                    // Without room for the cancel the operation runs to its own end.
-                    let _ = self.cancel(token);
+                if cancel && self.cancel(token).is_err() {
+                    // There was no room for it. Nobody else knows of this operation any more, which may never end by itself.
+                    self.queue.cancel_later(token.0);
                 }
             }
             // It was in flight just before. Should it not be: leaked, as the kernel may use it.

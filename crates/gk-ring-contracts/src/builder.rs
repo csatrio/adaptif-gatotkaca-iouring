@@ -64,6 +64,10 @@ pub struct GkRingBuilder {
     /// `SIGPIPE`, which ends a process that does not handle it. Default: true, the safe choice. The kernel was seen to send no
     /// signal for io_uring either way (Linux 7.0): the setting then only says what it is asked.
     pub send_no_signal: bool,
+    /// How long a scheduler waits before it asks the kernel again to cancel what it did not find, although it is in flight: the next entry
+    /// of a chain can be about to begin. The first time it asks again at once. Until such a thing ends, no sleep is longer than this.
+    /// `Duration::MAX`: only that once. Default: 10 ms.
+    pub cancel_retry: Duration,
     /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
     pub wait: Wait,
     /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
@@ -88,6 +92,7 @@ impl Default for GkRingBuilder {
             open_close_on_exec: true,
             accept_close_on_exec: true,
             send_no_signal: true,
+            cancel_retry: Duration::from_millis(10),
             wait: Wait::default(),
             shutdown_wait: Duration::from_secs(2),
             shutdown_poll: Duration::from_millis(10),
@@ -132,6 +137,7 @@ impl GkRingBuilder {
         open_close_on_exec: bool,
         accept_close_on_exec: bool,
         send_no_signal: bool,
+        cancel_retry: Duration,
         wait: Wait,
         shutdown_wait: Duration,
         shutdown_poll: Duration,

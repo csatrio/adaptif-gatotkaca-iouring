@@ -19,7 +19,7 @@ use gk_ring_core::{
     fs,
     io_uring::{
         opcode,
-        squeue::Entry,
+        squeue::{Entry, Flags},
         types::{Fd, Timespec},
     },
     net,
@@ -276,6 +276,33 @@ fn the_wait_is_the_configured_one_and_an_extension_may_change_it() -> Test {
         assert!(slept(time));
     }
     assert!(at_once(park((Doubles, Doubles), 8)?));
+    Ok(())
+}
+
+/// With hard links a cancel ends only the entry that runs, and the next one begins: each takes a try of its own.
+#[test]
+fn a_cancel_that_did_not_end_a_chain_is_tried_again_after_a_while() -> Test {
+    static HOUR: Timespec = Timespec::new().sec(3600);
+    for (retry, ends) in [(Duration::from_millis(20), true), (Duration::MAX, false)] {
+        let ring = build(GkRingBuilder::new().cancel_retry(retry))?;
+        let hour = |flags| opcode::Timeout::new(&raw const HOUR).build().flags(flags);
+        let (hard, last) = (Flags::IO_HARDLINK, Flags::empty());
+        let log = Log::new(());
+        // SAFETY: the time is static.
+        let token = unsafe { ring.start_entries([hour(hard), hour(hard), hour(hard), hour(hard), hour(last)], Ends::Each, log.clone()) }?;
+        ring.submit()?;
+        ring.cancel(token)?;
+        let start = Instant::now();
+        while log.seen().len() < 5 && start.elapsed() < Duration::from_millis(300) {
+            ring.park_timeout(Duration::from_millis(300))?;
+        }
+        assert_eq!(log.seen().len() == 5, ends, "{retry:?}: {:?}", log.seen());
+        assert!(start.elapsed() >= Duration::from_millis(40), "the second try is at once, those behind it are not");
+        while log.seen().len() < 5 {
+            ring.cancel(token)?;
+            ring.submit()?;
+        }
+    }
     Ok(())
 }
 
