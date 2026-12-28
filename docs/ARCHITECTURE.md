@@ -15,7 +15,7 @@ there is no executor and no global state.
 
 | File | Holds |
 |---|---|
-| `gk-ring-contracts/src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
+| `gk-ring-contracts/src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
 | `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it; `Wait` |

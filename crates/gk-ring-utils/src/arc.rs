@@ -447,7 +447,8 @@ mod tests {
         let b = a.clone();
         assert!(GkRingArc::get_mut(&mut a).is_none());
         drop(b);
-        GkRingArc::get_mut(&mut a).unwrap().text.push('y');
+        let Some(value) = GkRingArc::get_mut(&mut a) else { panic!("`a` is the only owner") };
+        value.text.push('y');
         assert_eq!(a.text, "xy");
     }
 
@@ -471,14 +472,14 @@ mod tests {
     fn try_unwrap_and_into_inner_need_the_last_owner() {
         let (a, drops) = probe();
         let b = a.clone();
-        let a = GkRingArc::try_unwrap(a).unwrap_err();
+        let Err(a) = GkRingArc::try_unwrap(a) else { panic!("`b` is an owner too") };
         assert!(GkRingArc::into_inner(a).is_none());
-        let value = GkRingArc::try_unwrap(b).unwrap();
+        let Ok(value) = GkRingArc::try_unwrap(b) else { panic!("`b` is the only owner") };
         assert_eq!(drops.load(SeqCst), 0);
         // A value moved out can be shared again, with a count of 1.
         let c = GkRingArc::new(value);
         assert_eq!(GkRingArc::strong_count(&c), 1);
-        drop(GkRingArc::into_inner(c).unwrap());
+        assert!(GkRingArc::into_inner(c).is_some());
         assert_eq!(drops.load(SeqCst), 1);
     }
 
@@ -500,7 +501,10 @@ mod tests {
     fn swapped_values_keep_a_correct_count() {
         let (mut a, drops) = probe();
         let (mut b, _) = probe();
-        std::mem::swap(GkRingArc::get_mut(&mut a).unwrap(), GkRingArc::get_mut(&mut b).unwrap());
+        match (GkRingArc::get_mut(&mut a), GkRingArc::get_mut(&mut b)) {
+            (Some(a), Some(b)) => std::mem::swap(a, b),
+            _ => panic!("each has one owner"),
+        }
         let c = a.clone();
         assert_eq!((GkRingArc::strong_count(&c), GkRingArc::strong_count(&b)), (2, 1));
         drop((a, b, c));
@@ -535,7 +539,7 @@ mod tests {
             .collect();
         drop(a);
         for t in threads {
-            t.join().unwrap();
+            assert!(t.join().is_ok());
         }
         assert_eq!(drops.load(SeqCst), 1);
     }

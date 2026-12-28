@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21, Q22. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q23. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions

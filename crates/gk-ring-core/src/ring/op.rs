@@ -76,7 +76,7 @@ impl<O: Operation> Abandoned for Unawaited<O> {
 /// kept until the kernel is done.
 ///
 /// If the ring is dropped and the kernel does not finish the operation in time, the future never ends: the buffer cannot
-/// be handed back safely.
+/// be handed back safely. A future that is polled again after it ended has nothing left to return, and stays pending.
 #[must_use = "dropping an operation cancels it"]
 pub struct Op<O: Operation> {
     shared: Rc<Shared>,
@@ -106,8 +106,12 @@ impl<O: Operation> Op<O> {
         Self { shared, operation: Some(operation), state: Started::No(Some(error)) }
     }
 
-    fn take(&mut self) -> O {
-        self.operation.take().expect("an operation was polled after it ended")
+    /// End the future with what `output` makes of the operation. If it ended before, the operation is gone: pending.
+    fn end(&mut self, output: impl FnOnce(O) -> O::Output) -> Poll<O::Output> {
+        match self.operation.take() {
+            Some(operation) => Poll::Ready(output(operation)),
+            None => Poll::Pending,
+        }
     }
 }
 
@@ -119,15 +123,17 @@ impl<O: Operation> Future for Op<O> {
         let token = match &mut this.state {
             Started::Yes(token) => *token,
             Started::No(error) => {
-                let error = error.take().expect("an operation was polled after it ended");
-                return Poll::Ready(this.take().rejected(error));
+                return match error.take() {
+                    Some(error) => this.end(|operation| operation.rejected(error)),
+                    None => Poll::Pending,
+                };
             }
         };
-        assert!(this.operation.is_some(), "an operation was polled after it ended");
+        // Once the future ended, the token names nothing, and the table answers `Waiting`.
         loop {
             let polled = this.shared.core.borrow_mut().slots.poll(token, cx.waker());
             match polled {
-                Polled::Ready(res, flags) => return Poll::Ready(this.take().complete(to_result(res), flags)),
+                Polled::Ready(res, flags) => return this.end(|operation| operation.complete(to_result(res), flags)),
                 Polled::Waiting => return Poll::Pending,
                 Polled::NeedsWaker => {
                     // Cloning and dropping a waker is code of the executor: done while the state is not borrowed. If the

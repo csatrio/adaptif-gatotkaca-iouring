@@ -136,6 +136,15 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
 - No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be
   another is a field of `GkRingBuilder`, with its default there only and a test in `gk-ring-scheduler/tests/settings.rs`.
   A constant stays in the code if another value would be wrong, and its comment says why.
+- No `unwrap()` and no `expect()`, anywhere: library, tests, examples (Q23, the user's rule). Nor `unwrap_err`, `expect_err`
+  or `unwrap_unchecked`. A failure is handled with conditional logic: `match`, `if let`, `let ... else`, or `?` to hand it
+  to the caller. Clippy refuses them; do not silence it.
+  - Library code does not put `panic!`, `unreachable!`, `todo!` or `assert!` in their place. Return a `Result`, whose error
+    hands back what the caller gave (a buffer, a handle), or shape the types so that the case cannot arise. A `const`
+    assertion is fine: it fails the build. Do not swallow an error to satisfy the rule.
+  - A test returns `Test` (`tests/common/`), so that `?` notes the line. `assert!`, and `panic!` in a `let ... else`, stay the
+    way a test says what is wrong.
+  - What returns instead of panicking is allowed: `unwrap_or`, `unwrap_or_else`, `Rc::try_unwrap`.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

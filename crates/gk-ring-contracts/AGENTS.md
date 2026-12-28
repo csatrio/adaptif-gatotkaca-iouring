@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-contracts`
 
 Scope: `crates/gk-ring-contracts/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q20 and Q21.
+Decisions: `docs/QA.md` Q20, Q21 and Q23.
 
 ## What the crate is
 The interfaces between the gk-ring crates: traits, and the plain data that goes through them. One module per subject: `buf`

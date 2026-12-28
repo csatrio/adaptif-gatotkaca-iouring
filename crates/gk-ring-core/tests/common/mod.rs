@@ -3,8 +3,10 @@
 
 use std::{
     cell::{Cell, RefCell},
+    fmt,
     io::{self, PipeReader, PipeWriter},
     net::{TcpListener, TcpStream},
+    panic::Location,
     pin::pin,
     rc::Rc,
     sync::{
@@ -12,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     task::{Context, Poll, Wake, Waker},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,41 @@ use gk_ring_core::{
 };
 use gk_ring_scheduler::{Extension, Scheduler};
 
+/// What a test returns, and a step of one that can fail.
+pub type Test<T = ()> = Result<T, Failure>;
+
+/// Why a test failed, and on which line: a `?` on any error makes one, and notes where it stands.
+pub struct Failure(String);
+
+impl Failure {
+    /// For a value that is not there: `option.ok_or_else(|| Failure::missing("a buffer"))?`.
+    #[track_caller]
+    pub fn missing(what: &str) -> Self {
+        Self(format!("{}: {what} is missing", Location::caller()))
+    }
+}
+
+impl<E: std::error::Error> From<E> for Failure {
+    #[track_caller]
+    fn from(error: E) -> Self {
+        Self(format!("{}: {error:?}", Location::caller()))
+    }
+}
+
+/// How the test harness shows it.
+impl fmt::Debug for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Wait for a thread. A panic in it is a failure here, on the line of the caller.
+#[track_caller]
+pub fn join<T>(thread: JoinHandle<T>) -> Test<T> {
+    let place = Location::caller();
+    thread.join().map_err(|_| Failure(format!("{place}: the thread panicked")))
+}
+
 #[derive(Default)]
 pub struct Flag(pub AtomicBool);
 
@@ -37,6 +75,8 @@ impl Wake for Flag {
 }
 
 /// Run `future` on `ring`: poll it when woken, else park.
+///
+/// A ring that cannot park ends the test: `future` has no result then.
 pub fn block_on<X: Extension, F: Future>(ring: &Scheduler<X>, future: F) -> F::Output {
     let flag = Arc::new(Flag(AtomicBool::new(true)));
     let waker = Waker::from(flag.clone());
@@ -47,7 +87,8 @@ pub fn block_on<X: Extension, F: Future>(ring: &Scheduler<X>, future: F) -> F::O
                 return output;
             }
         } else {
-            ring.park().unwrap();
+            let parked = ring.park();
+            assert!(parked.is_ok(), "{parked:?}");
         }
     }
 }
@@ -57,8 +98,8 @@ pub fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
     std::pin::Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 
-pub fn pipe() -> (PipeReader, PipeWriter) {
-    io::pipe().unwrap()
+pub fn pipe() -> io::Result<(PipeReader, PipeWriter)> {
+    io::pipe()
 }
 
 pub struct Nop;
@@ -166,6 +207,11 @@ unsafe impl IoBufMut for Tracked {
     }
 }
 
+/// The kind of a failure.
+pub fn kind<T>(result: io::Result<T>) -> Option<io::ErrorKind> {
+    result.err().map(|error| error.kind())
+}
+
 /// The errno of a failure.
 pub fn errno<T>(result: io::Result<T>) -> Option<i32> {
     result.err().and_then(|error| error.raw_os_error())
@@ -188,12 +234,13 @@ impl<T: 'static> Log<T> {
     }
 
     /// Drive `ring` until `count` completions came.
-    pub fn wait<X: Extension>(&self, ring: &Scheduler<X>, count: usize) {
+    pub fn wait<X: Extension>(&self, ring: &Scheduler<X>, count: usize) -> io::Result<()> {
         let start = Instant::now();
         while self.seen.borrow().len() < count {
             assert!(start.elapsed() < Duration::from_secs(10), "only {:?} came", self.seen());
-            ring.park_timeout(Duration::from_secs(1)).unwrap();
+            ring.park_timeout(Duration::from_secs(1))?;
         }
+        Ok(())
     }
 }
 
@@ -203,10 +250,10 @@ impl<T: 'static> Completions for Log<T> {
     }
 }
 
-pub fn tcp_pair() -> (TcpStream, TcpStream) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    (client, listener.accept().unwrap().0)
+pub fn tcp_pair() -> io::Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let client = TcpStream::connect(listener.local_addr()?)?;
+    Ok((client, listener.accept()?.0))
 }
 
 /// A message to another ring.

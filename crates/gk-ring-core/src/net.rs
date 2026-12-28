@@ -318,32 +318,34 @@ mod tests {
     }
 
     #[test]
-    fn addresses_survive_the_way_to_the_kernel_and_back() {
-        let unix = |path| Address::Unix(UnixAddress::from_pathname(path).unwrap());
+    fn addresses_survive_the_way_to_the_kernel_and_back() -> Result<(), Box<dyn std::error::Error>> {
+        let unix = |path| UnixAddress::from_pathname(path).map(Address::Unix);
         let long = "x".repeat(107);
         let addresses = [
-            (Address::Ip("1.2.3.4:5678".parse().unwrap()), 16),
-            (Address::Ip(SocketAddrV6::new("fe80::1".parse().unwrap(), 80, 7, 3).into()), 28),
-            (unix("/a"), 2 + 3),
-            (unix(""), 2),
-            (unix(&long), 2 + 108),
-            (Address::Unix(UnixAddress::from_abstract_name(b"a\0b").unwrap()), 2 + 4),
-            (Address::Unix(UnixAddress::from_abstract_name(&long).unwrap()), 2 + 108),
+            (Address::Ip("1.2.3.4:5678".parse()?), 16),
+            (Address::Ip(SocketAddrV6::new("fe80::1".parse()?, 80, 7, 3).into()), 28),
+            (unix("/a")?, 2 + 3),
+            (unix("")?, 2),
+            (unix(&long)?, 2 + 108),
+            (Address::Unix(UnixAddress::from_abstract_name(b"a\0b")?), 2 + 4),
+            (Address::Unix(UnixAddress::from_abstract_name(&long)?), 2 + 108),
         ];
         for (address, len) in addresses {
-            let mut raw = RawAddress::new(&address).unwrap();
+            let mut raw = RawAddress::new(&address)?;
             assert_eq!(raw.len, len, "{address:?}");
             assert_eq!(format!("{:?}", raw.read()), format!("{address:?}"));
         }
         assert!(RawAddress::new(&Address::Other(40)).is_err());
+        Ok(())
     }
 
     #[test]
-    fn a_unix_path_without_an_end_mark_is_not_an_error() {
-        let mut raw = RawAddress::new(&Address::Unix(UnixAddress::from_pathname("/a").unwrap())).unwrap();
+    fn a_unix_path_without_an_end_mark_is_not_an_error() -> io::Result<()> {
+        let mut raw = RawAddress::new(&Address::Unix(UnixAddress::from_pathname("/a")?))?;
         // SAFETY: a C address type.
         unsafe { raw.view::<libc::sockaddr_un>() }.sun_path = [b'x' as libc::c_char; 108];
         raw.len = 2 + 109;
         assert!(matches!(raw.read(), Address::Other(1)));
+        Ok(())
     }
 }

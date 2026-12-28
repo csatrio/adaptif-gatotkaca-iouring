@@ -22,26 +22,28 @@ use gk_ring_core::ring::{Handle, Op, SharedFd};
 use gk_ring_scheduler::Scheduler;
 
 #[test]
-fn p4_submit_does_not_wait() {
-    let ring = Scheduler::new(4).unwrap();
+fn p4_submit_does_not_wait() -> Test {
+    let ring = Scheduler::new(4)?;
     let mut hour = ring.start(Hour::new());
     let start = Instant::now();
-    ring.submit().unwrap();
-    ring.submit().unwrap();
+    ring.submit()?;
+    ring.submit()?;
     assert!(start.elapsed() < Duration::from_secs(1));
     assert!(poll_once(&mut hour).is_pending());
+    Ok(())
 }
 
 #[test]
-fn p6_a_time_out_is_a_normal_return() {
-    let ring = Scheduler::new(4).unwrap();
+fn p6_a_time_out_is_a_normal_return() -> Test {
+    let ring = Scheduler::new(4)?;
     let start = Instant::now();
-    ring.park_timeout(Duration::from_millis(30)).unwrap();
+    ring.park_timeout(Duration::from_millis(30))?;
     assert!((30..5000).contains(&start.elapsed().as_millis()));
+    Ok(())
 }
 
 #[test]
-fn p7_a_signal_is_a_normal_return() {
+fn p7_a_signal_is_a_normal_return() -> Test {
     extern "C" fn nothing(_: libc::c_int) {}
     // SAFETY: a zeroed `sigaction` with a handler that does nothing; without `SA_RESTART`.
     unsafe {
@@ -49,7 +51,7 @@ fn p7_a_signal_is_a_normal_return() {
         action.sa_sigaction = nothing as extern "C" fn(libc::c_int) as usize;
         assert_eq!(libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()), 0);
     }
-    let ring = Scheduler::new(4).unwrap();
+    let ring = Scheduler::new(4)?;
     // SAFETY: no arguments.
     let this = unsafe { libc::pthread_self() };
     let start = Instant::now();
@@ -59,9 +61,10 @@ fn p7_a_signal_is_a_normal_return() {
             // SAFETY: the thread is alive: it waits for this scope.
             unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
         });
-        ring.park_timeout(Duration::from_secs(20)).unwrap();
-    });
+        ring.park_timeout(Duration::from_secs(20))
+    })?;
     assert!(start.elapsed() < Duration::from_secs(10));
+    Ok(())
 }
 
 thread_local! {
@@ -74,23 +77,24 @@ struct StartsOnWake;
 
 impl Wake for StartsOnWake {
     fn wake(self: Arc<Self>) {
-        let handle = HANDLE.with_borrow(|handle| handle.clone().unwrap());
+        let Some(handle) = HANDLE.with_borrow(Clone::clone) else { panic!("the test sets it") };
         STARTED.with_borrow_mut(|started| started.push(handle.start(Nop)));
         drop(handle.start(Hour::new()));
     }
 }
 
 #[test]
-fn p13_a_waker_may_use_the_ring() {
-    let ring = Scheduler::new(4).unwrap();
+fn p13_a_waker_may_use_the_ring() -> Test {
+    let ring = Scheduler::new(4)?;
     HANDLE.set(Some((*ring).clone()));
     let waker = Waker::from(Arc::new(StartsOnWake));
     let mut op = ring.start(Nop);
     assert!(std::pin::Pin::new(&mut op).poll(&mut Context::from_waker(&waker)).is_pending());
-    ring.submit().unwrap();
-    let started = STARTED.take().pop().expect("the waker ran");
-    assert_eq!(block_on(&ring, started).unwrap(), 0);
+    ring.submit()?;
+    let started = STARTED.take().pop().ok_or_else(|| Failure::missing("what the waker starts"))?;
+    assert_eq!(block_on(&ring, started)?, 0);
     HANDLE.set(None);
+    Ok(())
 }
 
 struct Panics;
@@ -102,8 +106,8 @@ impl Wake for Panics {
 }
 
 #[test]
-fn p5_p15_a_panic_in_a_waker_loses_no_other_wake() {
-    let ring = Scheduler::new(4).unwrap();
+fn p5_p15_a_panic_in_a_waker_loses_no_other_wake() -> Test {
+    let ring = Scheduler::new(4)?;
     let flag = Arc::new(Flag(AtomicBool::new(false)));
     let (mut a, mut b) = (ring.start(Nop), ring.start(Nop));
     let (panics, good) = (Waker::from(Arc::new(Panics)), Waker::from(flag.clone()));
@@ -112,21 +116,22 @@ fn p5_p15_a_panic_in_a_waker_loses_no_other_wake() {
     assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
     assert!(!flag.0.load(SeqCst));
     // Nothing is in flight: if this slept, it would never return.
-    ring.park().unwrap();
+    ring.park()?;
     assert!(flag.0.load(SeqCst));
+    Ok(())
 }
 
 #[test]
-fn p16_p17_dropping_the_ring_ends_what_waits() {
-    let ring = Scheduler::new(4).unwrap();
-    let (reader, _writer) = pipe();
+fn p16_p17_dropping_the_ring_ends_what_waits() -> Test {
+    let ring = Scheduler::new(4)?;
+    let (reader, _writer) = pipe()?;
     let (buf, freed) = Tracked::new(16);
     let mut read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf));
     let flag = Arc::new(Flag(AtomicBool::new(false)));
     let waker = Waker::from(flag.clone());
     assert!(std::pin::Pin::new(&mut read).poll(&mut Context::from_waker(&waker)).is_pending());
     let (dropped, dropped_freed) = Tracked::new(16);
-    let (other, _other_writer) = pipe();
+    let (other, _other_writer) = pipe()?;
     drop(ring.start(Read(SharedFd::new(OwnedFd::from(other)), dropped)));
     let start = Instant::now();
     drop(ring);
@@ -134,11 +139,12 @@ fn p16_p17_dropping_the_ring_ends_what_waits() {
     assert!(flag.0.load(SeqCst) && dropped_freed.get() && !freed.get());
     let Poll::Ready((result, _buf)) = poll_once(&mut read) else { panic!("not ended") };
     assert_eq!(errno(result), Some(libc::ECANCELED));
+    Ok(())
 }
 
 #[test]
-fn p16_a_panic_while_the_ring_is_dropped_still_closes_it() {
-    let ring = Scheduler::new(4).unwrap();
+fn p16_a_panic_while_the_ring_is_dropped_still_closes_it() -> Test {
+    let ring = Scheduler::new(4)?;
     let handle = (*ring).clone();
     let mut hour = ring.start(Hour::new());
     let waker = Waker::from(Arc::new(Panics));
@@ -152,14 +158,16 @@ fn p16_a_panic_while_the_ring_is_dropped_still_closes_it() {
         }),
         Some(libc::ECANCELED)
     );
+    Ok(())
 }
 
 #[test]
-fn a_message_that_came_before_the_ring_is_dropped_is_delivered() {
-    let (here, there) = (Scheduler::new(8).unwrap(), Scheduler::new(8).unwrap());
+fn a_message_that_came_before_the_ring_is_dropped_is_delivered() -> Test {
+    let (here, there) = (Scheduler::new(8)?, Scheduler::new(8)?);
     let owner = Log::new(());
-    let inbox = here.open_inbox(owner.clone()).unwrap();
-    block_on(&there, there.start(Message { ring: here.as_raw_fd(), user_data: inbox.user_data() })).unwrap();
+    let inbox = here.open_inbox(owner.clone())?;
+    block_on(&there, there.start(Message { ring: here.as_raw_fd(), user_data: inbox.user_data() }))?;
     drop(here);
     assert_eq!((owner.seen(), Rc::strong_count(&owner)), (vec![(0, 42, false)], 1));
+    Ok(())
 }

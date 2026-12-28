@@ -11,7 +11,7 @@ use std::{
     io::{self, Write as _},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     rc::Rc,
-    sync::{Arc, Mutex, atomic::Ordering::SeqCst},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering::SeqCst},
     task::{Context, Wake, Waker},
     time::{Duration, Instant},
 };
@@ -70,12 +70,12 @@ impl Buffers {
         self.tail.set(self.tail.get().wrapping_add(1));
     }
 
-    fn take(&self, completion: Completion) -> Vec<u8> {
-        let id = cqueue::buffer_select(completion.flags).expect("a buffer was used");
+    fn take(&self, completion: Completion) -> Test<Vec<u8>> {
+        let id = cqueue::buffer_select(completion.flags).ok_or_else(|| Failure::missing("the buffer"))?;
         // SAFETY: the kernel is done with this buffer until it is given back.
         let bytes = unsafe { std::ptr::read_volatile(&self.data[usize::from(id)]) }[..completion.res as usize].to_vec();
         self.give_back(id);
-        bytes
+        Ok(bytes)
     }
 }
 
@@ -102,23 +102,24 @@ impl Drop for Buffers {
 }
 
 #[test]
-fn multishot_receive_into_provided_buffers() {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Buffers::new()).unwrap();
-    let (mut client, server) = tcp_pair();
+fn multishot_receive_into_provided_buffers() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Buffers::new())?;
+    let (mut client, server) = tcp_pair()?;
     let entry = opcode::RecvMulti::new(Fd(server.as_raw_fd()), 7).build();
     let owner = Log::new(server);
     // SAFETY: the owner holds the socket, the extension the buffers; one last completion.
-    unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }.unwrap();
+    unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }?;
     // More rounds than there are buffers: they do come back.
     for round in 0..10u8 {
-        client.write_all(&[round; 5]).unwrap();
-        owner.wait(&ring, 1);
+        client.write_all(&[round; 5])?;
+        owner.wait(&ring, 1)?;
         let completion = owner.seen.borrow_mut().remove(0);
-        assert_eq!(ring.extension().take(completion), [round; 5]);
+        assert_eq!(ring.extension().take(completion)?, [round; 5]);
     }
     drop(client);
-    owner.wait(&ring, 1);
+    owner.wait(&ring, 1)?;
     assert_eq!(owner.seen(), [(0, 0, true)]);
+    Ok(())
 }
 
 /// A slot of the registered file table.
@@ -143,23 +144,24 @@ impl Extension for Registered {
 }
 
 #[test]
-fn registered_files_and_buffers() {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Registered(RefCell::new(Box::new([0; 64])))).unwrap();
-    let (reader, mut writer) = pipe();
-    ring.with_submitter(|submitter| submitter.register_files(&[reader.as_raw_fd()])).unwrap().unwrap();
-    writer.write_all(b"fixed").unwrap();
+fn registered_files_and_buffers() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Registered(RefCell::new(Box::new([0; 64]))))?;
+    let (reader, mut writer) = pipe()?;
+    ring.with_submitter(|submitter| submitter.register_files(&[reader.as_raw_fd()]))??;
+    writer.write_all(b"fixed")?;
     // An ordinary operation accepts the registered file.
     let (result, buf) = block_on(&ring, ring.start(Read(FixedFile(0), Vec::with_capacity(8))));
-    assert_eq!((result.unwrap(), buf.as_slice()), (5, &b"fixed"[..]));
+    assert_eq!((result?, buf.as_slice()), (5, &b"fixed"[..]));
 
-    writer.write_all(b"buffer").unwrap();
+    writer.write_all(b"buffer")?;
     let memory = ring.extension().0.borrow_mut().as_mut_ptr();
     let entry = opcode::ReadFixed::new(Fd(reader.as_raw_fd()), memory, 64, 0).build();
     let owner = Log::new(reader);
     // SAFETY: the owner holds the file, the extension the buffer; one completion.
-    unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }.unwrap();
-    owner.wait(&ring, 1);
+    unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }?;
+    owner.wait(&ring, 1)?;
     assert_eq!((owner.seen()[0].1, &ring.extension().0.borrow()[..6]), (6, &b"buffer"[..]));
+    Ok(())
 }
 
 gk_ring_arc_struct! {
@@ -167,6 +169,19 @@ gk_ring_arc_struct! {
     struct Mailbox {
         wakers: Mutex<Vec<Waker>>,
         eventfd: File,
+    }
+}
+
+impl Mailbox {
+    /// A thread that panicked with the lock leaves a list that is still whole.
+    fn wakers(&self) -> MutexGuard<'_, Vec<Waker>> {
+        self.wakers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hand `waker` to the thread of the ring, and end its sleep.
+    fn wake(&self, waker: Waker) -> io::Result<()> {
+        self.wakers().push(waker);
+        (&self.eventfd).write_all(&1u64.to_ne_bytes())
     }
 }
 
@@ -203,9 +218,10 @@ impl Extension for Remote {
         if !self.armed.on.replace(true) {
             let entry = opcode::Read::new(Fd(self.armed.shared.eventfd.as_raw_fd()), self.armed.count.as_ptr().cast(), 8).build();
             // SAFETY: the owner holds the eventfd and the number; one completion.
-            unsafe { ring.start_entries([entry], Ends::Each, self.armed.clone()) }.unwrap();
+            let armed = unsafe { ring.start_entries([entry], Ends::Each, self.armed.clone()) };
+            assert!(armed.is_ok(), "{armed:?}");
         }
-        let wakers = std::mem::take(&mut *self.shared.wakers.lock().unwrap());
+        let wakers = std::mem::take(&mut *self.shared.wakers());
         let sleep = wakers.is_empty();
         wakers.into_iter().for_each(Waker::wake);
         sleep
@@ -213,8 +229,8 @@ impl Extension for Remote {
 }
 
 #[test]
-fn wake_from_another_thread() {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Remote::new()).unwrap();
+fn wake_from_another_thread() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Remote::new())?;
     let shared = ring.extension().shared.clone();
     // The task shares only a flag with the thread, never the ring.
     let done = Arc::new(Flag::default());
@@ -231,15 +247,15 @@ fn wake_from_another_thread() {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(50));
                     done.wake();
-                    shared.wakers.lock().unwrap().push(waker);
-                    (&shared.eventfd).write_all(&1u64.to_ne_bytes()).unwrap();
+                    shared.wake(waker)
                 })
             });
             std::task::Poll::Pending
         }),
     );
     assert!((50..5000).contains(&start.elapsed().as_millis()));
-    thread.into_inner().unwrap().join().unwrap();
+    join(thread.into_inner().ok_or_else(|| Failure::missing("the thread"))?)??;
+    Ok(())
 }
 
 /// Writes down when it is called.
@@ -290,38 +306,40 @@ impl Extension for Steps {
 }
 
 #[test]
-fn an_extension_is_called_at_each_step() {
+fn an_extension_is_called_at_each_step() -> Test {
     let steps = Rc::new(Steps::default());
     let dynamic: Rc<dyn Extension> = steps.clone();
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), (dynamic, Steps::default())).unwrap();
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), (dynamic, Steps::default()))?;
     let mut nop = ring.start(Nop);
     assert!(poll_once(&mut nop).is_pending());
-    ring.park().unwrap();
+    ring.park()?;
     assert_eq!(steps.steps.take(), ["attached", "before_sleep", "before_enter", "after_wait", "wake", "after_reap"]);
     assert_eq!(ring.extension().1.steps.take(), ["attached", "before_sleep", "before_enter", "after_wait", "after_reap"]);
-    ring.submit().unwrap();
+    ring.submit()?;
     assert_eq!(steps.steps.take(), ["before_enter", "after_reap"]);
     // The second one has work: nothing is in flight, so a sleep would never end.
     ring.extension().1.busy.set(true);
-    ring.park().unwrap();
+    ring.park()?;
     assert_eq!(steps.steps.take(), ["before_sleep", "before_enter", "after_reap"]);
     drop(ring);
     assert_eq!(steps.steps.take(), ["shutdown"]);
+    Ok(())
 }
 
 #[test]
-fn an_extension_shapes_the_wait() {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Steps::default()).unwrap();
+fn an_extension_shapes_the_wait() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), Steps::default())?;
     ring.extension().wait.set(Wait { completions: 2, at_most: Duration::from_millis(50) });
     let timed_park = || {
         let start = Instant::now();
-        ring.park_timeout(Duration::from_secs(5)).unwrap();
-        start.elapsed()
+        ring.park_timeout(Duration::from_secs(5))?;
+        io::Result::Ok(start.elapsed())
     };
     let _one = ring.start(Nop);
-    assert!((40..4000).contains(&timed_park().as_millis()), "one completion is enough after 50 ms");
+    assert!((40..4000).contains(&timed_park()?.as_millis()), "one completion is enough after 50 ms");
     let _two = (ring.start(Nop), ring.start(Nop));
-    assert!(timed_park() < Duration::from_millis(40), "two are enough at once");
+    assert!(timed_park()? < Duration::from_millis(40), "two are enough at once");
+    Ok(())
 }
 
 /// Starts what ends the sleep when it is asked how to sleep.
@@ -335,16 +353,18 @@ impl Extension for StartsInWait {
     }
 
     fn wait(&self, _configured: Wait) -> Wait {
-        drop(self.0.borrow().as_ref().unwrap().start(Nop));
+        let Some(ring) = self.0.borrow().clone() else { panic!("it was attached") };
+        drop(ring.start(Nop));
         Wait::default()
     }
 }
 
 #[test]
-fn an_extension_may_use_the_ring_when_asked_how_to_wait() {
-    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), StartsInWait::default()).unwrap();
+fn an_extension_may_use_the_ring_when_asked_how_to_wait() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(8), StartsInWait::default())?;
     // Nothing else is in flight.
-    ring.park_timeout(Duration::from_secs(5)).unwrap();
+    ring.park_timeout(Duration::from_secs(5))?;
+    Ok(())
 }
 
 #[test]

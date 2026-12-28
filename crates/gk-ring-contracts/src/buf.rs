@@ -33,7 +33,7 @@
 //! with `By` left at `()`.
 
 use std::{
-    fmt,
+    fmt, io,
     marker::PhantomData,
     ops::{Bound, RangeBounds},
     rc::Rc,
@@ -41,7 +41,7 @@ use std::{
 };
 
 /// A result and the buffer the operation used, which comes back in every case.
-pub type BufResult<T, B> = (std::io::Result<T>, B);
+pub type BufResult<T, B> = (io::Result<T>, B);
 
 /// A buffer the kernel can read from.
 ///
@@ -59,9 +59,8 @@ pub unsafe trait IoBuf<By = ()>: Unpin + 'static {
 
     /// The part `range` of the initialized bytes, as a buffer of its own.
     ///
-    /// # Panics
-    /// If the range is not inside the initialized bytes.
-    fn into_slice(self, range: impl RangeBounds<usize>) -> Slice<Self, By>
+    /// If the range is not inside the initialized bytes, the error hands the buffer back.
+    fn into_slice(self, range: impl RangeBounds<usize>) -> Result<Slice<Self, By>, OutOfRange<Self>>
     where
         Self: Sized,
     {
@@ -95,9 +94,8 @@ pub unsafe trait IoBufMut<By = ()>: Unpin + 'static {
     ///
     /// A full buffer has no rest: receiving into no room returns 0, which looks like the end. Reserve first.
     ///
-    /// # Panics
-    /// If the range starts past the initialized bytes or ends past the room.
-    fn into_slice_mut(mut self, range: impl RangeBounds<usize>) -> Slice<Self, By>
+    /// If the range starts past the initialized bytes or ends past the room, the error hands the buffer back.
+    fn into_slice_mut(mut self, range: impl RangeBounds<usize>) -> Result<Slice<Self, By>, OutOfRange<Self>>
     where
         Self: Sized + IoBuf<By>,
     {
@@ -122,26 +120,68 @@ impl<T: fmt::Debug, By> fmt::Debug for Slice<T, By> {
 }
 
 impl<T, By> Slice<T, By> {
-    fn new(buf: T, range: impl RangeBounds<usize>, init: usize, total: usize) -> Self {
+    fn new(buf: T, range: impl RangeBounds<usize>, init: usize, total: usize) -> Result<Self, OutOfRange<T>> {
+        // `saturating_add`: no buffer has `usize::MAX` bytes, so that is out of range too.
         let begin = match range.start_bound() {
             Bound::Included(&n) => n,
-            Bound::Excluded(&n) => n.checked_add(1).expect("slice start out of range"),
+            Bound::Excluded(&n) => n.saturating_add(1),
             Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            Bound::Included(&n) => n.checked_add(1).expect("slice end out of range"),
+            Bound::Included(&n) => n.saturating_add(1),
             Bound::Excluded(&n) => n,
             Bound::Unbounded => total,
         };
-        assert!(begin <= end, "slice starts at {begin} but ends at {end}");
-        assert!(begin <= init, "slice starts at {begin}, past the {init} initialized bytes");
-        assert!(end <= total, "slice ends at {end}, past the {total} bytes of the buffer");
-        Self { buf, begin, end, by: PhantomData }
+        if begin <= end && begin <= init && end <= total {
+            Ok(Self { buf, begin, end, by: PhantomData })
+        } else {
+            Err(OutOfRange { buf, begin, end, init, total })
+        }
     }
 
     /// The whole buffer again.
     pub fn into_inner(self) -> T {
         self.buf
+    }
+}
+
+/// The range given to [`IoBuf::into_slice`] or [`IoBufMut::into_slice_mut`] does not fit the buffer, which is in here.
+///
+/// It turns into an [`io::Error`] of the kind `InvalidInput`, which drops the buffer.
+pub struct OutOfRange<T> {
+    buf: T,
+    begin: usize,
+    end: usize,
+    init: usize,
+    total: usize,
+}
+
+impl<T> OutOfRange<T> {
+    /// The buffer, as it was.
+    pub fn into_inner(self) -> T {
+        self.buf
+    }
+}
+
+impl<T> fmt::Display for OutOfRange<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { begin, end, init, total, .. } = self;
+        write!(f, "the range {begin}..{end} does not fit a buffer of {total} bytes, {init} of them initialized")
+    }
+}
+
+/// Without the buffer, so that an error can be shown whatever the buffer is.
+impl<T> fmt::Debug for OutOfRange<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OutOfRange({self})")
+    }
+}
+
+impl<T> std::error::Error for OutOfRange<T> {}
+
+impl<T> From<OutOfRange<T>> for io::Error {
+    fn from(error: OutOfRange<T>) -> Self {
+        Self::new(io::ErrorKind::InvalidInput, error.to_string())
     }
 }
 
@@ -265,24 +305,26 @@ mod tests {
     }
 
     #[test]
-    fn slice_reads_only_its_range() {
-        let part = b"hello world".to_vec().into_slice(6..=8);
+    fn slice_reads_only_its_range() -> io::Result<()> {
+        let part = b"hello world".to_vec().into_slice(6..=8)?;
         assert_eq!(bytes(&part), b"wor");
-        assert_eq!(bytes(&part.into_slice(1..)), b"or");
-        assert_eq!(bytes(&"abc".into_slice(3..)), b"");
+        assert_eq!(bytes(&part.into_slice(1..)?), b"or");
+        assert_eq!(bytes(&"abc".into_slice(3..)?), b"");
+        Ok(())
     }
 
     #[test]
-    fn a_vec_is_filled_up_to_its_capacity_and_takes_the_new_length() {
+    fn a_vec_is_filled_up_to_its_capacity_and_takes_the_new_length() -> io::Result<()> {
         let mut buf = Vec::with_capacity(8);
         buf.extend_from_slice(b"12345");
         fill(&mut buf, b"abc");
         assert_eq!(buf, b"abc");
         let total = buf.capacity();
-        let mut tail = buf.into_slice_mut(3..);
+        let mut tail = buf.into_slice_mut(3..)?;
         assert_eq!(tail.bytes_total(), total - 3);
         fill(&mut tail, b"def");
         assert_eq!(tail.into_inner(), b"abcdef");
+        Ok(())
     }
 
     #[test]
@@ -292,19 +334,38 @@ mod tests {
         assert_eq!(&buf[..], b"xy\0\0");
     }
 
-    #[test]
-    #[should_panic(expected = "past the 2 initialized bytes")]
-    fn a_slice_cannot_skip_uninitialized_bytes() {
-        let mut buf = Vec::with_capacity(8);
-        buf.extend_from_slice(b"ab");
-        let _ = buf.into_slice_mut(3..);
+    /// What a refused range says, and the buffer it hands back.
+    fn refused<T>(slice: Result<Slice<T>, OutOfRange<T>>) -> Option<(String, T)> {
+        slice.err().map(|error| (error.to_string(), error.into_inner()))
     }
 
     #[test]
-    #[should_panic(expected = "past the 2 bytes")]
-    fn a_read_slice_ends_at_the_initialized_bytes() {
-        let mut buf = Vec::with_capacity(8);
-        buf.extend_from_slice(b"ab");
-        let _ = buf.into_slice(..3);
+    fn a_range_that_does_not_fit_hands_the_buffer_back() {
+        let ab = || {
+            let mut buf = Vec::with_capacity(8);
+            buf.extend_from_slice(b"ab");
+            buf
+        };
+        let total = ab().capacity();
+        let says = |begin: usize, end: usize, total: usize| {
+            let text = format!("the range {begin}..{end} does not fit a buffer of {total} bytes, 2 of them initialized");
+            Some((text, b"ab".to_vec()))
+        };
+        assert_eq!(refused(ab().into_slice_mut(3..)), says(3, total, total), "it would skip uninitialized bytes");
+        assert_eq!(refused(ab().into_slice_mut(..=total)), says(0, total + 1, total), "past the room");
+        assert_eq!(refused(ab().into_slice(..3)), says(0, 3, 2), "past the initialized bytes");
+        #[expect(clippy::reversed_empty_ranges, reason = "it is what is tested")]
+        let backwards = ab().into_slice(2..1);
+        assert_eq!(refused(backwards), says(2, 1, 2));
+        // One more than these is no number.
+        assert_eq!(refused(ab().into_slice(..=usize::MAX)), says(0, usize::MAX, 2));
+        let behind = (Bound::Excluded(usize::MAX), Bound::Unbounded);
+        assert_eq!(refused(ab().into_slice(behind)), says(usize::MAX, 2, 2));
+    }
+
+    #[test]
+    fn a_range_that_does_not_fit_is_an_invalid_input() {
+        let error = "abc".into_slice(4..).err().map(io::Error::from);
+        assert_eq!(error.map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
     }
 }

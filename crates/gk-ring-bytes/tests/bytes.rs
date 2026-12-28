@@ -4,6 +4,7 @@
 mod common;
 
 use bytes::{Bytes, BytesMut};
+use common::Test;
 use gk_ring_core::buf::{IoBuf, IoBufMut};
 // All that a program needs which takes the types from `bytes` itself.
 use gk_ring_bytes as _;
@@ -38,66 +39,70 @@ fn p58_a_bytes_mut_is_filled_up_to_its_capacity_and_takes_the_new_length() {
 }
 
 #[test]
-fn p58_receiving_behind_a_message_split_off() {
+fn p58_receiving_behind_a_message_split_off() -> Test {
     let mut buf = BytesMut::with_capacity(16);
     fill(&mut buf, b"message|par");
     let message = buf.split_to(7).freeze();
     // Both are parts of one allocation now.
     let len = buf.len();
-    let mut rest = buf.into_slice_mut(len..);
+    let mut rest = buf.into_slice_mut(len..)?;
     assert_eq!(rest.bytes_total(), 16 - 7 - len);
     fill(&mut rest, b"tial!");
     assert_eq!((read(&message), &rest.into_inner().freeze()[..]), (&b"message"[..], &b"|partial!"[..]));
+    Ok(())
 }
 
 #[test]
-fn p57_p59_bytes_keep_their_own_slice() {
+fn p57_p59_bytes_keep_their_own_slice() -> Test {
     let whole = Bytes::from(b"header body".to_vec());
     // With `IoBuf` in scope this is still the method of `Bytes`. A trait method `slice(self)` would come before it.
     let body: Bytes = whole.slice(7..);
     assert_eq!((read(&body), body.read_ptr()), (&b"body"[..], whole.read_ptr().wrapping_add(7)));
-    assert_eq!(read(&whole.into_slice(..6)), b"header");
+    assert_eq!(read(&whole.into_slice(..6)?), b"header");
     let owned = Bytes::from_owner([1u8, 2, 3]);
     let before = owned.read_ptr();
     let moved = Box::new(owned);
     assert_eq!((read(&*moved), moved.read_ptr()), (&[1u8, 2, 3][..], before));
+    Ok(())
 }
 
 #[cfg(not(miri))] // io_uring is a system call miri does not know.
 #[test]
-fn p57_p58_bytes_travel_without_a_copy() {
+fn p57_p58_bytes_travel_without_a_copy() -> Test {
     use gk_ring_core::{fs, net, ring::SharedFd};
     use gk_ring_scheduler::Scheduler;
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
-    let ring = Scheduler::new(8).unwrap();
-    let (client, server) = UnixStream::pair().unwrap();
+    let ring = Scheduler::new(8)?;
+    let (client, server) = UnixStream::pair()?;
     let (client, server) = (SharedFd::new(client), SharedFd::new(server));
     common::block_on(&ring, async {
         // Nothing here names `ForBytes`.
         let message = Bytes::from(b"first|second".to_vec());
         let (n, back) = net::send(&ring, &client, message.slice(..9), 0).await;
-        assert_eq!((n.unwrap(), back.as_ptr()), (9, message.as_ptr()));
+        assert_eq!((n?, back.as_ptr()), (9, message.as_ptr()));
         let mut buf = BytesMut::with_capacity(64);
         buf.extend_from_slice(b"old bytes that are longer than the message");
         let place = buf.as_ptr();
         let (n, mut buf) = net::recv(&ring, &server, buf, 0).await;
-        assert_eq!((n.unwrap(), &buf[..], buf.as_ptr()), (9, &b"first|sec"[..], place));
+        assert_eq!((n?, &buf[..], buf.as_ptr()), (9, &b"first|sec"[..], place));
         let first = buf.split_to(6).freeze();
-        net::send(&ring, &client, message.slice(9..), 0).await.0.unwrap();
+        net::send(&ring, &client, message.slice(9..), 0).await.0?;
         // Behind the half message, in the same allocation as `first`.
         let len = buf.len();
-        let (n, rest) = net::recv(&ring, &server, buf.into_slice_mut(len..), 0).await;
+        let (n, rest) = net::recv(&ring, &server, buf.into_slice_mut(len..)?, 0).await;
         let second = rest.into_inner().freeze();
-        assert_eq!((n.unwrap(), &first[..], &second[..]), (3, &b"first|"[..], &b"second"[..]));
+        assert_eq!((n?, &first[..], &second[..]), (3, &b"first|"[..], &b"second"[..]));
         assert_eq!(second.as_ptr(), place.wrapping_add(6));
 
-        let (reader, writer) = common::pipe();
+        let (reader, writer) = common::pipe()?;
         let (reader, writer) = (SharedFd::new(OwnedFd::from(reader)), SharedFd::new(OwnedFd::from(writer)));
-        assert_eq!(fs::write(&ring, &writer, second.clone()).await.0.unwrap(), 6);
+        assert_eq!(fs::write(&ring, &writer, second.clone()).await.0?, 6);
         assert_eq!(fs::read(&ring, &reader, BytesMut::with_capacity(8)).await.1, second);
         // The buffers of the standard library beside them.
-        fs::write(&ring, &writer, "text").await.0.unwrap();
+        fs::write(&ring, &writer, "text").await.0?;
         assert_eq!(fs::read(&ring, &reader, vec![0; 8]).await.1, b"text");
-    });
+        Test::Ok(())
+    })?;
+    Ok(())
 }

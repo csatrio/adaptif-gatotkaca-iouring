@@ -26,5 +26,8 @@ unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]
+# A failure is handled with conditional logic, in tests too (docs/QA.md Q23).
+unwrap_used = "deny"
+expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"

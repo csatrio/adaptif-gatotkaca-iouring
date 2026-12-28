@@ -13,6 +13,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `gk-ring-utils` with `GkRingArc`, an intrusive pointer with a `u64` count and no weak pointers, adapted from `GkArc` of
   `adaptif-gatotkaca-threadpool`.
 - Buffer traits that another crate can implement for foreign types such as `bytes::BytesMut`.
+- `into_slice` and `into_slice_mut` return an error with the buffer in it for a range that does not fit. No `unwrap` or `expect` in
+  any crate (Q23).
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
 
 ### Fixed against the source
