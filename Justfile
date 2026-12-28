@@ -26,6 +26,9 @@ check: check-shell
     cargo clippy -q -p gk-ring-core --lib --no-default-features --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-core --lib --no-default-features --features net --message-format=short -- -D warnings
+    @# Hooks of newer kernels are left out: the rest still builds without them (docs/QA.md Q33). Apart, not to build the usual one again.
+    GK_RING_KERNEL=6.13 cargo clippy -q -p gk-ring-core --all-targets --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
+    GK_RING_KERNEL=5.0 cargo clippy -q -p gk-ring-core --lib --no-default-features --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-bytes --lib --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-scheduler --lib --message-format=short -- -D warnings
 

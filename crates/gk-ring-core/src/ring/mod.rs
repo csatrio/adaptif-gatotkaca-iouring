@@ -6,6 +6,7 @@
 //! | multishot operations, zero-copy sends, linked chains | [`Completions`], [`Handle::start_entries`] |
 //! | registered buffers and files, buffer rings | [`Handle::with_submitter`], [`AsTarget`] |
 //! | messages from other rings | [`Handle::open_inbox`] |
+//! | the same with ready-made entries, there only if the kernel has the feature | [`advanced`](crate::advanced) |
 //! | a scheduler: when to enter, try again, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
 
 mod fd;
@@ -322,6 +323,11 @@ impl Handle {
     /// What the ring was built with. An operation of another crate can read it, as those of `fs` and `net` do.
     pub fn settings(&self) -> &GkRingBuilder {
         &self.shared.settings
+    }
+
+    /// Whether `token` names an inbox that is open.
+    pub fn is_inbox(&self, token: Token) -> bool {
+        self.shared.core.borrow_mut().slots.is_inbox(token)
     }
 
     /// Call the kernel interface of the ring, to register buffers, files or buffer rings.

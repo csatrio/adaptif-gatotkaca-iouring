@@ -11,7 +11,8 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 
 ## Module inventory
 
-`later`: not in this crate's basic scope; a later crate builds it on the hook named (Q3).
+`later`: not in this crate's basic scope; a later crate builds it on the hook named (Q3). `advanced` has the entries and registrations
+for it (Q33).
 
 | Module of the source | Lines | Goes to |
 |---|---|---|
@@ -30,7 +31,7 @@ program was thrown away. Evidence is named by its path under `crates/gk-ring-cor
 | `driver/{thread,doorbell}.rs`, `uring/waker.rs`, `msg_ring/` | 2,600 | later: sleep hook, inbox |
 | `driver/readiness.rs`, `op/poll.rs` | 1,560 | later: stream hook |
 | `driver/ring.rs` | 230 | drop: Q9 |
-| `driver/kernel.rs` | 230 | `ring`: one check when the ring is built |
+| `driver/kernel.rs` | 230 | `ring`: one check when the ring is built; `build.rs`: the version decides which hooks there are (Q33) |
 | `driver/op/{fadvise,mkdir,rename,symlink,unlink,splice,shutdown,sockopt,cancel_fd}.rs` | 540 | later: operation trait |
 | `fs/`, `net/`, `io/`, `tls/` | 23,000 | drop: Q4 |
 | `runtime`, `scheduler`, `task`, `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q19 |

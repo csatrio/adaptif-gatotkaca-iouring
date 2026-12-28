@@ -22,6 +22,9 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - The table of what is in flight is a raw array with a slot for each entry of the completion queue (Q30): a NOP takes 123 ns, and took
   147 with the first table.
 - The work of a completion is done straight from the kernel's queue, through `Ring::reap_one` (Q32): a NOP takes 116 ns against 123.
+- `gk_ring_core::advanced`: hooks for multishot, provided buffers, zero-copy and vectored sends, registered buffers and files, chains,
+  messages to a ring from any thread, futexes and socket options. Each exists only if the kernel has the feature, or that of
+  `GK_RING_KERNEL` (Q33).
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

@@ -25,6 +25,8 @@ there is no executor and no global state.
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
+| `gk-ring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `mod.rs` the entries, `register.rs` what is registered, `address.rs` messages to an inbox |
+| `gk-ring-core/build.rs` | sets `cfg(kernel = "...")` for each version that brought a feature, up to that of the kernel |
 | `gk-ring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
 | `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, try again, make room, park, deliver, shut down |
@@ -46,7 +48,7 @@ there is no executor and no global state.
    What is in there is older than what the ring still has, so `deliver` does it first.
 5. The woken future takes the result out of the slot, which frees it.
 
-`fs` and `net` are operations like those of any other crate: they use only the public trait.
+`fs` and `net` are operations like those of any other crate: they use only the public trait. So does `advanced`.
 
 ## The table of what is in flight
 
@@ -99,7 +101,12 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 | `WorkQueue` and the methods of `Ring` | a scheduler |
 | `Extension`, the type parameter of `Scheduler` | before entering, before and after sleeping, after reaping, how to wait, how to wake, at shutdown |
 
-`gk-ring-core/tests/hooks.rs` and `gk-ring-scheduler/tests/extension.rs` build each of these features in small, and
+`advanced` has the entries and registrations of these features ready-made (QA.md Q33); its documentation lists them with their
+versions of Linux. What an entry points to is the caller's to keep, as `start_entries` says. An `InboxAddress` can be made only of an
+open inbox: a message to any other token would end an operation that the kernel still works on. It holds a descriptor of the ring of
+its own, because the number of a closed one is soon another file.
+
+`gk-ring-core/tests/advanced.rs` runs each of them. `gk-ring-core/tests/hooks.rs` and `gk-ring-scheduler/tests/extension.rs` build each of these features in small, and
 `gk-ring-core/tests/by_hand.rs` drives a ring without the scheduler.
 
 ## Settings

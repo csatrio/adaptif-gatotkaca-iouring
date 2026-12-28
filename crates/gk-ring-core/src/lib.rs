@@ -2,6 +2,8 @@
 //!
 //! - [`ring`]: the ring, the [`Operation`](ring::Operation) trait every operation implements, and the hooks for advanced
 //!   features ([`Completions`](ring::Completions)) and for a scheduler ([`WorkQueue`](ring::WorkQueue)).
+//! - [`advanced`]: the hooks for multishot, zero-copy, registered buffers and files, chains and messages, each there only
+//!   if the kernel has the feature.
 //! - [`buf`]: the buffers an operation can own.
 #![cfg_attr(feature = "fs", doc = "- [`fs`]: operations on files (feature `fs`, on by default).")]
 #![cfg_attr(feature = "net", doc = "- [`net`]: operations on sockets (feature `net`, on by default).")]
@@ -43,6 +45,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("io_uring exists only on Linux");
 
+pub mod advanced;
 #[cfg(feature = "fs")]
 pub mod fs;
 #[cfg(feature = "net")]
@@ -53,6 +56,12 @@ pub mod ring;
 pub use gk_ring_contracts::buf::{self, BufResult};
 /// The crate the entries are built with, in the version this crate uses.
 pub use io_uring;
+
+/// `flags` with the safety flag `safety`, if the settings of the ring want it. If not, the caller's own flags stand.
+#[cfg(any(feature = "net", kernel = "5.19"))]
+fn with_safety(flags: i32, safety: i32, wanted: bool) -> i32 {
+    if wanted { flags | safety } else { flags }
+}
 
 /// The length of a buffer as an entry holds it. A longer buffer is used in part, which is a short read or write.
 #[cfg(any(feature = "fs", feature = "net"))]

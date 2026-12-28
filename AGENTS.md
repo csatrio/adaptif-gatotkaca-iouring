@@ -74,7 +74,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | Crate | Holds |
 |---|---|
 | `crates/gk-ring-contracts/` | what crosses crates: traits and plain data |
-| `crates/gk-ring-core/` | the ring, the operation hooks, `fs` and `net` |
+| `crates/gk-ring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
 | `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
 | `crates/gk-ring-bytes/` | the buffers of `bytes` |
 | `crates/gk-ring-utils/` | `GkRingArc` |
@@ -88,6 +88,8 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
   path.
 - The tests of a file share one ring (the user's rule): a test runs in `on_ring`. It builds its own only if it is about building or
   dropping one, about settings, an extension or the number of slots, or drives a `Ring` without the scheduler.
+- Which hooks of `gk-ring-core` exist depends on the kernel of this machine (`docs/QA.md` Q33): `GK_RING_KERNEL=6.13 just test` builds
+  as for that one.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
   `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule.

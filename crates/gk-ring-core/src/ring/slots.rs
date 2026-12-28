@@ -245,6 +245,11 @@ impl Slots {
         }
     }
 
+    /// Whether `token` names an inbox that is open.
+    pub(super) fn is_inbox(&mut self, token: Token) -> bool {
+        self.get(token.0).is_some_and(|slot| slot.state == State::Inbox)
+    }
+
     /// A completion arrived. Returns what it leaves to do.
     #[inline]
     pub(super) fn complete(&mut self, user_data: u64, res: i32, flags: u32) -> Reaped {
@@ -706,7 +711,9 @@ mod tests {
         run(complete(&mut slots, token.0, 1, 0));
         run(complete(&mut slots, token.0, 2, 0));
         assert_eq!(slots.in_flight().0, 0, "the kernel owes it nothing");
+        assert!(slots.is_inbox(token));
         drop(slots.close_inbox(token));
+        assert!(!slots.is_inbox(token));
         run(complete(&mut slots, token.0, 3, 0));
         assert_eq!((log.0.borrow().len(), Rc::strong_count(&log)), (2, 1));
         Ok(())

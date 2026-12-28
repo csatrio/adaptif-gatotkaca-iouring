@@ -25,13 +25,8 @@ use crate::{
     buf::{IoBuf, IoBufMut},
     entry_len,
     ring::{AsTarget, Handle, Op, Operation, RingError, SharedFd, opened},
-    with_target,
+    with_safety, with_target,
 };
-
-/// `flags` with the safety flag `safety`, if the settings of the ring want it. If not, the caller's own flags stand.
-fn with_safety(flags: i32, safety: i32, wanted: bool) -> i32 {
-    if wanted { flags | safety } else { flags }
-}
 
 /// The operation of [`recv`].
 pub struct Recv<F, B, By = ()> {
