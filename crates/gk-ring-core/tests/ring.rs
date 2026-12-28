@@ -25,18 +25,19 @@ fn only(close: Result<Op<Close>, SharedFd>) -> Test<Op<Close>> {
 
 #[test]
 fn p1_an_operation_reaches_the_kernel_when_the_ring_is_driven() -> Test {
-    let ring = Scheduler::new(8)?;
-    let (mut reader, writer) = pipe()?;
-    // SAFETY: a plain call on an open file.
-    unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-    let mut op = ring.start(Write(SharedFd::new(OwnedFd::from(writer)), b"hi".to_vec()));
-    let mut got = [0; 2];
-    assert_eq!(kind(reader.read(&mut got)), Some(ErrorKind::WouldBlock));
-    ring.submit()?;
-    assert_eq!(reader.read(&mut got)?, 2);
-    let Poll::Ready((Ok(2), buf)) = poll_once(&mut op) else { panic!("not done") };
-    assert_eq!(buf, b"hi");
-    Ok(())
+    on_ring(|ring| {
+        let (mut reader, writer) = pipe()?;
+        // SAFETY: a plain call on an open file.
+        unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        let mut op = ring.start(Write(SharedFd::new(OwnedFd::from(writer)), b"hi".to_vec()));
+        let mut got = [0; 2];
+        assert_eq!(kind(reader.read(&mut got)), Some(ErrorKind::WouldBlock));
+        ring.submit()?;
+        assert_eq!(reader.read(&mut got)?, 2);
+        let Poll::Ready((Ok(2), buf)) = poll_once(&mut op) else { panic!("not done") };
+        assert_eq!(buf, b"hi");
+        Ok(())
+    })
 }
 
 #[test]
@@ -86,68 +87,73 @@ fn an_operation_polled_after_it_ended_stays_pending() -> Test {
 
 #[test]
 fn p9_a_failure_is_the_errno() -> Test {
-    let ring = Scheduler::new(4)?;
-    let (_reader, writer) = pipe()?;
-    let (result, buf) = block_on(&ring, ring.start(Read(SharedFd::new(OwnedFd::from(writer)), Vec::with_capacity(4))));
-    assert_eq!((errno(result), buf.len()), (Some(libc::EBADF), 0));
-    Ok(())
+    on_ring(|ring| {
+        let (_reader, writer) = pipe()?;
+        let (result, buf) = block_on(ring, ring.start(Read(SharedFd::new(OwnedFd::from(writer)), Vec::with_capacity(4))));
+        assert_eq!((errno(result), buf.len()), (Some(libc::EBADF), 0));
+        Ok(())
+    })
 }
 
 #[test]
 fn p10_p30_a_dropped_operation_keeps_its_buffer_and_file_until_it_is_cancelled() -> Test {
-    let ring = Scheduler::new(4)?;
-    let (reader, mut writer) = pipe()?;
-    let (buf, freed) = Tracked::new(16);
-    let op = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf));
-    ring.submit()?;
-    drop(op);
-    assert!(!freed.get());
-    writer.write_all(b"x")?; // the reading end is still open
-    while !freed.get() {
-        ring.park_timeout(Duration::from_secs(5))?;
-    }
-    assert_eq!(kind(writer.write(b"x")), Some(ErrorKind::BrokenPipe));
-    Ok(())
+    on_ring(|ring| {
+        let (reader, mut writer) = pipe()?;
+        let (buf, freed) = Tracked::new(16);
+        let op = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf));
+        ring.submit()?;
+        drop(op);
+        assert!(!freed.get());
+        writer.write_all(b"x")?; // the reading end is still open
+        while !freed.get() {
+            ring.park_timeout(Duration::from_secs(5))?;
+        }
+        assert_eq!(kind(writer.write(b"x")), Some(ErrorKind::BrokenPipe));
+        Ok(())
+    })
 }
 
 #[test]
 fn p10_dropping_before_the_submit_is_safe_too() -> Test {
-    let ring = Scheduler::new(4)?;
-    let (reader, _writer) = pipe()?;
-    let (buf, freed) = Tracked::new(16);
-    drop(ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf)));
-    assert!(!freed.get());
-    while !freed.get() {
-        ring.park_timeout(Duration::from_secs(5))?;
-    }
-    Ok(())
+    on_ring(|ring| {
+        let (reader, _writer) = pipe()?;
+        let (buf, freed) = Tracked::new(16);
+        drop(ring.start(Read(SharedFd::new(OwnedFd::from(reader)), buf)));
+        assert!(!freed.get());
+        while !freed.get() {
+            ring.park_timeout(Duration::from_secs(5))?;
+        }
+        Ok(())
+    })
 }
 
 #[test]
 fn p11_a_dropped_close_still_closes() -> Test {
-    let ring = Scheduler::new(4)?;
-    let (mut reader, writer) = pipe()?;
-    drop(only(SharedFd::new(OwnedFd::from(writer)).close(&ring))?);
-    ring.submit()?;
-    assert_eq!(reader.read(&mut [0])?, 0, "the end of the pipe");
-    Ok(())
+    on_ring(|ring| {
+        let (mut reader, writer) = pipe()?;
+        drop(only(SharedFd::new(OwnedFd::from(writer)).close(ring))?);
+        ring.submit()?;
+        assert_eq!(reader.read(&mut [0])?, 0, "the end of the pipe");
+        Ok(())
+    })
 }
 
 #[test]
 fn p31_p32_p33_closing() -> Test {
-    let ring = Scheduler::new(4)?;
-    let (mut reader, writer) = pipe()?;
-    let fd = SharedFd::new(OwnedFd::from(writer));
-    let other = fd.clone();
-    let Err(fd) = fd.close(&ring) else { panic!("another handle exists") };
-    drop(other);
-    block_on(&ring, only(fd.close(&ring))?)?;
-    assert_eq!(reader.read(&mut [0])?, 0);
+    on_ring(|ring| {
+        let (mut reader, writer) = pipe()?;
+        let fd = SharedFd::new(OwnedFd::from(writer));
+        let other = fd.clone();
+        let Err(fd) = fd.close(ring) else { panic!("another handle exists") };
+        drop(other);
+        block_on(ring, only(fd.close(ring))?)?;
+        assert_eq!(reader.read(&mut [0])?, 0);
 
-    let (mut reader, writer) = pipe()?;
-    drop(SharedFd::new(OwnedFd::from(writer)));
-    assert_eq!(reader.read(&mut [0])?, 0, "closed without the ring");
-    Ok(())
+        let (mut reader, writer) = pipe()?;
+        drop(SharedFd::new(OwnedFd::from(writer)));
+        assert_eq!(reader.read(&mut [0])?, 0, "closed without the ring");
+        Ok(())
+    })
 }
 
 #[test]
@@ -164,13 +170,14 @@ fn a_close_on_a_dropped_ring_closes_the_file() -> Test {
 
 #[test]
 fn p8_operations_wait_side_by_side() -> Test {
-    let ring = Scheduler::new(4)?;
-    let (reader, writer) = pipe()?;
-    let read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), Vec::with_capacity(8)));
-    let write = ring.start(Write(SharedFd::new(OwnedFd::from(writer)), "ping"));
-    let ((read, buf), (written, _)) = block_on(&ring, async { (read.await, write.await) });
-    assert_eq!((read?, written?, buf.as_slice()), (4, 4, &b"ping"[..]));
-    Ok(())
+    on_ring(|ring| {
+        let (reader, writer) = pipe()?;
+        let read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), Vec::with_capacity(8)));
+        let write = ring.start(Write(SharedFd::new(OwnedFd::from(writer)), "ping"));
+        let ((read, buf), (written, _)) = block_on(ring, async { (read.await, write.await) });
+        assert_eq!((read?, written?, buf.as_slice()), (4, 4, &b"ping"[..]));
+        Ok(())
+    })
 }
 
 #[test]

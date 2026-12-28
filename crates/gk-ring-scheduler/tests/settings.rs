@@ -106,8 +106,12 @@ fn the_queue_sizes_are_those_asked_for() -> Test {
     assert_eq!(queues(GkRingBuilder::new().entries(4096)), (4096, 8192));
     assert_eq!(queues(GkRingBuilder::new().completions(50_000).entries(4096)), (4096, 50_000));
     assert_eq!(queues(GkRingBuilder::new().entries(16).completions(16)), (16, 16));
-    // As large as the kernel has them.
-    assert_eq!(sizes(GkRingBuilder::new().entries(32_768))?, (true, true));
+    // As large as the kernel has them, and one more. It wants each queue in one piece of memory, and can find none that large while
+    // there is plenty: that is no answer about the size (docs/GOTCHAS.md).
+    assert_eq!(queues(GkRingBuilder::new().entries(32_768)), (32_768, 65_536));
+    let refused = |entries| errno(build(GkRingBuilder::new().entries(entries)));
+    assert!(matches!(refused(32_768), None | Some(libc::ENOMEM)));
+    assert_eq!(refused(32_769), Some(libc::EINVAL));
     // The kernel refuses a completion queue smaller than the submission queue.
     assert!(Scheduler::build(&GkRingBuilder::new().entries(16).completions(4), ()).is_err());
     Ok(())

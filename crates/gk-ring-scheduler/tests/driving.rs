@@ -26,68 +26,72 @@ use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 
 #[test]
 fn p4_submit_does_not_wait() -> Test {
-    let ring = Scheduler::new(4)?;
-    let mut hour = ring.start(Hour::new());
-    let start = Instant::now();
-    ring.submit()?;
-    ring.submit()?;
-    assert!(start.elapsed() < Duration::from_secs(1));
-    assert!(poll_once(&mut hour).is_pending());
-    Ok(())
+    on_ring(|ring| {
+        let mut hour = ring.start(Hour::new());
+        let start = Instant::now();
+        ring.submit()?;
+        ring.submit()?;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(poll_once(&mut hour).is_pending());
+        Ok(())
+    })
 }
 
 #[test]
 fn p6_a_time_out_is_a_normal_return() -> Test {
-    let ring = Scheduler::new(4)?;
-    let start = Instant::now();
-    ring.park_timeout(Duration::from_millis(30))?;
-    assert!((30..5000).contains(&start.elapsed().as_millis()));
-    Ok(())
+    on_ring(|ring| {
+        let start = Instant::now();
+        ring.park_timeout(Duration::from_millis(30))?;
+        assert!((30..5000).contains(&start.elapsed().as_millis()));
+        Ok(())
+    })
 }
 
 /// The kernel takes more seconds than an `i64` holds for a time that is over.
 #[test]
 fn a_timeout_without_an_end_waits_for_the_completion() -> Test {
-    for timeout in [Duration::from_secs(i64::MAX as u64), Duration::from_secs(1 << 63), Duration::MAX] {
-        let ring = Scheduler::new(4)?;
-        let (reader, mut writer) = pipe()?;
-        let mut read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), Vec::with_capacity(1)));
-        assert!(poll_once(&mut read).is_pending());
-        let late = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            std::io::Write::write_all(&mut writer, b"x")
-        });
-        ring.park_timeout(timeout)?;
-        assert!(poll_once(&mut read).is_ready(), "{timeout:?}");
-        let Ok(written) = late.join() else { panic!("the writer panicked") };
-        written?;
-    }
-    Ok(())
+    on_ring(|ring| {
+        for timeout in [Duration::from_secs(i64::MAX as u64), Duration::from_secs(1 << 63), Duration::MAX] {
+            let (reader, mut writer) = pipe()?;
+            let mut read = ring.start(Read(SharedFd::new(OwnedFd::from(reader)), Vec::with_capacity(1)));
+            assert!(poll_once(&mut read).is_pending());
+            let late = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                std::io::Write::write_all(&mut writer, b"x")
+            });
+            ring.park_timeout(timeout)?;
+            assert!(poll_once(&mut read).is_ready(), "{timeout:?}");
+            let Ok(written) = late.join() else { panic!("the writer panicked") };
+            written?;
+        }
+        Ok(())
+    })
 }
 
 #[test]
 fn p7_a_signal_is_a_normal_return() -> Test {
-    extern "C" fn nothing(_: libc::c_int) {}
-    // SAFETY: a zeroed `sigaction` with a handler that does nothing; without `SA_RESTART`.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = nothing as extern "C" fn(libc::c_int) as usize;
-        assert_eq!(libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()), 0);
-    }
-    let ring = Scheduler::new(4)?;
-    // SAFETY: no arguments.
-    let this = unsafe { libc::pthread_self() };
-    let start = Instant::now();
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            // SAFETY: the thread is alive: it waits for this scope.
-            unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
-        });
-        ring.park_timeout(Duration::from_secs(20))
-    })?;
-    assert!(start.elapsed() < Duration::from_secs(10));
-    Ok(())
+    on_ring(|ring| {
+        extern "C" fn nothing(_: libc::c_int) {}
+        // SAFETY: a zeroed `sigaction` with a handler that does nothing; without `SA_RESTART`.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as extern "C" fn(libc::c_int) as usize;
+            assert_eq!(libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()), 0);
+        }
+        // SAFETY: no arguments.
+        let this = unsafe { libc::pthread_self() };
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                // SAFETY: the thread is alive: it waits for this scope.
+                unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
+            });
+            ring.park_timeout(Duration::from_secs(20))
+        })?;
+        assert!(start.elapsed() < Duration::from_secs(10));
+        Ok(())
+    })
 }
 
 thread_local! {
@@ -108,16 +112,17 @@ impl Wake for StartsOnWake {
 
 #[test]
 fn p13_a_waker_may_use_the_ring() -> Test {
-    let ring = Scheduler::new(4)?;
-    HANDLE.set(Some((*ring).clone()));
-    let waker = Waker::from(Arc::new(StartsOnWake));
-    let mut op = ring.start(Nop);
-    assert!(std::pin::Pin::new(&mut op).poll(&mut Context::from_waker(&waker)).is_pending());
-    ring.submit()?;
-    let started = STARTED.take().pop().ok_or_else(|| Failure::missing("what the waker starts"))?;
-    assert_eq!(block_on(&ring, started)?, 0);
-    HANDLE.set(None);
-    Ok(())
+    on_ring(|ring| {
+        HANDLE.set(Some((*ring).clone()));
+        let waker = Waker::from(Arc::new(StartsOnWake));
+        let mut op = ring.start(Nop);
+        assert!(std::pin::Pin::new(&mut op).poll(&mut Context::from_waker(&waker)).is_pending());
+        ring.submit()?;
+        let started = STARTED.take().pop().ok_or_else(|| Failure::missing("what the waker starts"))?;
+        assert_eq!(block_on(ring, started)?, 0);
+        HANDLE.set(None);
+        Ok(())
+    })
 }
 
 struct Panics;
@@ -130,18 +135,19 @@ impl Wake for Panics {
 
 #[test]
 fn p5_p15_a_panic_in_a_waker_loses_no_other_wake() -> Test {
-    let ring = Scheduler::new(4)?;
-    let flag = Arc::new(Flag(AtomicBool::new(false)));
-    let (mut a, mut b) = (ring.start(Nop), ring.start(Nop));
-    let (panics, good) = (Waker::from(Arc::new(Panics)), Waker::from(flag.clone()));
-    assert!(std::pin::Pin::new(&mut a).poll(&mut Context::from_waker(&panics)).is_pending());
-    assert!(std::pin::Pin::new(&mut b).poll(&mut Context::from_waker(&good)).is_pending());
-    assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
-    assert!(!flag.0.load(SeqCst));
-    // Nothing is in flight: if this slept, it would never return.
-    ring.park()?;
-    assert!(flag.0.load(SeqCst));
-    Ok(())
+    on_ring(|ring| {
+        let flag = Arc::new(Flag(AtomicBool::new(false)));
+        let (mut a, mut b) = (ring.start(Nop), ring.start(Nop));
+        let (panics, good) = (Waker::from(Arc::new(Panics)), Waker::from(flag.clone()));
+        assert!(std::pin::Pin::new(&mut a).poll(&mut Context::from_waker(&panics)).is_pending());
+        assert!(std::pin::Pin::new(&mut b).poll(&mut Context::from_waker(&good)).is_pending());
+        assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
+        assert!(!flag.0.load(SeqCst));
+        // Nothing is in flight: if this slept, it would never return.
+        ring.park()?;
+        assert!(flag.0.load(SeqCst));
+        Ok(())
+    })
 }
 
 /// What a panic leaves is work, and not a completion for which the kernel is asked to wait.
@@ -221,15 +227,16 @@ fn p14_work_that_overflows_the_ring_keeps_the_order_and_waits_for_the_next_call(
 /// What a panic left is in the queue of the scheduler, and what came after it in the ring.
 #[test]
 fn p14_what_a_panic_left_comes_before_what_is_newer() -> Test {
-    let ring = Scheduler::new(8)?;
-    let seen = Rc::new(RefCell::default());
-    start_four(&ring, 0, &seen, Then::Panic)?;
-    assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
-    assert_eq!(seen.borrow()[..], [0]);
-    start_four(&ring, 4, &seen, Then::Nothing)?;
-    ring.submit()?;
-    assert_eq!(seen.borrow()[..], (0..8).collect::<Vec<_>>());
-    Ok(())
+    on_ring(|ring| {
+        let seen = Rc::new(RefCell::default());
+        start_four(ring, 0, &seen, Then::Panic)?;
+        assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
+        assert_eq!(seen.borrow()[..], [0]);
+        start_four(ring, 4, &seen, Then::Nothing)?;
+        ring.submit()?;
+        assert_eq!(seen.borrow()[..], (0..8).collect::<Vec<_>>());
+        Ok(())
+    })
 }
 
 #[test]

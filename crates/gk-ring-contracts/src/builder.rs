@@ -30,6 +30,10 @@ pub struct GkRingBuilder {
     ///
     /// The kernel rounds it up to a power of two, has at most 65536, and refuses one smaller than the submission queue. Default:
     /// 2048, and at least twice what the setter [`entries`](Self::entries) is given.
+    ///
+    /// The kernel wants the memory of each of the two queues in one piece: 64 bytes for each entry and 16 for each completion. From
+    /// some hundred KiB on, building a ring can fail with `ENOMEM` while much memory is free in smaller pieces. Such rings are best
+    /// built when the program starts.
     pub completions: u32,
     /// When the kernel finishes the work of completions. Default: [`TaskRun::Deferred`].
     pub task_run: TaskRun,

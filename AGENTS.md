@@ -86,6 +86,8 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
   missing one.
 - The helpers of the tests on a real ring are once, in `crates/gk-ring-core/tests/common/`; other crates include them by
   path.
+- The tests of a file share one ring (the user's rule): a test runs in `on_ring`. It builds its own only if it is about building or
+  dropping one, about settings, an extension or the number of slots, or drives a `Ring` without the scheduler.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
   `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule.

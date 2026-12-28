@@ -6,12 +6,13 @@ use std::{
     fmt,
     io::{self, PipeReader, PipeWriter},
     net::{TcpListener, TcpStream},
-    panic::Location,
+    panic::{AssertUnwindSafe, Location, catch_unwind},
     pin::pin,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc::{Receiver, Sender, channel},
     },
     task::{Context, Poll, Wake, Waker},
     thread::JoinHandle,
@@ -91,6 +92,65 @@ pub fn block_on<X: Extension, F: Future>(ring: &Scheduler<X>, future: F) -> F::O
             assert!(parked.is_ok(), "{parked:?}");
         }
     }
+}
+
+/// Run a test on the ring that all tests of its file share, one after the other.
+///
+/// A ring belongs to one thread, and each test runs on one of its own: so the ring has a thread too, and the tests are sent there.
+/// Whoever needs other settings or an extension, or drops the ring, builds one.
+pub fn on_ring(test: fn(&Scheduler) -> Test) -> Test {
+    static RING: LazyLock<Sender<Job>> = LazyLock::new(|| {
+        let (jobs, received) = channel();
+        std::thread::spawn(move || serve(received));
+        jobs
+    });
+    let (answer, ended) = channel();
+    RING.send((test, answer)).map_err(|_| Failure::missing("the thread of the ring"))?;
+    ended.recv()?
+}
+
+/// A test, and where its result goes.
+type Job = (fn(&Scheduler) -> Test, Sender<Test>);
+
+fn serve(jobs: Receiver<Job>) {
+    thread_local! {
+        /// Where the last panic was and what it said.
+        static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+    // What this thread prints would be shown with the test that came first: a panic goes to its own test instead.
+    let (this, others) = (std::thread::current().id(), std::panic::take_hook());
+    std::panic::set_hook(Box::new(
+        move |info| {
+            if std::thread::current().id() == this { PANIC.set(Some(info.to_string())) } else { others(info) }
+        },
+    ));
+    let mut shared = None;
+    for (test, answer) in jobs {
+        let result = shared.take().map_or_else(|| Scheduler::new(8), Ok).map_err(Failure::from).and_then(|ring| {
+            // Whatever a test that failed left behind goes with its ring.
+            match catch_unwind(AssertUnwindSafe(|| test(&ring).and_then(|()| Ok(settle(&ring)?)))) {
+                Ok(Ok(())) => shared = Some(ring),
+                Ok(failed) => return failed,
+                Err(_) => return Err(Failure(PANIC.take().ok_or_else(|| Failure::missing("the panic"))?)),
+            }
+            Ok(())
+        });
+        // Nobody listens if the test is gone.
+        let _ = answer.send(result);
+    }
+}
+
+/// Drive `ring` until nothing comes any more, such as the end of what the last test cancelled.
+fn settle(ring: &Scheduler) -> io::Result<()> {
+    const QUIET: Duration = Duration::from_millis(2);
+    for _ in 0..100 {
+        let start = Instant::now();
+        ring.park_timeout(QUIET)?;
+        if start.elapsed() >= QUIET {
+            return Ok(());
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
 }
 
 /// Poll once, with a waker that does nothing.
