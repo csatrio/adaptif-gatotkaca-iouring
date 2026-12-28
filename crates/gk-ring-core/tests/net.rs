@@ -15,7 +15,7 @@ use std::{
 };
 
 use common::*;
-use ring_core::{
+use gk_ring_core::{
     net::{self, Address},
     ring::{Ring, SharedFd},
 };

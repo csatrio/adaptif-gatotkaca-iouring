@@ -3,7 +3,7 @@
 Source: `../monoio-gatotkaca-zc` at commit `5d471bf`; paths are under `monoio/src/`. All rows were learned by reading the
 source. `verified` rows were also run against it on 2026-12-28 (Linux 7.0): 547 cases through both, 400 of them generated
 reads and writes, all ways to combine the open options, and sockets. Two answers differed: P42 and P54, as decided. The
-program was thrown away. Evidence is named by its path under `crates/ring-core/`, unless it says another crate.
+program was thrown away. Evidence is named by its path under `crates/gk-ring-core/`, unless it says another crate.
 
 `decision`: same, change, drop, bug-kept, quirk-kept. `status`: open, ported, verified, dropped.
 
@@ -74,9 +74,9 @@ program was thrown away. Evidence is named by its path under `crates/ring-core/`
 | P41 | `read`/`write` use and move the file position (offset -1). | `Read`, `Write` | same | ported | `tests/fs.rs` p41 |
 | P42 | A buffer of 4 GiB or more is a short transfer. | `as _` to `u32` | change: G3 | verified | `tests/fs.rs` p42; side by side: the source returns 0 |
 | P43 | A read fills from the start of the buffer, up to its capacity, and sets its length to what was read. | `read_result!`, `IoBufMut` | same | verified | `tests/fs.rs` p43; side by side |
-| P57 | `Bytes` and `BytesMut` can be sent from where they are, and received into. | `buf/io_buf.rs` (feature `bytes`) | change: the crate `ring-bytes`, Q13 | ported | `crates/ring-bytes/tests/bytes.rs` p57, p58 |
-| P58 | A read into a `BytesMut` obeys P43 and may use all its room. | `IoBufMut for BytesMut` | change: G6, G7 | ported | `crates/ring-bytes/tests/bytes.rs` p58 (also under miri) |
-| P59 | A part of a buffer is made with `into_slice` and `into_slice_mut`. | `IoBuf::slice`, `IoBufMut::slice_mut` | change: with the trait in scope, `slice` hid `Bytes::slice` | ported | `crates/ring-bytes/tests/bytes.rs` p59 |
+| P57 | `Bytes` and `BytesMut` can be sent from where they are, and received into. | `buf/io_buf.rs` (feature `bytes`) | change: the crate `gk-ring-bytes`, Q13 | ported | `crates/gk-ring-bytes/tests/bytes.rs` p57, p58 |
+| P58 | A read into a `BytesMut` obeys P43 and may use all its room. | `IoBufMut for BytesMut` | change: G6, G7 | ported | `crates/gk-ring-bytes/tests/bytes.rs` p58 (also under miri) |
+| P59 | A part of a buffer is made with `into_slice` and `into_slice_mut`. | `IoBuf::slice`, `IoBufMut::slice_mut` | change: with the trait in scope, `slice` hid `Bytes::slice` | ported | `crates/gk-ring-bytes/tests/bytes.rs` p59 |
 | P44 | Open: flags and mode, relative to the working directory, `O_CLOEXEC` always. | `Open` | same | verified | `tests/fs.rs` p44; side by side (`O_CLOEXEC` and the mode: ours only) |
 | P45 | A path with a NUL byte is `InvalidInput`. | `util.rs` `cstr` | same | verified | `tests/fs.rs` p45; side by side |
 | P46 | `fsync` and `fdatasync`. No ordering against writes in flight, as documented. | `Fsync` | same | verified | `tests/fs.rs` p46; side by side |

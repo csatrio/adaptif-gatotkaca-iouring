@@ -6,13 +6,13 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-# Used by path or git. On crates.io the name `ring_core` belongs to somebody else.
+# Used by path or git, as the source. Publishing is the user's decision.
 publish = false
 
 # Every version in one place. The standard library first: another dependency is the user's decision (docs/QA.md Q8).
 [workspace.dependencies]
-ring-core = { path = "crates/ring-core", default-features = false }
-# Any 1.x, so that it is the same crate as that of the callers: its types are what `ring-bytes` is about.
+gk-ring-core = { path = "crates/gk-ring-core", default-features = false }
+# Any 1.x, so that it is the same crate as that of the callers: its types are what `gk-ring-bytes` is about.
 bytes = "1"
 io-uring = "0.7.17"
 libc = "0.2"

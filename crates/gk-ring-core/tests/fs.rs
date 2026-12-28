@@ -12,7 +12,7 @@ use std::{
 };
 
 use common::*;
-use ring_core::{
+use gk_ring_core::{
     buf::IoBufMut,
     fs::{self, OpenOptions},
     ring::{Ring, SharedFd},

@@ -4,17 +4,17 @@ A workspace of library crates for Linux 6.13 or newer:
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `crates/ring-core` | the ring, its hooks, and the features `fs` and `net` | `io-uring`, `libc` |
-| `crates/ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `ring-core`, `bytes` |
+| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `io-uring`, `libc` |
+| `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-core`, `bytes` |
 
-Every other crate depends on `ring-core`, and `ring-core` on none of them. One thread owns a ring and drives it;
+Every other crate depends on `gk-ring-core`, and `gk-ring-core` on none of them. One thread owns a ring and drives it;
 there is no executor and no global state.
 
-The files of `ring-core`:
+The files of `gk-ring-core`:
 
 | File | Holds |
 |---|---|
-| `src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one. Their parameter `By` lets another crate implement them for `bytes` and the like, as `ring-bytes` does |
+| `src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
 | `src/ring/mod.rs` | `Ring` drives (submit, park, deliver, shut down); `Handle` starts operations; `Builder` |
 | `src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `src/ring/hooks.rs` | `Completions`, `Token`, `Ends`; `Extension`, `Wait` |

@@ -17,10 +17,10 @@ fmt: fmt-shell
 check: check-shell
     cargo fmt --all -- --check -l
     cargo clippy -q --all-targets --message-format=short -- -D warnings
-    cargo clippy -q -p ring-core --lib --no-default-features --message-format=short -- -D warnings
-    cargo clippy -q -p ring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
-    cargo clippy -q -p ring-core --lib --no-default-features --features net --message-format=short -- -D warnings
-    cargo clippy -q -p ring-bytes --lib --message-format=short -- -D warnings
+    cargo clippy -q -p gk-ring-core --lib --no-default-features --message-format=short -- -D warnings
+    cargo clippy -q -p gk-ring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
+    cargo clippy -q -p gk-ring-core --lib --no-default-features --features net --message-format=short -- -D warnings
+    cargo clippy -q -p gk-ring-bytes --lib --message-format=short -- -D warnings
 
 # The done gate: run before declaring work finished.
 verify: check test miri-fast

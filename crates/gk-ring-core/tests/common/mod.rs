@@ -13,7 +13,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use ring_core::{
+use gk_ring_core::{
     buf::{IoBuf, IoBufMut},
     io_uring::{opcode, squeue::Entry, types::Timespec},
     ring::{AsTarget, Extension, Operation, Ring, SharedFd},

@@ -5,8 +5,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ## [Unreleased]
 
 ### Added
-- A Cargo workspace: `ring-core`, and `ring-bytes` for the buffers of `bytes`.
-- `ring-core`: the io_uring core of `monoio-gatotkaca-zc` as a library without an executor: `ring` with its operation trait and hooks,
+- A Cargo workspace: `gk-ring-core`, and `gk-ring-bytes` for the buffers of `bytes`.
+- `gk-ring-core`: the io_uring core of `monoio-gatotkaca-zc` as a library without an executor: `ring` with its operation trait and hooks,
   `buf`, and the features `fs` and `net`. It needs Linux 6.13 and depends on `io-uring` and `libc`.
 - Buffer traits that another crate can implement for foreign types such as `bytes::BytesMut`.
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
@@ -16,5 +16,6 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## Retired decisions
 
-- Q1 (2026-12-28, user): one library crate, a workspace can come later. Replaced by Q14 the same day.
-- Q6 (2026-12-28, user): one crate with modules `ring`, `fs` and `net`. Q14 keeps that as the crate `ring-core`.
+- Q1 (2026-12-28, user): one library crate, a workspace can come later. Replaced by Q15 the same day.
+- Q6 (2026-12-28, user): one crate with modules `ring`, `fs` and `net`. Q15 keeps that as the crate `gk-ring-core`.
+- Q14 (2026-12-28, user): the workspace with crates named `ring-core` and `ring-bytes`. Q15 is the same with the prefix `gk-`.

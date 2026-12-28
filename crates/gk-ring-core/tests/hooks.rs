@@ -18,7 +18,7 @@ use std::{
 };
 
 use common::*;
-use ring_core::{
+use gk_ring_core::{
     io_uring::{
         cqueue, opcode,
         squeue::{Entry, Flags},

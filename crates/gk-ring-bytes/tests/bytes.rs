@@ -1,12 +1,12 @@
 //! `Bytes` and `BytesMut` as buffers: rows P57 to P59 of docs/PARITY.md.
 
-#[path = "../../ring-core/tests/common/mod.rs"]
+#[path = "../../gk-ring-core/tests/common/mod.rs"]
 mod common;
 
 use bytes::{Bytes, BytesMut};
-use ring_core::buf::{IoBuf, IoBufMut};
+use gk_ring_core::buf::{IoBuf, IoBufMut};
 // All that a program needs which takes the types from `bytes` itself.
-use ring_bytes as _;
+use gk_ring_bytes as _;
 
 /// Write `bytes` the way the kernel would. Generic over the implementation, as the operations are.
 fn fill<B: IoBufMut<By>, By>(buf: &mut B, bytes: &[u8]) {
@@ -66,7 +66,7 @@ fn p57_p59_bytes_keep_their_own_slice() {
 #[cfg(not(miri))] // io_uring is a system call miri does not know.
 #[test]
 fn p57_p58_bytes_travel_without_a_copy() {
-    use ring_core::{
+    use gk_ring_core::{
         fs, net,
         ring::{Ring, SharedFd},
     };

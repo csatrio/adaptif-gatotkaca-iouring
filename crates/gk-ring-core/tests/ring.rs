@@ -17,7 +17,7 @@ use std::{
 };
 
 use common::*;
-use ring_core::ring::{Handle, Op, Ring, SharedFd};
+use gk_ring_core::ring::{Handle, Op, Ring, SharedFd};
 
 fn errno<T>(result: std::io::Result<T>) -> Option<i32> {
     result.err().and_then(|error| error.raw_os_error())

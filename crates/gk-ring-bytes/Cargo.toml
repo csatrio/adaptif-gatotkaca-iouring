@@ -1,6 +1,6 @@
 [package]
-name = "ring-bytes"
-description = "The buffers of the bytes crate for ring-core."
+name = "gk-ring-bytes"
+description = "The buffers of the bytes crate for gk-ring-core."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,10 +8,10 @@ publish.workspace = true
 
 [dependencies]
 bytes.workspace = true
-ring-core.workspace = true
+gk-ring-core.workspace = true
 
 [dev-dependencies]
-ring-core = { workspace = true, features = ["fs", "net"] }
+gk-ring-core = { workspace = true, features = ["fs", "net"] }
 
 [lints]
 workspace = true

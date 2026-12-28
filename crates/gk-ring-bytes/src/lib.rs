@@ -1,12 +1,12 @@
-//! The buffers of the [`bytes`] crate for [`ring_core`]: a [`Bytes`] can be sent, and a [`BytesMut`] received into, without
+//! The buffers of the [`bytes`] crate for [`gk_ring_core`]: a [`Bytes`] can be sent, and a [`BytesMut`] received into, without
 //! a copy.
 //!
 //! The crate has nothing to call. Rust looks at a crate only if the program names it, so take the types from here, or write
-//! `use ring_bytes as _;` once:
+//! `use gk_ring_bytes as _;` once:
 //!
 //! ```
-//! use ring_bytes::bytes::BytesMut;
-//! use ring_core::buf::IoBufMut;
+//! use gk_ring_bytes::bytes::BytesMut;
+//! use gk_ring_core::buf::IoBufMut;
 //!
 //! // To receive behind what a buffer holds already, hand in the rest of its room.
 //! let mut buf = BytesMut::from("half a mess");
@@ -22,7 +22,7 @@
 
 pub use bytes;
 use bytes::{Bytes, BytesMut};
-use ring_core::buf::{IoBuf, IoBufMut};
+use gk_ring_core::buf::{IoBuf, IoBufMut};
 
 /// Whose implementations these are, for the parameter `By` of the buffer traits. It is only ever named where the compiler
 /// has to choose between several.

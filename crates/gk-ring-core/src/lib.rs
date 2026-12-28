@@ -11,7 +11,7 @@
 //! ```
 //! # #[cfg(feature = "fs")] {
 //! use std::{pin::pin, sync::{Arc, atomic::{AtomicBool, Ordering}}, task::{Context, Poll, Wake, Waker}};
-//! use ring_core::{fs, ring::Ring};
+//! use gk_ring_core::{fs, ring::Ring};
 //!
 //! /// Says that the task can go on.
 //! struct Ready(AtomicBool);

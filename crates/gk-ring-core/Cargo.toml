@@ -1,5 +1,5 @@
 [package]
-name = "ring-core"
+name = "gk-ring-core"
 description = "A small io_uring core for one thread, with hooks to plug more into it."
 version.workspace = true
 edition.workspace = true
