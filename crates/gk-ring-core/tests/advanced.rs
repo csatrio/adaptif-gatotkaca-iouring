@@ -254,6 +254,32 @@ fn one_receive_fills_buffers_that_the_kernel_picks() -> Test {
 
 #[test]
 #[cfg(kernel = "6.12")]
+fn one_read_of_a_pipe_fills_buffers_and_a_file_on_a_disk_refuses_it() -> Test {
+    on_ring(|ring| {
+        let group = Group::new(ring, true, BufRingUse::Whole, 64)?;
+        let (reader, mut writer) = pipe()?;
+        let entry = read_multi(file(&reader), Group::ID);
+        let owner = Log::new(reader);
+        // SAFETY: the owner holds the pipe, and the group outlives the last completion.
+        unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }?;
+        for (count, text) in [(1, b"abc"), (2, b"def")] {
+            writer.write_all(text)?;
+            owner.wait(ring, count)?;
+            let flags = owner.seen.borrow()[count - 1].flags;
+            assert_eq!(group.bytes(flags, 3)?, text);
+        }
+        drop(writer);
+        owner.wait(ring, 3)?;
+        assert_eq!(owner.seen(), [(0, 3, false), (0, 3, false), (0, 0, true)]);
+        let regular = File::open("Cargo.toml")?;
+        // SAFETY: the file and the group outlive the only completion.
+        assert_eq!(errno(unsafe { one(ring, read_multi(file(&regular), Group::ID)) }), Some(libc::EBADFD));
+        Ok(group.end()?)
+    })
+}
+
+#[test]
+#[cfg(kernel = "6.12")]
 fn a_bundle_fills_several_buffers_at_once() -> Test {
     on_ring(|ring| {
         for multi in [false, true] {

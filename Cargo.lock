@@ -50,7 +50,20 @@ version = "0.1.0"
 dependencies = [
  "gk-ring-contracts",
  "gk-ring-core",
+ "gk-ring-streams",
  "gk-ring-utils",
+ "libc",
+]
+
+[[package]]
+name = "gk-ring-streams"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "gk-ring-bytes",
+ "gk-ring-contracts",
+ "gk-ring-core",
+ "gk-ring-scheduler",
  "libc",
 ]
 

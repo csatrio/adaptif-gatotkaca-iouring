@@ -26,6 +26,7 @@ use gk_ring_core::{
     ring::{Operation, SharedFd},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler, TaskRun};
+use gk_ring_streams::{Pool, read_file};
 
 fn build(settings: GkRingBuilder) -> io::Result<Scheduler> {
     Scheduler::build(&settings, ())
@@ -331,5 +332,41 @@ fn one_builder_serves_many_rings() -> Test {
     let settings = GkRingBuilder::new().entries(8);
     let rings: Vec<_> = (0..3).map(|_| Scheduler::build(&settings, ())).collect::<Result<_, _>>()?;
     assert!(rings.iter().all(|ring| block_on(ring, ring.start(Nop)).is_ok()));
+    Ok(())
+}
+
+#[test]
+fn a_file_comes_in_chunks_of_the_size_that_was_set() -> Test {
+    let content = std::fs::read("Cargo.toml")?;
+    for size in [64, 0] {
+        let ring = build(GkRingBuilder::new().file_chunk(size))?;
+        let file = SharedFd::new(std::fs::File::open("Cargo.toml")?);
+        let mut chunks = read_file(&ring, &file, ..);
+        let first = block_on(&ring, async { chunks.next().await.map(|chunk| chunk.map(|chunk| chunk.split())) })?;
+        assert_eq!(first.as_deref(), Some(&content[..size.max(1) as usize]));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pool_has_the_buffers_that_were_set() -> Test {
+    for (count, ready, size) in [(1, 9, 8), (4, 4, 3), (64, 2, 3), (64, 0, 3)] {
+        let ring = build(GkRingBuilder::new().pool_buffers(count).pool_ready(ready).pool_buffer_size(size))?;
+        let (reader, mut writer) = pipe()?;
+        let mut chunks = Pool::new(&ring, 0)?.read(&SharedFd::new(std::os::fd::OwnedFd::from(reader)));
+        assert!(poll_once(&mut std::pin::pin!(chunks.next())).is_pending());
+        std::io::Write::write_all(&mut writer, &[7; 100])?;
+        ring.park_timeout(Duration::from_millis(20))?;
+        // All that came at once was in the pool; the next needs memory of its own, for which the ring has to be driven.
+        let at_once = ready.clamp(1, count);
+        for number in 0..=at_once {
+            match poll_once(&mut std::pin::pin!(chunks.next())) {
+                Poll::Ready(chunk) => assert_eq!((chunk?.map(|chunk| chunk.len()), number < at_once), (Some(size as usize), true)),
+                Poll::Pending => assert_eq!(number, at_once),
+            }
+        }
+    }
+    let refused = build(GkRingBuilder::new().pool_buffers(3))?;
+    assert_eq!(kind(Pool::new(&refused, 0)), Some(ErrorKind::InvalidInput));
     Ok(())
 }

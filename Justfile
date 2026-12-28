@@ -30,6 +30,7 @@ check: check-shell
     GK_RING_KERNEL=6.13 cargo clippy -q -p gk-ring-core --all-targets --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
     GK_RING_KERNEL=5.0 cargo clippy -q -p gk-ring-core --lib --no-default-features --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-bytes --lib --message-format=short -- -D warnings
+    cargo clippy -q -p gk-ring-streams --lib --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-scheduler --lib --message-format=short -- -D warnings
 
 # The done gate: run before declaring work finished.

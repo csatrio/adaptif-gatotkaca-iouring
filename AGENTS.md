@@ -77,6 +77,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gk-ring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
 | `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
 | `crates/gk-ring-bytes/` | the buffers of `bytes` |
+| `crates/gk-ring-streams/` | files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers |
 | `crates/gk-ring-utils/` | `GkRingArc` |
 
 - Every crate name starts with `gk-` (`docs/QA.md` Q15). A new crate goes in `crates/gk-ring-<what>/`, takes its
@@ -136,7 +137,7 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: no room in the queue | What is passed over when a cancel, a submit or a start finds none? |
 | Found: hooks of an extension | What changes in a hook after `park` has looked: work, free slots, the line, what is to be cancelled? |
 | Found: a shutdown that gives up or panics | What is freed although it is in flight, and what the slots do not know of, such as memory of the extension? |
-| Found: `SqPoll` | An entry taken before what it needs is published; completions that are there before there is room. |
+| Found: `SqPoll` | An entry taken before what it needs is published; completions that are there before there is room; the end of a stream that a multishot receive never tells of. |
 
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
 - A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the

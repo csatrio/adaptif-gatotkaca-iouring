@@ -12,6 +12,7 @@ gk-ring-core.workspace = true
 
 [dev-dependencies]
 gk-ring-core = { workspace = true, features = ["fs", "net"] }
+gk-ring-streams.workspace = true
 gk-ring-utils.workspace = true
 libc.workspace = true
 

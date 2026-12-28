@@ -340,6 +340,14 @@ impl Handle {
         self.shared.cancel(token)
     }
 
+    /// Like [`cancel`](Self::cancel), for one that goes away and cannot ask again, such as a `drop`: if there is no room for it, the
+    /// scheduler asks later ([`WorkQueue::cancel_later`]).
+    pub fn cancel_or_later(&self, token: Token) {
+        if self.shared.cancel(token).is_err() {
+            self.shared.queue.cancel_later(token.0);
+        }
+    }
+
     /// Open an address for completions that no entry of this ring causes, such as messages of other rings
     /// (`IORING_OP_MSG_RING`) with the token's [`user_data`](Token::user_data). It takes a slot until it is closed; if none is
     /// free, it is refused with `OutOfMemory`.

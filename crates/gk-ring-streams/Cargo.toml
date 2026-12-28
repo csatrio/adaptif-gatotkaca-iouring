@@ -1,0 +1,20 @@
+[package]
+name = "gk-ring-streams"
+description = "Files and sockets as streams of chunks in BytesMut: multishot receives, and reads ahead."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+gk-ring-bytes.workspace = true
+gk-ring-contracts.workspace = true
+gk-ring-core = { workspace = true, features = ["fs", "net"] }
+libc.workspace = true
+
+[dev-dependencies]
+gk-ring-scheduler.workspace = true
+
+[lints]
+workspace = true

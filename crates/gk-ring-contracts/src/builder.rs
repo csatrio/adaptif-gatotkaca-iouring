@@ -68,6 +68,17 @@ pub struct GkRingBuilder {
     /// of a chain can be about to begin. The first time it asks again at once. Until such a thing ends, no sleep is longer than this.
     /// `Duration::MAX`: only that once. Default: 10 ms.
     pub cancel_retry: Duration,
+    /// How many bytes one read of `gk_ring_streams::read_file` asks for, and so how large its chunks are at most. At least one is used.
+    /// Default: 128 KiB.
+    pub file_chunk: u32,
+    /// How many buffers a `gk_ring_streams::Pool` has at most: a power of two up to 32768. They are made when they are needed.
+    /// Default: 1024.
+    pub pool_buffers: u16,
+    /// How many of them wait in the kernel for what comes, to begin with: each time it finds none, one more does. The kernel fills the one
+    /// that waited longest, so too many are slower, as each message lands in memory that is in no cache. Default: 16.
+    pub pool_ready: u16,
+    /// How large each of these buffers is, and so how large a chunk is at most. At least one byte is used. Default: 16 KiB.
+    pub pool_buffer_size: u32,
     /// How a scheduler sleeps while there is nothing to do. Default: until one completion is there.
     pub wait: Wait,
     /// How long dropping a scheduler waits for the kernel to be done with what was cancelled. What it still uses then is leaked.
@@ -93,6 +104,10 @@ impl Default for GkRingBuilder {
             accept_close_on_exec: true,
             send_no_signal: true,
             cancel_retry: Duration::from_millis(10),
+            file_chunk: 128 * 1024,
+            pool_buffers: 1024,
+            pool_ready: 16,
+            pool_buffer_size: 16 * 1024,
             wait: Wait::default(),
             shutdown_wait: Duration::from_secs(2),
             shutdown_poll: Duration::from_millis(10),
@@ -138,6 +153,10 @@ impl GkRingBuilder {
         accept_close_on_exec: bool,
         send_no_signal: bool,
         cancel_retry: Duration,
+        file_chunk: u32,
+        pool_buffers: u16,
+        pool_ready: u16,
+        pool_buffer_size: u32,
         wait: Wait,
         shutdown_wait: Duration,
         shutdown_poll: Duration,

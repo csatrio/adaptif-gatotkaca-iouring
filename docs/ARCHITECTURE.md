@@ -8,6 +8,7 @@ A workspace of library crates for Linux 6.13 or newer:
 | `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc` |
 | `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core` |
 | `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-contracts`, `bytes` |
+| `crates/gk-ring-streams` | files and sockets as streams of chunks in `BytesMut` | `gk-ring-contracts`, `gk-ring-core`, `gk-ring-bytes`, `bytes`, `libc` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
 
 The tests of the core use the scheduler to drive the ring; the core itself never does. One thread owns a ring and drives it;
@@ -34,6 +35,9 @@ there is no executor and no global state.
 | `gk-ring-scheduler/src/line.rs` | the operations that wait for a slot |
 | `gk-ring-scheduler/src/cancels.rs` | what the kernel did not find when it was to be cancelled |
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
+| `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
+| `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`: one multishot entry for a socket, a pipe or a terminal |
+| `gk-ring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
 ## The path of an operation
 
@@ -123,6 +127,19 @@ its own, because the number of a closed one is soon another file.
 `gk-ring-core/tests/advanced.rs` runs each of them. `gk-ring-core/tests/hooks.rs` and `gk-ring-scheduler/tests/extension.rs` build each of these features in small, and
 `gk-ring-core/tests/by_hand.rs` drives a ring without the scheduler.
 
+## Streams
+
+`gk-ring-streams` hands out what the kernel wrote, in the `BytesMut` it wrote to (QA.md Q40). A chunk is lent until the next call, and its
+memory is then used again; what the caller took out of it (`split`, `take`) stays with the caller, and new memory comes in its place.
+
+- `read_file` alternates two buffers: one is lent while the next read runs. The kernel refuses a multishot read of such a file (`EBADFD`).
+- `Pool` registers a group of buffers. `Receiver` starts one multishot entry, whose owner takes the buffer of each completion when the
+  scheduler does its work, and queues it. The task takes chunks from there.
+- Only a few buffers wait in the kernel (`pool_ready`), and one more each time it ran dry. The others are on a stack, so that the one used
+  last comes back first; the kernel itself always takes the one that waited longest (QA.md Q41).
+- Without a free buffer (`ENOBUFS`) or a free slot, and always with `SqPoll`, a chunk is an ordinary read into memory of the stream. So a
+  stream never waits for a chunk that another task holds.
+
 ## Settings
 
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
@@ -194,6 +211,13 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - Looking at the answers of cancels (QA.md Q39): a NOP took 115.9 ns against 116.2 in groups of 32, 330.6 against 329.7 one at a time,
   dropped at once 642 against 638, with an owner 109.5 against 106.4 (medians of nine alternating runs of 9 rounds of 320,000). As a fourth
   kind of `Work` it had cost every operation 5 ns.
+- Streams (QA.md Q40, Q41), 32 Unix sockets, each with one message in a round, without the time of the writes: a message of 64 bytes took
+  989 ns from a `Pool` against 1335 with `net::recv` into a `BytesMut`, 4 KiB 1589 against 1940, 16 KiB 2206 against 2513 (medians of nine
+  rounds). With all 1024 buffers in the kernel instead of 16, 16 KiB took 3189: more than `net::recv`.
+- `fs::read_at` of 64 bytes of `/dev/zero`: 785 to 794 ns into a `BytesMut` against 775 to 785 into a `Vec`.
+- Several reads of a file at once did not help. 512 MiB on an NVMe drive (f2fs), not cached, chunks of 128 KiB: a loop of `fs::read_at` 1.86
+  GB/s, `read_file` 1.89, with 4, 8 and 16 at once 1.84, 2.03 and 1.97, where the ranges overlap (medians of seven). Cached, `read_file` is
+  as fast as the loop (7.74 against 7.95, ranges overlap). The kernel reads ahead by itself. So `read_file` has one in flight.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and
   waking a waker is about 2 % of the time outside the kernel (IBS samples).
 

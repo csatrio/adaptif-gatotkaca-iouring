@@ -104,6 +104,19 @@ pub unsafe trait IoBufMut<By = ()>: Unpin + 'static {
         let (init, total) = (self.bytes_init(), self.bytes_total());
         Slice::new(self, range, init, total)
     }
+
+    /// The room behind the initialized bytes, as a buffer of its own: what is received goes there, and
+    /// [`into_inner`](Slice::into_inner) has the old and the new. The same as `into_slice_mut(len..)`, which here cannot fail.
+    ///
+    /// As there, a full buffer has none: reserve first.
+    fn into_spare(mut self) -> Slice<Self, By>
+    where
+        Self: Sized + IoBuf<By>,
+    {
+        let (begin, end) = (self.bytes_init(), self.bytes_total());
+        // Not below `begin`, whatever the two say: then there is no room.
+        Slice { buf: self, begin, end: end.max(begin), by: PhantomData }
+    }
 }
 
 /// A part of a buffer, see [`IoBuf::into_slice`] and [`IoBufMut::into_slice_mut`].
@@ -326,6 +339,14 @@ mod tests {
         assert_eq!(tail.bytes_total(), total - 3);
         fill(&mut tail, b"def");
         assert_eq!(tail.into_inner(), b"abcdef");
+        let mut spare = b"abc".to_vec().into_spare();
+        assert_eq!(spare.bytes_total(), 0, "a full buffer has no room");
+        fill(&mut spare, b"");
+        let mut buf = spare.into_inner();
+        buf.reserve(8);
+        let mut spare = buf.into_spare();
+        fill(&mut spare, b"def");
+        assert_eq!(spare.into_inner(), b"abcdef");
         Ok(())
     }
 

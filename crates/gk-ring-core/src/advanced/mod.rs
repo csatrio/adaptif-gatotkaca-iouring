@@ -25,7 +25,7 @@
 //! | entering the kernel without looking up the ring's descriptor: on by default | `register_ring_fd`, `unregister_ring_fd` | 5.18 |
 //! | chains | `chain`, `quiet_chain` | 5.3, 5.17 |
 //! | a time limit for one entry | `with_timeout` | 5.5 |
-//! | multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi` | 5.13, 5.19, 6.0 |
+//! | multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi`, `read_multi` | 5.13, 5.19, 6.0, 6.7 |
 //! | groups of buffers the kernel picks from | `register_buf_ring`; its memory from the kernel; used piece by piece | 5.19, 6.4, 6.12 |
 //! | several of these buffers at once | `recv_bundle`, `recv_multi_bundle` | 6.10 |
 //! | zero-copy sends | `send_zc`, `send_msg_zc` | 6.0, 6.1 |
@@ -169,9 +169,21 @@ pub fn close_direct(slot: u32) -> Entry {
 
 /// Receive until the stream ends, it is cancelled or no buffer is left (`ENOBUFS`), each time into a buffer that the kernel picks from
 /// `group`: [`cqueue::buffer_select`] of the flags names it. `flags` are `MSG_*` flags.
+///
+/// With `SqPoll` the kernel can miss the end of the stream, if it comes right behind the last bytes: then nothing more is told, although a
+/// receive would return 0 (seen on Linux 7.0, about once in 100,000 streams). Without it that was never seen.
 #[cfg(kernel = "6.0")]
 pub fn recv_multi(socket: Target, group: u16, flags: i32) -> Entry {
     with_target!(socket, |fd| opcode::RecvMulti::new(fd, group).flags(flags).build())
+}
+
+/// Read from `file`, from its own position on, until it ends, it is cancelled or no buffer is left (`ENOBUFS`), each time into a buffer that
+/// the kernel picks from `group`, as for `recv_multi`.
+///
+/// Only for files that can be waited for: pipes, terminals, sockets. A file with an end, such as one on a disk, ends it with `EBADFD`.
+#[cfg(kernel = "6.7")]
+pub fn read_multi(file: Target, group: u16) -> Entry {
+    with_target!(file, |fd| opcode::ReadMulti::new(fd, 0, group).offset(u64::MAX).build())
 }
 
 /// As `recv_multi`, but one completion can fill several buffers: the one it names and those that follow it in the ring of the group.

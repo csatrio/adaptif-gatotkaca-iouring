@@ -18,6 +18,9 @@ or a scheduler of your own.
 
 `crates/gk-ring-bytes`: send a `Bytes` and receive into a `BytesMut`, without a copy.
 
+`crates/gk-ring-streams`: files, sockets and pipes as chunks in `BytesMut`, one by one or handed to a handler that runs as a task. One
+multishot entry receives all that comes on a socket.
+
 `crates/gk-ring-utils`: what the others share. `GkRingArc` is an `Arc` that keeps its count inside the value and has no
 weak pointers.
 
@@ -26,6 +29,7 @@ weak pointers.
 gk-ring-core = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-core" }
 gk-ring-scheduler = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-scheduler" }
 gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
+gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
 bytes = "1"
 ```
 

@@ -35,6 +35,9 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   `thread::sleep`; the setting `shutdown_error_pause` is gone (Q38).
 - `GkRingBuilder::cancel_retry`, `WorkQueue::cancel_later`, `Reaped::Cancel` and `Ring::cancel_again`: a cancel that missed is asked for
   again (Q39). `Ring::close` returns how much the kernel is not done with.
+- `gk-ring-streams`: `read_file`, and `Pool` with `recv` and `read`, which bring files, sockets, pipes and terminals as chunks in `BytesMut`,
+  one by one or to a handler (`for_each`). The settings `file_chunk`, `pool_buffers`, `pool_ready` and `pool_buffer_size` (Q40, Q41).
+- `IoBufMut::into_spare`, to receive behind what a buffer holds; `advanced::read_multi`; `Handle::cancel_or_later`, for a `drop`.
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.

@@ -1,0 +1,346 @@
+//! Sockets, pipes and terminals: one multishot entry for all that comes, into buffers the kernel picks.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    fmt, io,
+    mem::{self, ManuallyDrop},
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll, Waker, ready},
+};
+
+use bytes::BytesMut;
+use gk_ring_bytes::ForBytes;
+use gk_ring_contracts::buf::IoBufMut;
+use gk_ring_core::{
+    advanced::{BufRingMemory, BufRingUse, SqPoll, read_multi, recv_multi, register_buf_ring, unregister_buf_ring},
+    fs,
+    io_uring::cqueue,
+    net,
+    ring::{AsTarget, Completion, Completions, Ends, Handle, Op, Token},
+};
+
+use crate::{Room, buffers::Buffers};
+
+/// Buffers that the kernel picks from, for all receives of a ring to share: idle connections hold none. Cheap to clone.
+///
+/// It has at most [`pool_buffers`](gk_ring_core::ring::GkRingBuilder#structfield.pool_buffers) of
+/// [`pool_buffer_size`](gk_ring_core::ring::GkRingBuilder#structfield.pool_buffer_size) bytes, and makes them when they are needed. A chunk that came and was not taken yet
+/// keeps one. When all are in use, a stream goes on with an ordinary read into memory of its own, one at a time: it never waits for a
+/// chunk that another task holds. So what comes faster than it is taken waits in the kernel, and the peer with it.
+///
+/// Make the buffers large enough for a whole message: one that comes in pieces costs a completion for each.
+///
+/// On a ring with [`SqPoll`] every chunk is such an ordinary read: the kernel can lose the end of a stream there otherwise (seen on Linux 7.0).
+#[derive(Clone)]
+pub struct Pool {
+    shared: Rc<Group>,
+}
+
+struct Group {
+    ring: Handle,
+    id: u16,
+    /// Freed only once the kernel does not know it any more.
+    buffers: ManuallyDrop<RefCell<Buffers>>,
+}
+
+impl Pool {
+    /// Make the buffers and register them with `ring` as the group `group`: any number that no other group of this ring has, or the error
+    /// is `EEXIST`. If the setting `pool_buffers` is not a power of two up to 32768, it is `InvalidInput`.
+    pub fn new(ring: &Handle, group: u16) -> io::Result<Self> {
+        let settings = ring.settings();
+        let mut buffers = Buffers::new(settings.pool_buffers, settings.pool_ready, settings.pool_buffer_size)?;
+        let memory = BufRingMemory::Own(buffers.entries());
+        // SAFETY: the ring of the group has room for that many. It and the buffers in it are freed only after the group was unregistered or the
+        // ring closed (`Group::drop`), and each stream keeps the group until its last completion.
+        unsafe { register_buf_ring(ring, group, buffers.count(), memory, BufRingUse::Whole) }?;
+        // With a thread of the kernel a multishot receive can miss the end of a stream and then never ends (`docs/GOTCHAS.md`). Without buffers
+        // none is started: each chunk is then an ordinary read, which finds the end whenever it looks.
+        if settings.sq_poll == SqPoll::Off {
+            buffers.fill();
+        }
+        Ok(Self { shared: Rc::new(Group { ring: ring.clone(), id: group, buffers: ManuallyDrop::new(RefCell::new(buffers)) }) })
+    }
+
+    /// What comes on `socket`, until the peer ends the stream. It starts with the first call of `next`.
+    ///
+    /// On a socket for messages each chunk is one message, cut to the size of a buffer, and an empty one looks like the end.
+    pub fn recv<F: AsTarget + Clone>(&self, socket: &F) -> Receiver<F> {
+        self.stream(socket, Kind::Recv)
+    }
+
+    /// What can be read from `file`, from its own position on: a pipe or a terminal. One with an end, such as a file on a disk, is
+    /// refused by the kernel with `EBADFD`: use [`read_file`](crate::read_file).
+    pub fn read<F: AsTarget + Clone>(&self, file: &F) -> Receiver<F> {
+        self.stream(file, Kind::Read)
+    }
+
+    fn stream<F: AsTarget + Clone>(&self, file: &F, kind: Kind) -> Receiver<F> {
+        let state = RefCell::new(State { ready: VecDeque::new(), stage: Stage::Idle, waker: Waker::noop().clone() });
+        let feed = Feed { group: self.shared.clone(), file: file.clone(), kind, state, gone: Cell::new(false) };
+        Receiver { feed: Rc::new(feed), once: Once::None, chunk: BytesMut::new(), spare: BytesMut::new(), lent: false }
+    }
+}
+
+impl fmt::Debug for Pool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pool").field("group", &self.shared.id).finish_non_exhaustive()
+    }
+}
+
+impl Group {
+    fn give(&self, buf: BytesMut) {
+        self.buffers.borrow_mut().give(buf);
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        // No stream is in flight: each would keep the group.
+        match unregister_buf_ring(&self.ring, self.id) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotConnected => {} // The ring is closed, and the group gone with it.
+            // The kernel still knows the memory: leak it.
+            Err(_) => return,
+        }
+        // SAFETY: this is the only place that drops it, and it is not used after.
+        unsafe { ManuallyDrop::drop(&mut self.buffers) };
+    }
+}
+
+/// Which operation a stream is made of.
+#[derive(Clone, Copy)]
+enum Kind {
+    Recv,
+    Read,
+}
+
+/// What the ring and a [`Receiver`] share: the ring keeps it until the last completion.
+struct Feed<F> {
+    group: Rc<Group>,
+    file: F,
+    kind: Kind,
+    state: RefCell<State>,
+    /// The receiver was dropped: nobody takes the chunks.
+    gone: Cell<bool>,
+}
+
+struct State {
+    /// What came and was not taken, in order.
+    ready: VecDeque<BytesMut>,
+    stage: Stage,
+    /// The task that waits, or one that does nothing.
+    waker: Waker,
+}
+
+/// How a stream goes on once `ready` is empty.
+enum Stage {
+    /// Nothing is in flight.
+    Idle,
+    /// The multishot entry is.
+    Armed(Token),
+    /// The kernel found no buffer for it, and ended it.
+    NoBuffer,
+    /// The stream is over.
+    Ended,
+    Failed(io::Error),
+}
+
+impl<F: AsTarget> Completions for Feed<F> {
+    fn completed(&self, completion: Completion) {
+        let result = completion.result();
+        // UNWRAP: does not panic. An error brings no bytes.
+        let len = result.as_ref().map_or(0, |&n| n as usize);
+        if let Some(id) = cqueue::buffer_select(completion.flags) {
+            // SAFETY: the kernel says so with this completion. Nothing else is started with this group (`Pool::new`).
+            let chunk = unsafe { self.group.buffers.borrow_mut().take(id, len) };
+            if len == 0 || self.gone.get() {
+                self.group.give(chunk);
+            } else {
+                self.state.borrow_mut().ready.push_back(chunk);
+            }
+        }
+        let waker = {
+            let mut state = self.state.borrow_mut();
+            if completion.last {
+                state.stage = match result {
+                    Ok(0) => Stage::Ended,
+                    // Such as when the completion queue was full.
+                    Ok(_) => Stage::Idle,
+                    Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
+                        self.group.buffers.borrow_mut().ran_dry();
+                        Stage::NoBuffer
+                    }
+                    Err(error) => Stage::Failed(error),
+                };
+            }
+            mem::replace(&mut state.waker, Waker::noop().clone())
+        };
+        waker.wake();
+    }
+}
+
+/// An ordinary read or receive, into memory of its own.
+enum Once<F: AsTarget> {
+    None,
+    Read(Op<fs::Read<F, Room, ForBytes>>),
+    Recv(Op<net::Recv<F, Room, ForBytes>>),
+}
+
+/// The chunks that come on one socket, pipe or terminal: see [`Pool`]. Dropping it cancels the receive; what came and was not taken is
+/// lost.
+pub struct Receiver<F: AsTarget + Clone> {
+    feed: Rc<Feed<F>>,
+    once: Once<F>,
+    /// The last chunk handed out.
+    chunk: BytesMut,
+    /// Memory for an ordinary read.
+    spare: BytesMut,
+    /// `chunk` is one of the pool that was not given back yet, also if its bytes were taken.
+    lent: bool,
+}
+
+impl<F: AsTarget + Clone> Receiver<F> {
+    /// The next chunk, never an empty one, or `None` at the end. It is lent until the following call: see the [crate](crate).
+    ///
+    /// After an error the following call tries again. A future that is dropped before it ended lost nothing.
+    pub async fn next(&mut self) -> io::Result<Option<&mut BytesMut>> {
+        self.give_back();
+        let came = std::future::poll_fn(|cx| self.poll_next(cx)).await?;
+        Ok(if came { Some(&mut self.chunk) } else { None })
+    }
+
+    /// Hand every chunk to `handler` until the end, the first error of the stream or one of the handler: a task of its own.
+    pub async fn for_each<E: From<io::Error>>(mut self, mut handler: impl AsyncFnMut(&mut BytesMut) -> Result<(), E>) -> Result<(), E> {
+        while let Some(chunk) = self.next().await? {
+            handler(chunk).await?;
+        }
+        Ok(())
+    }
+
+    fn give_back(&mut self) {
+        let chunk = mem::take(&mut self.chunk);
+        if mem::take(&mut self.lent) {
+            self.feed.group.give(chunk);
+        } else if chunk.capacity() > 0 {
+            self.spare = chunk;
+        }
+    }
+
+    /// Whether a chunk came, which is then in `chunk`.
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<bool>> {
+        let mut registered = false;
+        loop {
+            let (result, buf) = match &mut self.once {
+                Once::None => match self.poll_feed(cx, &mut registered) {
+                    Some(poll) => return poll,
+                    None => continue,
+                },
+                Once::Read(op) => ready!(Pin::new(op).poll(cx)),
+                Once::Recv(op) => ready!(Pin::new(op).poll(cx)),
+            };
+            self.once = Once::None;
+            let came = result? > 0;
+            if came {
+                self.chunk = buf.into_inner();
+            } else {
+                self.feed.state.borrow_mut().stage = Stage::Ended;
+            }
+            return Poll::Ready(Ok(came));
+        }
+    }
+
+    // OPTION: `None` is to look again, after something was started or the waker noted.
+    fn poll_feed(&mut self, cx: &mut Context<'_>, registered: &mut bool) -> Option<Poll<io::Result<bool>>> {
+        let mut state = self.feed.state.borrow_mut();
+        if let Some(chunk) = state.ready.pop_front() {
+            (self.chunk, self.lent) = (chunk, true);
+            return Some(Poll::Ready(Ok(true)));
+        }
+        match mem::replace(&mut state.stage, Stage::Idle) {
+            Stage::Armed(token) => {
+                state.stage = Stage::Armed(token);
+                if *registered || state.waker.will_wake(cx.waker()) {
+                    return Some(Poll::Pending);
+                }
+                drop(state);
+                // Code of the executor, which can drive the ring: called while nothing is borrowed, and looked at again after.
+                let waker = cx.waker().clone();
+                let was = mem::replace(&mut self.feed.state.borrow_mut().waker, waker);
+                drop(was);
+                *registered = true;
+            }
+            Stage::Ended => {
+                state.stage = Stage::Ended;
+                return Some(Poll::Ready(Ok(false)));
+            }
+            Stage::Failed(error) => return Some(Poll::Ready(Err(error))),
+            stage => {
+                drop(state);
+                // Without a buffer the kernel would only end it again. Starting it fails mostly because no slot of the ring is free.
+                // An ordinary operation can wait for one, or says what is wrong.
+                let free = matches!(stage, Stage::Idle) && self.feed.group.buffers.borrow().any_free();
+                if !free || self.arm().is_err() {
+                    match self.start_once() {
+                        Ok(once) => self.once = once,
+                        Err(error) => return Some(Poll::Ready(Err(error))),
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn arm(&self) -> io::Result<()> {
+        let (feed, ring) = (&self.feed, &self.feed.group.ring);
+        let entry = match feed.kind {
+            Kind::Recv => recv_multi(feed.file.target(), feed.group.id, 0),
+            Kind::Read => read_multi(feed.file.target(), feed.group.id),
+        };
+        // SAFETY: the owner keeps the file open and the group registered. A multishot entry has one last completion.
+        let token = unsafe { ring.start_entries([entry], Ends::Each, feed.clone()) }?;
+        // Nothing completed yet: only the scheduler tells of it, later.
+        feed.state.borrow_mut().stage = Stage::Armed(token);
+        Ok(())
+    }
+
+    fn start_once(&mut self) -> io::Result<Once<F>> {
+        let mut buf = mem::take(&mut self.spare);
+        let (feed, ring) = (&self.feed, &self.feed.group.ring);
+        buf.clear();
+        let size = feed.group.buffers.borrow().size();
+        buf.reserve(size);
+        // It can have more room than was asked for.
+        let buf = buf.into_slice_mut(..size)?;
+        Ok(match feed.kind {
+            Kind::Recv => Once::Recv(net::recv(ring, &feed.file, buf, 0)),
+            Kind::Read => Once::Read(fs::read(ring, &feed.file, buf)),
+        })
+    }
+}
+
+impl<F: AsTarget + Clone> Drop for Receiver<F> {
+    fn drop(&mut self) {
+        self.give_back();
+        self.feed.gone.set(true);
+        let (stage, ready, waker) = {
+            let mut state = self.feed.state.borrow_mut();
+            let waker = mem::replace(&mut state.waker, Waker::noop().clone());
+            (mem::replace(&mut state.stage, Stage::Ended), mem::take(&mut state.ready), waker)
+        };
+        for chunk in ready {
+            self.feed.group.give(chunk);
+        }
+        if let Stage::Armed(token) = stage {
+            self.feed.group.ring.cancel_or_later(token);
+        }
+        drop(waker);
+    }
+}
+
+impl<F: AsTarget + Clone> fmt::Debug for Receiver<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receiver").field("group", &self.feed.group.id).finish_non_exhaustive()
+    }
+}

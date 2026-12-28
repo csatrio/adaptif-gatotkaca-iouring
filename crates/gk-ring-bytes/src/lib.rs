@@ -11,11 +11,9 @@
 //! // To receive behind what a buffer holds already, hand in the rest of its room.
 //! let mut buf = BytesMut::from("half a mess");
 //! buf.reserve(4096);
-//! let len = buf.len();
-//! let rest = buf.into_slice_mut(len..)?; // give this to `recv` or `read`
+//! let rest = buf.into_spare(); // give this to `recv` or `read`
 //! let buf = rest.into_inner();
 //! # assert_eq!(buf, "half a mess");
-//! # Ok::<_, std::io::Error>(())
 //! ```
 //!
 //! A read or receive starts at the front of a `BytesMut` and leaves it with exactly what came. It never makes room: into a

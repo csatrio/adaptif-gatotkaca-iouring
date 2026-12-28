@@ -2,8 +2,8 @@
 
 - Loom models of `GkRingArc` in the repository (they passed once in a scratch project): waits on the user, `loom` is a new
   development dependency (QA.md Q8).
-- Crates for the advanced features (QA.md Q3), each on its hook in `advanced`: waits on the user to say which
-  comes first. One that uses a hook newer than Linux 6.13 needs the same `cfg(kernel)`, which a build script sets only for its own crate.
+- Crates for the other advanced features (QA.md Q3), each on its hook in `advanced`; `gk-ring-streams` has multishot receives and buffer
+  rings: waits on the user to say which comes next. One that uses a hook newer than Linux 6.13 needs the same `cfg(kernel)`, which a build script sets only for its own crate.
 - Left out because nobody listed them (vectored I/O, `sendmsg`/`recvmsg`, `shutdown`): waits on a caller that needs one.
 - `IoPoll` with a device that has queues for it: here only its refusal (`EOPNOTSUPP`) was seen, as the drive has none. Waits on the
   user: the parameter `nvme.poll_queues` of the kernel and a restart. `just test-watch asks_the_device` then checks the real read.
