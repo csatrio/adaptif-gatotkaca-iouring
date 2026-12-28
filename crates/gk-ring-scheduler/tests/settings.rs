@@ -15,6 +15,7 @@ use std::{
 use common::*;
 use gk_ring_contracts::{completion::Ends, work::Wait};
 use gk_ring_core::{
+    advanced::register_ring_fd,
     fs,
     io_uring::{
         opcode,
@@ -151,6 +152,29 @@ fn the_completions_say_how_much_can_be_open() -> Test {
     ring.close_inbox(inboxes[0]);
     assert_eq!(block_on(&ring, ring.start(Nop))?, 0);
     Ok(())
+}
+
+#[test]
+fn rings_register_themselves_while_there_is_a_place_and_work_without_one() -> Test {
+    /// How many a thread has.
+    const PLACES: usize = 16;
+    // On a thread of its own, as the places are.
+    join(std::thread::spawn(|| {
+        let new = || GkRingBuilder::new().entries(4);
+        // One that does not register takes no place.
+        let off = build(new().register_ring_fd(false))?;
+        for round in 0..2 {
+            let rings: Vec<_> = (0..PLACES + 2).map(|_| build(new())).collect::<Result<_, _>>()?;
+            for (number, ring) in rings.iter().chain([&off]).enumerate() {
+                assert_eq!(block_on(ring, ring.start(Nop))?, 0);
+                let expected = if number < PLACES { libc::EEXIST } else { libc::EBUSY };
+                assert_eq!(errno(register_ring_fd(ring)), Some(expected), "round {round}, ring {number}");
+            }
+        }
+        // All are closed: there is a place, and it had none.
+        register_ring_fd(&off)?;
+        Ok(())
+    }))?
 }
 
 /// An entry the kernel refuses while it is submitted.

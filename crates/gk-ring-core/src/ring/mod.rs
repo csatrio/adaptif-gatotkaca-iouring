@@ -423,7 +423,7 @@ impl Ring {
             builder.setup_submit_all();
         }
         builder.setup_cqsize(settings.completions);
-        let uring = Uring::new(builder.build(settings.entries)?);
+        let mut uring = Uring::new(builder.build(settings.entries)?);
         let params = uring.params();
         let needed = [
             params.is_feature_nodrop(),
@@ -438,6 +438,11 @@ impl Ring {
         // As many as the kernel has room for completions, which can be more than were asked for: an operation in flight always has
         // room for its answer.
         let slots = Slots::new(params.cq_entries());
+        if settings.register_ring_fd {
+            // Not an error: without a place in the table of this thread the ring only takes a little longer to enter the kernel.
+            // `register_ring_fd` of `advanced` tells whether it has one.
+            let _ = uring.submitter().register_ring_fd();
+        }
         let fd = Cell::new(uring.as_raw_fd());
         let core = RefCell::new(Core { uring: Some(uring), closing: false, slots });
         Ok(Self { handle: Handle { shared: Rc::new(Shared { core, queue, line: Cell::new(false), fd, settings: settings.clone() }) } })

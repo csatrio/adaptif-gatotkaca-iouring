@@ -113,13 +113,13 @@ its own, because the number of a closed one is soon another file.
 ## Settings
 
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
-`task_run`, `sq_poll`, `io_poll` and `submit_all`, and keeps the whole for `Handle::settings`. There
+`task_run`, `sq_poll`, `io_poll`, `register_ring_fd` and `submit_all`, and keeps the whole for `Handle::settings`. There
 `fs` and `net` find the safety flags (Q22), and the `Scheduler` its `full_queue_submits`, `wait` and `shutdown_*` times. An `Extension` is
 given the configured `wait` and may answer another.
 
 ## Polling, and the descriptor of the ring
 
-QA.md Q34. All three are off unless asked for, and need nothing of the tasks.
+QA.md Q34, Q35. None needs anything of the tasks. The first two are off unless asked for, the third is on.
 
 - `SqPoll`: a thread of the kernel takes the entries off the queue. `submit` then only wakes it if it sleeps, and does not say that the
   entries were taken. So a full queue is not empty after a submit: `Pending::make_room` waits for the thread, in the kernel
@@ -128,7 +128,7 @@ QA.md Q34. All three are off unless asked for, and need nothing of the tasks.
 - `IoPoll`: the kernel looks for completions only when it is entered, so `Ring::needs_submit` always says yes. It does not look at the
   time limit of a wait, and returns at once if nothing is in flight. With `SqPoll` too, its thread looks, and both are as usual. The
   kernel refuses all but reads, writes, NOPs and messages: `SharedFd::close` is a `close(2)` there, and a cancel does nothing.
-- `advanced::register_ring_fd`: `io-uring` notes the registration in the `Submitter`, so the ring keeps one for its whole life
+- `register_ring_fd`: `Ring::build` registers the descriptor, and goes on without if the thread has no place left. `io-uring` notes the registration in the `Submitter`, so the ring keeps one for its whole life
   (`Uring`). Closing the ring takes the registration back first: the kernel would keep the ring open for it until the thread ends.
 
 ## Speed

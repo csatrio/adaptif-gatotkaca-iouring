@@ -22,7 +22,7 @@
 //! |---|---|---|
 //! | a thread of the kernel takes the entries: no system call to submit | `SqPoll`, for the setting `sq_poll` | 5.13 |
 //! | asking the device for completions instead of waiting for its interrupt | `IoPoll`, for the setting `io_poll` | 5.1 |
-//! | entering the kernel without looking up the ring's descriptor | `register_ring_fd` | 5.18 |
+//! | entering the kernel without looking up the ring's descriptor: on by default | `register_ring_fd`, `unregister_ring_fd` | 5.18 |
 //! | chains | `chain`, `quiet_chain` | 5.3, 5.17 |
 //! | a time limit for one entry | `with_timeout` | 5.5 |
 //! | multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi` | 5.13, 5.19, 6.0 |

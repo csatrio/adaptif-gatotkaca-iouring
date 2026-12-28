@@ -43,6 +43,10 @@ pub struct GkRingBuilder {
     /// Whether the kernel asks the device for completions instead of waiting for its interrupt. Only for rings that do nothing but read
     /// and write such files. Default: [`IoPoll::Off`].
     pub io_poll: IoPoll,
+    /// Whether the ring registers its own descriptor, which saves about 40 ns of each system call (Linux 7.0). A thread has 16 places
+    /// for that, which its rings share; a ring that finds none works without. So turn it off for rings that are not worth one, if a
+    /// thread has more than 16. Closing the ring gives the place back. Default: true.
+    pub register_ring_fd: bool,
     /// Whether the kernel goes on with the entries behind one that it refuses. If not, they go with the next submit.
     /// Default: true.
     pub submit_all: bool,
@@ -79,6 +83,7 @@ impl Default for GkRingBuilder {
             task_run: TaskRun::Deferred,
             sq_poll: SqPoll::Off,
             io_poll: IoPoll::Off,
+            register_ring_fd: true,
             submit_all: true,
             full_queue_submits: 8,
             open_close_on_exec: true,
@@ -123,6 +128,7 @@ impl GkRingBuilder {
         task_run: TaskRun,
         sq_poll: SqPoll,
         io_poll: IoPoll,
+        register_ring_fd: bool,
         submit_all: bool,
         full_queue_submits: u32,
         open_close_on_exec: bool,

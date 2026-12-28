@@ -493,7 +493,8 @@ fn a_registered_ring_works_as_before_and_gives_its_place_back() -> Test {
     // On a thread of its own, as the places are.
     join(std::thread::spawn(|| {
         for round in 0..2 {
-            let rings: Vec<_> = (0..=PLACES).map(|_| Scheduler::new(4)).collect::<Result<_, _>>()?;
+            let settings = GkRingBuilder::new().entries(4).register_ring_fd(false);
+            let rings: Vec<_> = (0..=PLACES).map(|_| Scheduler::build(&settings, ())).collect::<Result<_, _>>()?;
             let registered: Vec<_> = rings.iter().map(|ring| errno(register_ring_fd(ring))).collect();
             // Were those of the first round still taken, none would be left for the second.
             assert_eq!((&registered[..PLACES], registered[PLACES]), (&[None; PLACES][..], Some(libc::EBUSY)), "round {round}");
@@ -521,7 +522,7 @@ fn closing_a_registered_ring_closes_it_in_the_kernel() -> Test {
     // A pipe that only the table of the ring holds open ends when the kernel let go of the ring.
     let (mut reader, writer) = pipe()?;
     let ring = Scheduler::new(4)?;
-    register_ring_fd(&ring)?;
+    assert_eq!(errno(register_ring_fd(&ring)), Some(libc::EEXIST));
     register_files(&ring, 1)?;
     set_files(&ring, 0, &[writer.as_raw_fd()])?;
     drop((writer, ring));
@@ -545,7 +546,7 @@ const IDLE: [Duration; 2] = [Duration::from_millis(1), Duration::from_secs(1)];
 fn a_thread_of_the_kernel_takes_the_entries() -> Test {
     for idle in IDLE {
         let ring = Scheduler::build(&GkRingBuilder::new().entries(4).sq_poll(SqPoll::On { idle }), ())?;
-        register_ring_fd(&ring)?;
+        assert_eq!(errno(register_ring_fd(&ring)), Some(libc::EEXIST));
         for round in 0..3 {
             // Many more than the queue holds: starting them waits for the thread.
             let nops: Vec<_> = (0..500).map(|_| ring.start(Nop)).collect();

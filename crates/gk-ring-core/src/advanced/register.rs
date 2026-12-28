@@ -6,17 +6,18 @@ use io_uring::types::{BufRingEntry, IOU_PBUF_RING_INC, IOU_PBUF_RING_MMAP};
 
 use crate::ring::Handle;
 
-/// Register the descriptor of the ring itself: from then on the ring enters the kernel by its place in a table of this thread, which
+/// Register the descriptor of the ring itself, which building it did already unless the setting
+/// [`register_ring_fd`](crate::ring::GkRingBuilder#structfield.register_ring_fd) is off or there was no place left: from then on the ring enters the kernel by its place in a table of this thread, which
 /// spares the kernel to look up the file each time: about 40 ns of each system call (Linux 7.0).
 ///
 /// A thread has 16 such places, for all its rings together: with none left this fails with `EBUSY`, and the ring goes on as before.
-/// `EEXIST` means that it is registered already. Closing the ring gives the place back.
+/// `EEXIST` means that it is registered already, so this also tells whether it is. Closing the ring gives the place back.
 #[cfg(kernel = "5.18")]
 pub fn register_ring_fd(ring: &Handle) -> io::Result<()> {
     ring.with_submitter(|submitter| submitter.register_ring_fd())?
 }
 
-/// Undo `register_ring_fd`, and give the place back. `EINVAL` means that there is nothing to undo.
+/// Undo that, and give the place back for another ring of this thread. `EINVAL` means that there is nothing to undo.
 #[cfg(kernel = "5.18")]
 pub fn unregister_ring_fd(ring: &Handle) -> io::Result<()> {
     ring.with_submitter(|submitter| submitter.unregister_ring_fd())?

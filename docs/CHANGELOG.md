@@ -25,7 +25,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `gk_ring_core::advanced`: hooks for multishot, provided buffers, zero-copy and vectored sends, registered buffers and files, chains,
   messages to a ring from any thread, futexes and socket options. Each exists only if the kernel has the feature, or that of
   `GK_RING_KERNEL` (Q33).
-- `SqPoll` and `IoPoll`, settings of the ring, and `advanced::register_ring_fd`, which saves about 40 ns of each system call (Q34).
+- `SqPoll` and `IoPoll`, settings of the ring (Q34).
+- A ring registers its own descriptor, which saves about 40 ns of each system call: the setting `register_ring_fd`, on by default (Q35).
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.
@@ -36,6 +37,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## Retired decisions
 
+- A part of Q34 (2026-12-28, agent): the descriptor of the ring is registered only by a call. Replaced by Q35 the same day.
 - Q28 (2026-12-28, user; the design: agent): the table is built for the ordinary operation, in a `Vec` that grows, without `unsafe`.
   Replaced by Q30 the same day.
 - A part of Q18 (2026-12-28, agent): 24 bits of an id for the slot and 32 for its generation. Q30 shares them by the size of the table.
