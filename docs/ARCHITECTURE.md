@@ -128,11 +128,14 @@ Times are counted in ticks (`timer_tick`), rounded up: a timer is late by up to 
 - When `park` is about to sleep, the kernel has to know of the next timer. `Alarm` is one multishot timeout, whose completions go to an inbox: the
   inbox is the slot that is kept for it. It is moved (`TIMEOUT_UPDATE`, without a completion) only if it would go off too late. As most
   limits are taken back before they are due, that is seldom: once for each time that the kernel's timer runs out.
+- The kernel counts from when it takes the entry. So it counts as told only once an enter left nothing in the queue; until then, and whenever an enter
+  leaves something, the clock is looked at.
+- A sleep that waits for several completions is limited instead, as the timer is only one.
 - After it went off it would do so again after the same time, so it is set to the next one, or to a time that never comes.
 - An inbox counts as nothing in flight: the shutdown does not wait for it. The kernel copies the time when the entry is submitted.
 - If there is no such slot, or it is a matter of less than a tick, the sleep itself is limited. That is also the way out when the kernel refuses or
   ends its timer. With `SqPoll` there is none, because the kernel could read the time while it is written.
-- When the scheduler goes, tasks that wait are woken and get `NotConnected`.
+- When the scheduler goes, tasks that wait are woken and get `NotConnected`, also if something panics meanwhile.
 
 **Global.** One lock around a wheel, and a thread that wakes what is due and sleeps until `next` in `epoll_pwait2`, which takes nanoseconds. Who
 registers something earlier than the thread would look (`looks_at`) writes to an `eventfd`. That is watched at the edge, so nobody has to read it: a

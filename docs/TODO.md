@@ -12,3 +12,5 @@
 - A shutdown while an entry with `IO_DRAIN` waits (GOTCHAS.md): `IORING_REGISTER_SYNC_CANCEL` cancels without an entry and would get
   through. Waits on a caller that needs the flag.
 - Compare speed with the source on real traffic, then decide on its tuning (PARITY.md P23): waits on the user.
+- The timer of the kernel fills the completion queue while a thread does not drive its ring, with `TaskRun::Immediate` and `Cooperative`
+  (GOTCHAS.md): give such rings no slot for it, as with `SqPoll`? It changes a decision of the user (QA.md Q46). Waits on the user.

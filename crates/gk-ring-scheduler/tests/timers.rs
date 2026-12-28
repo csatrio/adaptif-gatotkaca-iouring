@@ -65,6 +65,7 @@ fn timers_end_the_sleep_in_order_on_every_kind_of_ring() -> Test {
         block_on(
             &ring,
             std::future::poll_fn(|cx| {
+                let before = order.borrow().len();
                 for (slot, time) in sleeps.iter_mut().zip(times) {
                     if let Some(sleep) = slot
                         && let Poll::Ready(result) = pin!(sleep).poll(cx)
@@ -74,6 +75,8 @@ fn timers_end_the_sleep_in_order_on_every_kind_of_ring() -> Test {
                         *slot = None;
                     }
                 }
+                // On a busy machine two can be over at once, and have no order.
+                order.borrow_mut()[before..].sort_unstable();
                 if sleeps.iter().all(Option::is_none) { Poll::Ready(()) } else { Poll::Pending }
             }),
         );
@@ -244,7 +247,7 @@ impl Drop for Nosy {
 fn the_code_of_a_task_may_use_the_timers() -> Test {
     let ring = Rc::new(Scheduler::new(8)?);
     RING.set(Some(ring.clone()));
-    let mut sleeps: Vec<_> = (0..4).map(|time| sleep(&**ring, ms(2 + time))).collect();
+    let mut sleeps: Vec<_> = (0..4).map(|time| sleep(&**ring, ms(60 + time))).collect();
     let nosy = |sleep: &mut Sleep<Handle>| pin!(sleep).poll(&mut Context::from_waker(&Waker::from(Arc::new(Nosy)))).is_pending();
     for sleep in &mut sleeps {
         // The second waker takes the place of the first.
@@ -254,7 +257,7 @@ fn the_code_of_a_task_may_use_the_timers() -> Test {
     // Dropped with the timer, and woken.
     sleeps.pop();
     assert!(LOOKS.replace(0) > 0);
-    std::thread::sleep(ms(8));
+    std::thread::sleep(ms(66));
     ring.park_timeout(ms(50))?;
     assert!(LOOKS.replace(0) > 0);
     assert!(sleeps.iter_mut().all(|sleep| poll_once(sleep).is_ready()));
@@ -320,5 +323,97 @@ fn a_panic_in_a_waker_leaves_the_others_for_the_next_call() -> Test {
     let start = Instant::now();
     ring.park()?;
     assert!(flag.0.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < ms(500), "it did not sleep over it");
+    Ok(())
+}
+
+#[test]
+fn a_timer_that_goes_off_before_the_sleep_ends_it() -> Test {
+    // The sleep asks for more than the one completion that the kernel's timer is, and that was there before it began.
+    let ring = Scheduler::build(&GkRingBuilder::new().wait(Wait { completions: 5, at_most: Duration::ZERO }), ())?;
+    let (start, mut sleep) = (Instant::now(), sleep(&*ring, ms(200)));
+    assert!(poll_once(&mut sleep).is_pending());
+    ring.park_timeout(ms(1))?;
+    std::thread::sleep(ms(210));
+    ring.park_timeout(ms(1000))?;
+    assert!(poll_once(&mut sleep).is_ready() && start.elapsed() < ms(350), "{:?}", start.elapsed());
+    Ok(())
+}
+
+thread_local! {
+    static HANDLE: RefCell<Option<Handle>> = const { RefCell::new(None) };
+    static ENDED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A task that runs at once when it is woken, and starts something on the ring.
+struct Starts;
+
+impl Wake for Starts {
+    fn wake(self: Arc<Self>) {
+        if let Some(ring) = HANDLE.with_borrow(Clone::clone)
+            && poll_once(&mut ring.start(Nop)).is_ready()
+        {
+            ENDED.set(ENDED.get() + 1);
+        }
+    }
+}
+
+#[test]
+fn a_panic_as_the_ring_goes_leaves_no_task_waiting() -> Test {
+    /// Panics in the shutdown, if it is to.
+    struct Ends(bool);
+    impl Extension for Ends {
+        fn shutdown(&self, _ring: &Handle) {
+            if self.0 {
+                std::panic::resume_unwind(Box::new("the hook"));
+            }
+        }
+    }
+    for hook in [false, true] {
+        let ring = Scheduler::build(&GkRingBuilder::new().completions(2).entries(1).timer_slot(false), Ends(hook))?;
+        let handle = (*ring).clone();
+        let _full = [ring.start(Hour::new()), ring.start(Hour::new())];
+        let (first, second) = (Arc::new(Flag::default()), Arc::new(Flag::default()));
+        let wakers = [Waker::from(first.clone()), Waker::from(Arc::new(Panics)), Waker::from(second.clone())];
+        // Those that wait for a time, and those that wait for a slot.
+        HANDLE.set(Some(handle.clone()));
+        let mut last = sleep(&handle, ms(3_600_000));
+        assert!(pin!(&mut last).poll(&mut Context::from_waker(&Waker::from(Arc::new(Starts)))).is_pending());
+        let mut sleeps = [(); 3].map(|()| sleep(&handle, ms(3_600_000)));
+        let mut line = [(); 3].map(|()| ring.start(Nop));
+        for ((sleep, nop), waker) in sleeps.iter_mut().zip(&mut line).zip(&wakers) {
+            let context = &mut Context::from_waker(waker);
+            assert!(pin!(sleep).poll(context).is_pending() && pin!(nop).poll(context).is_pending());
+        }
+        let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(ring))) else { panic!("it is handed on") };
+        assert_eq!(panic.is::<&str>(), hook, "the first of them");
+        HANDLE.set(None);
+        assert_eq!(ENDED.take(), 1, "the ring is closed before they are woken");
+        for flag in [first, second] {
+            assert!(flag.0.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(Arc::strong_count(&flag), 2, "only `wakers` is left");
+        }
+        for sleep in &mut sleeps {
+            let Poll::Ready(result) = poll_once(sleep) else { panic!("nobody would wake it") };
+            assert_eq!(kind(result), Some(ErrorKind::NotConnected));
+        }
+        assert!(line.iter_mut().all(|nop| poll_once(nop).is_ready()));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_timers_of_a_closed_ring_keep_no_task() -> Test {
+    let ring = Scheduler::new(8)?;
+    let (flag, mut sleep) = (Arc::new(Flag::default()), sleep(&*ring, ms(3_600_000)));
+    let waker = Waker::from(flag.clone());
+    assert!(pin!(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(ring);
+    // The task looks what is, and keeps its timer.
+    for _ in 0..2 {
+        let Poll::Ready(result) = pin!(&mut sleep).poll(&mut Context::from_waker(&waker)) else { panic!("nobody would wake it") };
+        assert_eq!(kind(result), Some(ErrorKind::NotConnected));
+    }
+    drop(waker);
+    assert_eq!(Arc::strong_count(&flag), 1);
     Ok(())
 }

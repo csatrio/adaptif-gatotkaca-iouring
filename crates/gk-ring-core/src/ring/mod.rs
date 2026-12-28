@@ -181,12 +181,13 @@ impl Core {
     fn sleep(&mut self, wait: Wait, timeout: Duration, submit: bool) -> io::Result<()> {
         // The kernel counts the seconds with a sign: it would take more than that for a time that is over.
         let limited = i64::try_from(timeout.as_secs()).is_ok();
-        let timeout = Timespec::from(timeout);
         let mut args = SubmitArgs::new();
-        if !wait.at_most.is_zero() {
+        // The kernel would sleep for `at_most` in any case, also beyond a `timeout` that is over before.
+        if !wait.at_most.is_zero() && wait.at_most < timeout {
             // UNWRAP: does not panic. More microseconds than the kernel can be told (71 minutes) become the most it can.
             args = args.min_wait_usec(u32::try_from(wait.at_most.as_micros()).unwrap_or(u32::MAX).max(1));
         }
+        let timeout = Timespec::from(timeout);
         if limited {
             args = args.timespec(&timeout);
         }

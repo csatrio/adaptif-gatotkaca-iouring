@@ -26,7 +26,7 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
   one that never comes holds nobody up.
 - `park` does not sleep while there is work, nor when it woke one that waits. Every hook that can start or drop something is called before that is looked at.
 - What is in `Cancels` limits every sleep, in `park` and in the shutdown, and is asked for in every path that submits.
-- The next timer ends every sleep of `park`: the kernel was told of it (`Told::At`), or the sleep is limited. `before_sleep` comes behind every
+- The next timer ends every sleep of `park`: the kernel was told of it (`Told::At`), or the sleep is limited, as it always is with a `Wait` for several completions. Told is what the kernel took, not what is queued: `entered` comes directly behind every enter of `park` and `submit`. `before_sleep` comes behind every
   hook that can register one. Whatever goes wrong with the kernel's timer (refused, ended, changed as it went off) leads to `Told::Nothing` or
   `Told::WentOff`, never to a time that does not hold.
 - `Wakeups::next` is never later than the first timer. It is set only after all that are due were woken, so that a panic leaves the rest due.
@@ -38,6 +38,7 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - The thread sleeps only on the ring. `yield_now` in `wait_for_room` is no sleep: it waits for a thread of the kernel that is at work.
 - A new method of `Extension` is passed on by the tuple and by `Rc`: one that is forgotten there does nothing, without an error.
 - After `Extension::settings`, `build` uses only its answer.
+- The end of `drop` is `Farewell`: it wakes everybody that waits, each on its own, and comes behind the close of the ring also after a panic.
 - Every round ends in `finish_round`, so that `after_reap` comes in any case: an extension takes back there what it noted before a sleep.
 - An extension never lengthens a sleep, and `again` alone never enters the kernel: both are checked in `src/lib.rs`, not left to it.
 
@@ -55,4 +56,4 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 `tests/timers.rs`: timers, on every kind of ring.
 `tests/faults.rs`: what happens when the kernel refuses at one moment (`common/faults.rs` of the core takes the place of `syscall`).
 `tests/storm.rs`: random work on random settings, with timers, completions that drive the ring, hooks that panic and a kernel that refuses, checked for lost wakes, leaks and use after free; run it longer after a change to starting,
-dropping, cancelling or shutdown: `STORM_SEEDS=40000 cargo test --release -p gk-ring-scheduler --test storm`. `tests/settings.rs`: each setting of `GkRingBuilder` changes what it says. In `src/lib.rs`: the retries, against a scripted ring.
+dropping, cancelling or shutdown: `STORM_SEEDS=40000 cargo test --release -p gk-ring-scheduler --test storm`. `tests/timer_storm.rs`: random timers and a kernel that refuses, checked for how late each is: `TIMER_STORM_SEEDS=4000 cargo test --release -p gk-ring-scheduler --test timer_storm` (about 2 min). `tests/settings.rs`: each setting of `GkRingBuilder` changes what it says. In `src/lib.rs`: the retries, against a scripted ring.

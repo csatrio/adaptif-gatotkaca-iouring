@@ -49,6 +49,7 @@ use std::{
     fmt, io,
     mem::ManuallyDrop,
     ops::Deref,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::{Rc, Weak},
     task::Waker,
     time::{Duration, Instant},
@@ -264,6 +265,7 @@ impl<X: Extension> Scheduler<X> {
         self.cancel_again();
         self.extension.publish();
         let (entered, result) = if self.ring.needs_submit() { (Entered::Submit, submit_all(&self.ring)) } else { (Entered::No, Ok(())) };
+        self.pending.timers.entered(&self.ring);
         self.end_round(entered, result)
     }
 
@@ -315,7 +317,7 @@ impl<X: Extension> Scheduler<X> {
         // The last of these: the hooks can have dropped something whose cancel found no room.
         let timeout = self.extension.limit(timeout).min(timeout).min(self.cancel_again());
         // Behind those hooks, as they can have registered a timer.
-        let timeout = timeout.min(self.pending.timers.before_sleep(&self.bell));
+        let timeout = timeout.min(self.pending.timers.before_sleep(&self.bell, wait.completions));
         // Starting something in these hooks can have reaped completions, and dropping something can have freed a slot for one that waits.
         // And with a thread of the kernel, what is waited for can be there without a system call.
         if self.admit() || !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize)
@@ -323,7 +325,10 @@ impl<X: Extension> Scheduler<X> {
             return self.submit_queued();
         }
         self.extension.publish();
-        let mut result = unless_signal(self.ring.submit_and_wait(wait, timeout));
+        let result = self.ring.submit_and_wait(wait, timeout);
+        // Before the hook, which can queue something.
+        self.pending.timers.entered(&self.ring);
+        let mut result = unless_signal(result);
         self.extension.after_wait(&self.ring);
         if self.ring.completions() > 0 && matches!(&result, Err(error) if is_out_of_room(error)) {
             // There is room once they are taken: the next call submits the rest.
@@ -475,20 +480,43 @@ impl<X: Extension> Drop for Closing<'_, X> {
     }
 }
 
+/// Tells all that still wait that the ring is closed, also if the shutdown panics or one of them does: there is no next call that would go
+/// on with the others.
+struct Farewell<'a, X: Extension>(&'a Scheduler<X>);
+
+impl<X: Extension> Drop for Farewell<'_, X> {
+    fn drop(&mut self) {
+        let (scheduler, pending) = (self.0, &self.0.pending);
+        let mut panics = Vec::new();
+        // What panics here while the thread already does would end the process.
+        let mut keep = |ended: std::thread::Result<()>| panics.extend(ended.err());
+        // Nothing can be added any more.
+        while !pending.is_empty() {
+            keep(catch_unwind(AssertUnwindSafe(|| _ = scheduler.deliver())));
+        }
+        for _ in 0..pending.line.len() {
+            keep(catch_unwind(AssertUnwindSafe(|| pending.line.wake(1))));
+        }
+        for waker in pending.timers.close() {
+            keep(catch_unwind(AssertUnwindSafe(|| waker.wake())));
+        }
+        // The first is the one that would have come without the others.
+        if let Some(first) = panics.into_iter().next()
+            && !std::thread::panicking()
+        {
+            resume_unwind(first);
+        }
+    }
+}
+
 impl<X: Extension> Drop for Scheduler<X> {
     fn drop(&mut self) {
-        let closing = Closing(self);
+        // Dropped in the opposite order: the ring is closed first.
+        let _farewell = Farewell(self);
+        let _closing = Closing(self);
         self.extension.shutdown(&self.ring);
         self.hold();
         self.drain();
-        drop(closing);
-        // Nothing can be added any more.
-        while !self.pending.is_empty() {
-            self.deliver();
-        }
-        // They find the ring closed.
-        self.pending.line.wake(self.pending.line.len());
-        self.pending.timers.close();
     }
 }
 

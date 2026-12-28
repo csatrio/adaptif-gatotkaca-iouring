@@ -312,6 +312,20 @@ fn the_wait_is_the_configured_one_and_an_extension_may_change_it() -> Test {
     Ok(())
 }
 
+#[test]
+fn a_wait_for_several_ends_with_one_after_a_while_and_with_the_time() -> Test {
+    let ms = Duration::from_millis;
+    for (timeout, least, most) in [(ms(2000), ms(60), ms(1000)), (ms(10), ms(10), ms(55))] {
+        let ring = build(GkRingBuilder::new().wait(Wait { completions: 5, at_most: ms(60) }))?;
+        let _nop = ring.start(Nop);
+        let start = Instant::now();
+        ring.park_timeout(timeout)?;
+        let slept = start.elapsed();
+        assert!(slept >= least && slept < most, "{slept:?} of {timeout:?}");
+    }
+    Ok(())
+}
+
 /// With hard links a cancel ends only the entry that runs, and the next one begins: each takes a try of its own.
 #[test]
 fn a_cancel_that_did_not_end_a_chain_is_tried_again_after_a_while() -> Test {
