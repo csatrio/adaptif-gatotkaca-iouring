@@ -7,15 +7,16 @@ you need them.
 - **Safe to cancel.** An operation owns its buffer and its file until the kernel is done with them, also if you drop its future.
 - **Thin.** A 64-byte receive as a future takes about 5 % longer than with the bare `io-uring` crate ([Measurements](#measurements)).
 - **Any executor.** The futures use standard wakers. You bring the loop that polls the tasks; the ring tells you when to sleep.
+- **Sockets as in std.** TCP, UDP and Unix, with the same names, results and errors, and nearly 60 options to set.
 - **Everything is a setting** with a default, and what you do not use costs nothing.
 
-Needs **Linux 6.13** or newer. Built with Rust 1.100. The crates are used by path or git; they are not on crates.io, and the interfaces
+Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) need a newer one. Built with Rust 1.100. The crates are used by path or git; they are not on crates.io, and the interfaces
 can still change.
 
 **Contents:** [The crates](#the-crates) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
 [Buffers](#buffers) · [Streams](#streams-of-chunks) · [Timers](#timers) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
 [Extensions](#extensions) · [Advanced features](#advanced-features) · [Cancelling and errors](#cancelling-and-errors) ·
-[Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development)
+[Building blocks](#building-blocks) · [Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development)
 
 ## The crates
 
@@ -26,9 +27,9 @@ can still change.
 | [`gk-ring-bytes`](crates/gk-ring-bytes) | Lets `Bytes` and `BytesMut` be buffers of the ring | to use `bytes` |
 | [`gk-ring-streams`](crates/gk-ring-streams) | The sockets of the standard library (`net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | for networking, or to read much |
 | [`gk-ring-timers`](crates/gk-ring-timers) | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | to wait for a time |
-| [`gk-ring-contracts`](crates/gk-ring-contracts) | The traits and settings the others share, without any dependency | to plug in your own buffers, files or scheduler |
+| [`gk-ring-contracts`](crates/gk-ring-contracts) | The traits, settings, errors and `SocketOptions` that the others share, without any dependency | for the options of sockets, and to plug in your own buffers, files or scheduler |
 | [`gk-ring-utils`](crates/gk-ring-utils) | `GkRingArc`, a smaller `Arc` | rarely |
-| [`gk-timer-wheel`](crates/gk-timer-wheel) | The timer wheel under both, with the standard library only | to build timers of your own |
+| [`gk-timer-wheel`](crates/gk-timer-wheel) | The timer wheel under both kinds of timers, with the standard library only | to build timers of your own |
 
 ```text
 your tasks and executor
@@ -155,8 +156,14 @@ async fn save(ring: &Handle, path: &str, bytes: Vec<u8>) -> io::Result<u64> {
 }
 ```
 
+`fs::OpenOptions` has the options and rules of the standard library: `read`, `write`, `append`, `truncate`, `create`, `create_new`, `mode` and
+`custom_flags`. `fs::statx_path` asks about a file that is not open.
+
 `read_at` and `write_at` take an offset. `read` and `write` use the file's own position, and work on pipes too. To read a whole file, see
 [Streams](#streams-of-chunks).
+
+An open file is a `SharedFd`: a counted handle, which every operation in flight on it keeps too. `SharedFd::new` takes over a `File`, a `TcpStream` or
+any `OwnedFd`, and `try_into_owned` gives it back if no other handle is left. The file is closed with the last one.
 
 ## Sockets
 
@@ -191,10 +198,26 @@ async fn sockets(ring: &Handle) -> io::Result<()> {
 }
 ```
 
-- **The buffer** is handed over and comes back with the result, unlike there.
+| Socket | Make it with | What waits, with `.await` |
+|---|---|---|
+| `TcpListener` | `bind` | `accept`, `incoming().next()` |
+| `TcpStream` | `connect`, `connect_timeout` | `read`, `read_exact`, `read_to_end`, `read_vectored`, `peek`, `write`, `write_all`, `write_vectored` |
+| `UdpSocket` | `bind`, and `connect` to note a peer | `recv_from`, `recv`, `peek_from`, `peek`, `send_to`, `send` |
+| `UnixListener` | `bind`, `bind_addr` | `accept`, `incoming().next()` |
+| `UnixStream` | `connect`, `connect_addr`, `pair` | as `TcpStream`, without `peek` |
+| `UnixDatagram` | `bind`, `bind_addr`, `unbound`, `pair`, and `connect` or `connect_addr` to note a peer | `recv_from`, `recv`, `send_to`, `send_to_addr`, `send` |
+
+The methods with `_addr` take the address of a Unix socket as a value, such as an abstract one. Every type has `from_std`, `into_std`, `try_clone`,
+`local_addr`, `take_error` and `set_nonblocking`, and what else the standard library has for it, such as `peer_addr`, `shutdown`, `set_nodelay`,
+`set_quickack` or `join_multicast_v4`.
+
+- **The buffer** is handed over and comes back with the result, unlike there. `read` replaces what was in it; to append, see [Buffers](#buffers).
 - **To read and write at once**, give each task a handle of its own with `clone()`. It costs no system call.
 - **Leave sockets in blocking mode.** Nothing here blocks the thread. After `set_nonblocking(true)` you get `WouldBlock`, as there.
 - **Limit a wait with `set_read_timeout` and `set_write_timeout`**, not by dropping the future: a dropped receive can lose bytes that just came.
+  When the limit is over the call ends with `WouldBlock`, as there.
+- **Limit a connect** with `TcpStream::connect_timeout`, which ends with `TimedOut`, or with `send_timeout` among the options of `connect`. That one
+  counts for each address on its own, ends with `WouldBlock`, and stays for the sends.
 - **Look names up elsewhere.** `connect("example.org:80")` works, but blocks the thread of the ring while it asks, as there.
 - **For a listener with many connections**, TCP or Unix, turn on the setting `accept_multishot`: one entry of the ring then accepts all of them.
 - **For a UDP server** turn on the setting `udp_recv_from_multishot`: one entry of the ring then brings all messages, and `recv_from` copies each to
@@ -207,8 +230,7 @@ The documentation of the module lists every difference.
 ### Options of sockets
 
 `SocketOptions` of `gk-ring-contracts` is a list of options for TCP, UDP and Unix sockets, which you set on as many sockets as you like. It has what
-the crate `socket2` has for them on Linux, such as keepalive, buffer sizes, `SO_REUSEPORT`, congestion control and multicast groups, without that
-dependency.
+the crate `socket2` has for them on Linux and a few more, without that dependency.
 
 ```rust
 use std::{io, time::Duration};
@@ -230,6 +252,17 @@ fn listen(ring: &Handle) -> io::Result<TcpListener> {
 }
 ```
 
+| For | Options |
+|---|---|
+| every socket | `reuse_address`, `reuse_port`, `recv_buffer_size`, `send_buffer_size`, `recv_timeout`, `send_timeout`, `linger`, `priority`, `mark`, `bind_device`, `cpu_affinity`, `busy_poll`, `out_of_band_inline` |
+| TCP | `tcp_nodelay`, `tcp_cork`, `tcp_quickack`, `keepalive`, `tcp_keepalive_time`, `tcp_keepalive_interval`, `tcp_keepalive_retries`, `tcp_user_timeout`, `tcp_congestion`, `tcp_mss`, `tcp_notsent_lowat`, `tcp_thin_linear_timeouts`, `tcp_defer_accept` |
+| UDP | `broadcast`, `udp_segment` |
+| multicast | `join_multicast_v4`, `leave_multicast_v4`, `join_multicast_v6`, `leave_multicast_v6`, `join_ssm_v4`, `leave_ssm_v4`, `multicast_if_v4`, `multicast_if_v6`, `multicast_ttl_v4`, `multicast_hops_v6`, `multicast_loop_v4`, `multicast_loop_v6`, `multicast_all_v4`, `multicast_all_v6` |
+| IPv4 | `ttl_v4`, `min_ttl_v4`, `tos_v4`, `freebind_v4`, `ip_transparent_v4`, `recv_tos_v4` |
+| IPv6 | `only_v6`, `unicast_hops_v6`, `min_hopcount_v6`, `tclass_v6`, `freebind_v6`, `ip_transparent_v6`, `recv_tclass_v6`, `recv_hoplimit_v6` |
+| Unix | `passcred`, `passpidfd` |
+| any other | `other(level, number, value)`, if its value is an `int` |
+
 - **`bind` and `connect` set them before** the socket is bound or connected, which `reuse_port`, `only_v6` and a few others need. If one is refused, that is the
   error; with several addresses, the next one is tried.
 - **For any other socket there is `options.apply(&socket)`**: one of the standard library, of `gk_ring_streams::net`, or a `SharedFd`. `Refused::option` says
@@ -237,8 +270,9 @@ fn listen(ring: &Handle) -> io::Result<TcpListener> {
 - **They are set in the order you name them.**
 - **With `apply`, set `recv_timeout` and `send_timeout` before `from_std`**, or use `set_read_timeout` afterwards: the ring keeps these limits, not the
   kernel. `bind` and `connect` see to that themselves.
-- **An option without a method** goes in with `other(level, number, value)`, if its value is an `int`.
 - **It only sets.** There is nothing to read an option back, nor for packet filters (BPF), raw sockets and DCCP.
+- **Control data is not read by these sockets.** What `recv_tos_v4`, `recv_tclass_v6`, `recv_hoplimit_v6`, `passcred` and `passpidfd` ask for comes only
+  with a receive of your own, such as one with the hook `recv_msg_multi`.
 
 ### The operations themselves
 
@@ -262,6 +296,8 @@ async fn answer_one(ring: &Handle, listener: TcpListener) -> io::Result<()> {
 }
 ```
 
+Addresses are `net::Address`: `Ip`, `Unix`, or `Other` for a family that these crates do not know.
+
 A receive of 0 bytes is the end of the stream. Time limits and the non-blocking mode of the socket have no effect here. A send can take only a part of a large buffer: pass `libc::MSG_WAITALL` as its flags, or
 send the rest again, as the server under [Streams](#streams-of-chunks) does.
 
@@ -270,7 +306,7 @@ send the rest again, as the server under [Streams](#streams-of-chunks) does.
 | Type | Read from (`send`, `write`) | Written to (`recv`, `read`) |
 |---|---|---|
 | `Vec<u8>`, `Box<[u8]>`, `Box<[u8; N]>` | yes | yes |
-| `&'static [u8]`, `&'static str`, `Rc<[u8]>`, `Arc<[u8]>` | yes | |
+| `&'static [u8]`, `&'static [u8; N]`, `&'static str`, `Rc<[u8]>`, `Arc<[u8]>` | yes | |
 | `Bytes` (with `gk-ring-bytes`) | yes | |
 | `BytesMut` (with `gk-ring-bytes`) | yes | yes |
 | your own | implement `IoBuf` | implement `IoBufMut` |
@@ -302,7 +338,8 @@ async fn next_line(ring: &Handle, socket: &SharedFd, buf: &mut BytesMut) -> io::
 }
 ```
 
-`into_slice(range)` and `into_slice_mut(range)` use a part of a buffer. If the range does not fit, the error hands the buffer back.
+`into_slice(range)` and `into_slice_mut(range)` use a part of a buffer. If the range does not fit, the error hands the buffer back. A `Vec` or
+`BytesMut` can have more room than you asked for, so for `read_exact` say how much you want: `buf.into_slice_mut(..n)`.
 
 To plug in a buffer of your own, or one of another crate, see the documentation of `gk_ring_contracts::buf`.
 
@@ -362,12 +399,31 @@ async fn echo(ring: &Handle, pool: &Pool, socket: SharedFd) -> io::Result<()> {
 }
 ```
 
-Make the pool once for each ring, with a number no other group of buffers has: `Pool::new(&ring, 0)?`.
+**A UDP server**, with one entry of the ring for all messages:
+
+```rust
+use std::io;
+
+use gk_ring_core::ring::Handle;
+use gk_ring_streams::{Pool, net::UdpSocket};
+
+/// Sends every message back to whom it is from.
+async fn echo_messages(ring: &Handle, server: UdpSocket) -> io::Result<()> {
+    let pool = Pool::new(ring, 0)?;
+    pool.recv_from(&server)?.for_each(async |message, from| server.send_to(message.split(), from).await.0.map(drop)).await
+}
+```
+
+Make the pool once for each ring, with a number no other group of buffers has: `Pool::new(&ring, 0)?`. Numbers from 0 up are safe: the sockets with
+`udp_recv_from_multishot` take the highest that is free.
 
 - **A chunk is lent.** At the next call its memory is used again, without the allocator. To keep the bytes, take them out with `split`,
   `split_to` or `std::mem::take`.
 - **One stream never blocks another.** If other tasks hold every buffer, a stream goes on with ordinary reads into memory of its own.
 - **What comes too fast waits in the kernel**, and the sender with it.
+- **Giving up a call of `next` loses nothing**, for example with `timeout`: what came is there for the following one. Dropping the stream does.
+- **Take `recv_from` for messages.** With `recv` an empty message looks like the end of the stream, and anybody can send one.
+- **A message of `recv_from` has a little less room** than `pool_buffer_size`, by `MESSAGE_HEAD` bytes for its address. A longer one is cut.
 
 ## Timers
 
@@ -397,7 +453,10 @@ async fn work(ring: &Handle, global: &GlobalTimer, end: Deadline) -> io::Result<
 }
 ```
 
-Make one `GlobalTimer::new()` and give each thread a clone. Its thread ends with the last of them.
+Make one `GlobalTimer::new()` and give each thread a clone. Its thread ends with the last of them. `GlobalTimer::build(&settings)` takes the
+setting `timer_tick`. An end is a `Deadline` or an `Instant`: `Deadline::after(time)`, `Deadline::At(instant)` or `Deadline::Never`.
+
+When the time of `timeout` or `timeout_at` is over, the result is an error of the kind `TimedOut`, and the future inside is dropped.
 
 - **Prefer the ring.** For a socket, `set_read_timeout` is better still: it loses no data.
 - **A timer is never early**, and up to a tick late (`timer_tick`, 1 ms).
@@ -418,6 +477,10 @@ Starting an operation makes no system call by itself: the entries wait until the
 full queue is submitted early.
 
 Dropping the `Scheduler` cancels what is in flight and waits for the kernel to let go of it, 2 seconds at most unless you set otherwise.
+
+**A scheduler of your own** drives a `Ring` of `gk-ring-core` directly. It implements `WorkQueue` of `gk-ring-contracts`, where the ring puts what
+completions leave to do, and where it asks for room, for slots and for timers. Only `push` is a must; without the others an operation that finds no room
+is refused, and there are no timers. The documentation of `gk_ring_core` has a round by hand.
 
 Never wait with `std::thread::sleep` on the thread of a ring: it sleeps over completions. Use `park_timeout`.
 
@@ -441,9 +504,9 @@ The ones you are most likely to change:
 | Setting | Default | What it is |
 |---|---|---|
 | `entries` | 1024 | how many operations fit in the queue between two submits |
-| `completions` | 2048 | how many operations can be open at once. **A server needs more than it has idle connections.** At most 65,536 |
-| `sq_poll` | off | a kernel thread takes the entries, so submitting needs no system call. It uses a whole core |
-| `io_poll` | off | ask the disk instead of waiting for its interrupt; only for `O_DIRECT` |
+| `completions` | 2048 | how many operations can be open at once. **A server needs more than it has idle connections.** At most 65,536. The setter `entries` raises it to twice as many entries |
+| `sq_poll` | `SqPoll::Off` | a kernel thread takes the entries, so submitting needs no system call. It uses a whole core: `SqPoll::On { idle }`, or `Pinned { idle, cpu }` |
+| `io_poll` | `IoPoll::Off` | ask the disk instead of waiting for its interrupt: `Spin` or `Hybrid`. Such a ring only reads and writes files with `O_DIRECT` |
 | `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
 | `accept_multishot` | off | a `TcpListener` or `UnixListener` accepts all connections with one entry, also before you ask for them |
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
@@ -451,18 +514,32 @@ The ones you are most likely to change:
 | `udp_recv_from_ahead` | 128 | how many of them may wait for you; then it pauses, and the kernel keeps what comes |
 | `stop_idle_multishot` | on | an idle multishot socket gives up its slot when an operation needs one. **Off, `completions` has to be larger than the number of connections**: [below](#when-every-slot-is-in-use) |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
-| `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
-| `timer_tick` | 1 ms | how late a timer can be; finer ones wake the thread more often |
-| `send_retry` | 1 ms | how soon a datagram is tried again on a peer that is full |
+| `pool_buffers` | 1024 | how many buffers a `Pool` has at most, a power of two up to 32,768; made when needed |
 | `pool_buffer_size` | 16 KiB | the size of each: large enough for a whole message is best |
 | `pool_ready` | 16 | how many of them wait in the kernel; grows by itself |
+| `timer_tick` | 1 ms | how late a timer can be; finer ones wake the thread more often |
 
-The others (`task_run`, `register_ring_fd`, `submit_all`, `full_queue_submits`, `cancel_retry`, `timer_slot`, `wait`, `shutdown_poll`, and the safety
-flags `open_close_on_exec`, `accept_close_on_exec` and `send_no_signal`) are described at `GkRingBuilder`.
+The others, whose defaults are mostly right:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `register_ring_fd` | on | the ring registers its own descriptor, which makes system calls faster: [below](#a-ring-for-one-short-job) |
+| `task_run` | `TaskRun::Deferred` | when the kernel finishes the work of completions: when the ring asks. `Cooperative`: at any system call of the thread. `Immediate`: at once, by an interrupt |
+| `wait` | one completion | how `park` sleeps: until so many `completions` are there, or after `at_most` until one is |
+| `timer_slot` | on | keep one slot for the kernel's timer that ends the sleep of the ring. Off, timers work the same and cost a little more. Only used with `Deferred`, without `SqPoll` and `IoPoll` |
+| `full_queue_submits` | 8 | how often a full queue is submitted to make room for an operation, before that ends with `EBUSY` |
+| `submit_all` | on | the kernel goes on with the entries behind one that it refuses |
+| `cancel_retry` | 10 ms | how soon the kernel is asked again to cancel what it did not find |
+| `send_retry` | 1 ms | how soon a datagram is tried again on a peer that is full |
+| `shutdown_poll` | 10 ms | the longest single sleep while the ring shuts down |
+| `open_close_on_exec`, `accept_close_on_exec` | on | files and connections are not inherited by programs that you start |
+| `send_no_signal` | on | a connection that is gone is the error `EPIPE`, never the signal `SIGPIPE` |
+
+All fields are documented at `GkRingBuilder`, and `ring.settings()` tells what a ring was built with.
 
 ### When every slot is in use
 
-A ring has `completions` slots, and one is kept for timers. Whatever is open takes one: an operation, and also each multishot entry, for as long as
+A ring has `completions` slots, and one is kept for timers (`timer_slot`). Whatever is open takes one: an operation, and also each multishot entry, for as long as
 it runs. If more operations are started than there are slots, the rest wait in line and start in order.
 
 **Which sockets use multishot.** One entry then serves many connections or messages, which saves an entry for each:
@@ -470,8 +547,8 @@ it runs. If more operations are started than there are slots, the rest wait in l
 | Socket | Multishot |
 |---|---|
 | `TcpListener`, `UnixListener` | if you turn on `accept_multishot` |
-| `UdpSocket` | if you turn on `udp_recv_from_multishot`; off, each receive is an entry of its own |
-| a socket given to a [`Pool`](#streams-of-chunks) | always, but for `SqPoll` |
+| `UdpSocket` | if you turn on `udp_recv_from_multishot`, but not with `SqPoll`; otherwise each receive is an entry of its own |
+| a socket, pipe or terminal given to a [`Pool`](#streams-of-chunks) | always, but not with `SqPoll` |
 | `TcpStream`, `UnixStream`, `UnixDatagram` by themselves | never |
 
 **Idle ones make room.** Such an entry runs on between your calls, and so keeps its slot while nobody waits for it. When an operation waits in line
@@ -561,23 +638,53 @@ fn counted() -> io::Result<Scheduler<Counter>> {
 }
 ```
 
-`ring.extension()` gives it back to you. The documentation of `Extension` lists which method serves which feature.
+`ring.extension()` gives it back to you. To choose one at run time, use `Rc<dyn Extension>`. The methods, all optional:
+
+| Method | When it is called, or what it decides |
+|---|---|
+| `settings` | before the ring is built: change what the extension needs to be otherwise |
+| `attached` | the ring was built: register buffers and files, open inboxes |
+| `before_enter` | at the start of each round: start what is to go along |
+| `publish` | the last thing before the kernel is entered: hand over memory that it shares, such as buffers given back |
+| `before_sleep` | `park` is about to sleep; return false if there is work |
+| `wait`, `limit` | for how many completions to sleep, and how long at most |
+| `after_wait` | awake again, before the completions are looked at |
+| `after_reap` | the completions are delivered; told of the `Round` |
+| `again` | whether to have another round at once |
+| `wake` | how to wake a task, with the result of its operation |
+| `shutdown`, `hold_shutdown` | the ring is being dropped, and whether to wait before what is in flight is cancelled |
+
+The documentation of `Extension` lists which method serves which feature.
 
 ## Advanced features
 
 `gk_ring_core::advanced` has a ready-made hook for each. They are plumbing: you keep the memory they point to, and most are started with
-the `unsafe` function `Handle::start_entries`.
+the `unsafe` function `Handle::start_entries`. For anything else the kernel offers, `Handle::with_submitter` gives you the `Submitter` of `io-uring`.
 
-| Feature | Hooks |
-|---|---|
-| Multishot: one entry, many completions | `accept_multi`, `recv_multi`, `recv_msg_multi`, `read_multi`, `poll_multi` |
-| Buffers the kernel picks | `register_buf_ring`, `recv_bundle`, `recv_multi_bundle` |
-| Zero-copy sends | `send_zc`, `send_msg_zc`, `was_copied` |
-| A send of several pieces | `send_vectored` (Linux 6.17) |
-| Registered buffers and files | `register_buffers`, `read_fixed`, `write_fixed`, `register_files`, `accept_direct`, `open_direct` |
-| Chains and time limits | `chain`, `quiet_chain`, `with_timeout` |
-| Waking the ring from another thread | `InboxAddress`, `futex_wait` |
-| Polling | `SqPoll`, `IoPoll`, as settings |
+What else a `Handle` has for this: `cancel` and `cancel_or_later` for what `start_entries` began, `open_inbox` and `close_inbox` for messages,
+`start_for_inbox` for entries that have to be possible while every slot is in use, `has_waiting` to see whether operations wait for a slot, and `backlog`
+for what waits between the ring and the kernel. `is_closed` says whether the ring is gone.
+
+| Feature | Hooks | Linux |
+|---|---|---|
+| Multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi`, `recv_msg_multi`, `read_multi` | 5.13 to 6.7 |
+| Groups of buffers that the kernel picks from | `register_buf_ring` with `BufRingMemory` and `BufRingUse`, `buf_ring_offset`, `unregister_buf_ring` | 5.19 to 6.12 |
+| Several of these buffers at once | `recv_bundle`, `recv_multi_bundle` | 6.10 |
+| Zero-copy sends | `send_zc`, `send_msg_zc`, `was_copied` | 6.0 to 6.2 |
+| A send of several pieces | `send_vectored` | **6.17** |
+| Registered buffers | `register_buffers`, `set_buffer`, `clear_buffer`, `unregister_buffers`, `read_fixed`, `write_fixed`, `send_zc_fixed` | 5.19 to 6.0 |
+| The same, for a zero-copy send of several pieces | `send_msg_zc_fixed` | **6.15** |
+| Registered files | `register_files`, `set_files`, `let_kernel_pick`, `unregister_files`, `accept_direct`, `accept_multi_direct`, `open_direct`, `close_direct` | 5.19 to 6.0 |
+| Chains, and a time limit for one entry | `chain`, `quiet_chain`, `with_timeout` | 5.3 to 5.17 |
+| Waking the ring from another ring or thread | `InboxAddress`, `futex_wait` | 5.18 to 6.13 |
+| A timer that goes off again and again | `Alarm` | 6.4 |
+| Cancelling all that runs on a file | `cancel_file` | 5.19 |
+| Socket options, also for registered sockets | `set_socket_option` | 6.7 |
+| Limits for the worker threads of the kernel | `max_workers` | 5.15 |
+| The descriptor of the ring, registered by default | `register_ring_fd`, `unregister_ring_fd` | 5.18 |
+| Polling | the settings `sq_poll` and `io_poll` | 5.13, 5.1 |
+
+A hook exists only if the kernel [you build for](#install) has it: with `GK_RING_KERNEL=6.13` those in bold are missing.
 
 **A message from another thread**, which also wakes a ring that sleeps:
 
@@ -643,6 +750,39 @@ Start it with `ring.start(Truncate { file, len }).await`.
 **Dropping a future cancels its operation.** The buffer and the file stay alive inside the ring until the kernel is done. A connection
 that was accepted, or a file that was opened, in that moment is closed.
 
+| To | Do | What you get |
+|---|---|---|
+| give up | drop the future, or let `timeout` do it | nothing: what was received just then is lost |
+| stop it, and know how far it was | `op.cancel()`, then `.await` it as before | the buffer, with the bytes that came or an error, mostly `ECANCELED` |
+| limit a socket | `set_read_timeout`, `set_write_timeout` | the buffer, and `WouldBlock`. Nothing is lost |
+| do something else first | `op.set_aside(..)`, and `.await` it later | the result, as if nothing had happened |
+
+The last is for an operation that goes on while its task does something else. It gives its slot back as soon as the kernel is done, and not only when
+you ask for the result:
+
+```rust
+use std::io;
+
+use gk_ring_core::{fs, ring::{Handle, Op, Operation, SharedFd, WhileAside}};
+
+/// Reads while it asks for the size.
+async fn read_and_ask(ring: &Handle, file: &SharedFd) -> io::Result<(Vec<u8>, u64)> {
+    let mut read = fs::read_at(ring, file, Vec::with_capacity(4096), 0);
+    read.set_aside(WhileAside::GoesOn);
+    let size = fs::statx(ring, file).await?.stx_size;
+    let (count, buf) = read.await;
+    count.map(|_| (buf, size))
+}
+
+/// Stops an operation, and tells what became of it.
+async fn stop<O: Operation>(mut op: Op<O>) -> O::Output {
+    op.cancel();
+    op.await
+}
+```
+
+`WhileAside::MayStop` is for one that can last, such as a receive: it may be [stopped for another](#when-every-slot-is-in-use) that needs the slot.
+
 Errors of the kernel arrive as they are, with their errno. The crates add only these, and none allocates while a ring runs:
 
 | Error | Means |
@@ -651,7 +791,23 @@ Errors of the kernel arrive as they are, with their errno. The crates add only t
 | `EBUSY` | the submission queue is full, and could not be emptied |
 | `ErrorKind::OutOfMemory` | every slot is in use, for what cannot wait in line (`start_entries`, `open_inbox`) |
 | `ErrorKind::InvalidInput` | an argument that cannot be right |
-| `ErrorKind::Unsupported` | the kernel is too old |
+| `EAGAIN`, the kind `WouldBlock` | the time limit of a socket is over, or it is in non-blocking mode and would have to wait |
+| `ErrorKind::TimedOut` | the time of `timeout`, `timeout_at` or `connect_timeout` is over |
+| `ECANCELED` | `Op::cancel` came before the kernel saw the operation |
+| `EAFNOSUPPORT` | an address of a family that the crates do not know |
+| `ErrorKind::UnexpectedEof`, `WriteZero` | from `read_exact` and `write_all`, as in the standard library |
+| `ErrorKind::Unsupported` | the kernel is too old for a ring, or whoever drives the ring keeps no timers |
+
+`SocketOptions::apply` has an error of its own, `Refused`, which names the option. It turns into the `io::Error` of the kernel with `?`.
+
+## Building blocks
+
+Two crates are useful without a ring. Both need only the standard library, and their documentation has an example.
+
+- **`gk-timer-wheel`**: `Wheel` keeps any number of timers, and to add, move or remove one costs the same however many there are. It has no thread, lock
+  or clock: you say what time it is, with `Ticks` for instance, and it hands out the wakers that are due.
+- **`gk-ring-utils`**: `GkRingArc` is an `Arc` of one `u64` count that lies in the value itself, without weak pointers. Declare the struct with
+  `gk_ring_arc_struct!` and make one with `gk_ring_arc!`.
 
 ## Measurements
 
@@ -678,6 +834,18 @@ return:
 
 With all 1024 buffers in the kernel, a message of 16 KiB takes 3189 ns, because each lands in memory that is in no cache. That is what
 `pool_ready` prevents.
+
+**What multishot saves for listeners and UDP**, TCP connections and messages of 64 bytes on loopback, each:
+
+| What | Off | On |
+|---|---|---|
+| 64 connections that wait, with `incoming` | 3.44 µs | 2.45 µs |
+| 64 connections that wait, with `accept`, which asks for the address | 3.58 µs | 3.09 µs |
+| 32 messages that wait, with `UdpSocket::recv_from` | 1.38 µs | 0.77 µs |
+| 1 message that is there already | 1.51 µs | 1.61 µs |
+
+With `Pool::recv_from` the 32 messages took 0.68 to 0.71 µs each. So turn it on for sockets that are busy; one that lives for a single message, or a
+`UnixListener` whose connections come one at a time and are there before you ask, is slower with it.
 
 **Files.** `read_file` is as fast as a loop of `read_at`: 1.89 against 1.86 GB/s from an NVMe drive, 7.7 against 8.0 GB/s from memory (the
 ranges overlap). Several reads at once were not reliably faster, as the kernel reads ahead by itself.
@@ -722,6 +890,8 @@ just            # list the recipes
 just verify     # everything: format, lint, tests, miri
 just test-watch <filter>
 ```
+
+The examples in this file are compiled with the tests, and the first one runs.
 
 The tests need a kernel with io_uring. Besides ordinary tests there are random ones (`storm.rs`), and the raw memory code runs under miri.
 

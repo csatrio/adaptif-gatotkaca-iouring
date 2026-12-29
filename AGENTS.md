@@ -47,6 +47,8 @@ the same change as the code or decision.
 - `CHANGELOG.md`: the only history, newest first. An entry is written before a tag is created, in the same commit.
 - `PORTING.md`, `PARITY.md`: see "The source is a reference". `NOTES.md`: only what fits none of the above.
 - Repository organisation (layout, tooling) is recorded here, not in `QA.md`.
+- `README.md`: for users. What changes for them (a setting, an option, a hook, a method, an error) is changed there too. `gk-ring-streams` compiles its
+  examples as doctests.
 - A new or renamed document is updated in this section, "Troubleshooting" and `docs/README.md`.
 - Say what was run: "builds", "type-checks" and "passes its tests" are different claims. A performance claim gives its
   numbers and how they were measured.

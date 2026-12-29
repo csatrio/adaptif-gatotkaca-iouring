@@ -81,5 +81,10 @@ pub use self::{
     pool::{MESSAGE_HEAD, Messages, Pool, Receiver},
 };
 
+/// The examples of the README: this crate depends on all that they use.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
+
 /// Memory with room for one chunk and no more: a `BytesMut` can have more than it was asked for.
 type Room = gk_ring_contracts::buf::Slice<BytesMut, gk_ring_bytes::ForBytes>;
