@@ -20,7 +20,7 @@ use std::{
     fmt, io,
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
-    rc::Rc,
+    rc::{Rc, Weak},
     task::{Poll, Waker},
     time::Duration,
 };
@@ -32,7 +32,7 @@ pub use gk_ring_contracts::{
     errors::{self, RingError},
     target::{AsTarget, Target},
     timer::{Deadline, Timer, Timers},
-    work::{Backlog, Place, Reaped, Steps, Wait, Work, WorkQueue},
+    work::{Backlog, Idle, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use io_uring::{
     EnterFlags, IoUring, Submitter, opcode,
@@ -372,6 +372,22 @@ impl Handle {
     /// scheduler asks later ([`WorkQueue::cancel_later`]).
     pub fn cancel_or_later(&self, token: Token) {
         self.shared.cancel_or_later(token);
+    }
+
+    /// Whether operations wait for a slot. An entry that takes one now, and could do without, takes it from them.
+    pub fn has_waiting(&self) -> bool {
+        self.shared.line.get() && self.shared.has_line()
+    }
+
+    /// Nobody needs the entry of `owner` at the moment: the scheduler may ask it to stop when operations wait for a slot
+    /// ([`WorkQueue::offer_slot`]). Returns [`Place::New`] if it never will.
+    pub fn offer_slot(&self, owner: Weak<dyn Idle>) -> Place {
+        self.shared.queue.offer_slot(owner)
+    }
+
+    /// The entry that was offered at `place` has ended ([`WorkQueue::withdraw_slot`]).
+    pub fn withdraw_slot(&self, place: Place) {
+        self.shared.queue.withdraw_slot(place);
     }
 
     /// Open an address for completions that no entry of this ring causes, such as messages of other rings

@@ -115,6 +115,7 @@ fn storm(seed: u64) -> Test {
         .pool_buffer_size(1 + random.below(600) as u32)
         .full_queue_submits(random.below(3) as u32)
         .cancel_retry(Duration::from_millis(1))
+        .stop_idle_multishot(random.below(4) > 0)
         .sq_poll(if random.below(16) == 0 { SqPoll::On { idle: Duration::from_millis(1) } } else { SqPoll::Off });
     let ring: Scheduler = Scheduler::build(&settings, ())?;
     let pool = Pool::new(&ring, 7)?;
@@ -142,12 +143,17 @@ fn storm(seed: u64) -> Test {
     }
     drop(nops);
     // Whatever was left comes, and the end of each. Nobody is woken here: each is looked at after every round.
-    let start = Instant::now();
     for line in &mut lines {
         line.writer = Writer::Closed;
     }
+    // With chunks of one byte much can be left. So it is stuck only if nothing comes.
+    let (mut last, mut left) = (Instant::now(), usize::MAX);
     while !lines.is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(5), "stuck with {}: {settings:?}", lines.len());
+        let now = lines.iter().map(|line| line.sent - line.got).sum::<usize>() + lines.len();
+        if now < left {
+            (last, left) = (Instant::now(), now);
+        }
+        assert!(last.elapsed() < Duration::from_secs(5), "stuck with {}: {settings:?}", lines.len());
         let mut at = 0;
         while let Some(line) = lines.get_mut(at) {
             if line.read(&mut random, &mut kept)? {
@@ -162,6 +168,7 @@ fn storm(seed: u64) -> Test {
         assert!(chunk.iter().enumerate().all(|(i, got)| *got == byte(*id, at + i)), "written over");
     }
     // What was dropped is let go, and the group with the last of it.
+    let start = Instant::now();
     let (here, there) = UnixStream::pair()?;
     let mut last = pool.recv(&SharedFd::new(here));
     while let Poll::Ready(refused) = poll_once(&mut pin!(last.next())) {

@@ -689,6 +689,7 @@ fn storm<L: Kind>(seed: u64) -> Test {
         .full_queue_submits([1, 8][dice.roll(2)])
         .submit_all(dice.roll(2) == 0)
         .cancel_retry(ms(1))
+        .stop_idle_multishot(dice.roll(4) > 0)
         .timer_slot(dice.roll(2) == 0);
     let settings = match dice.roll(5) {
         0 => settings.sq_poll(SqPoll::On { idle: ms(1) }),

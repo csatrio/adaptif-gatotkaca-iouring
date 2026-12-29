@@ -36,6 +36,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gk-ring-scheduler/src/lib.rs` | `Scheduler`: submit, try again, make room, park, deliver, shut down |
 | `gk-ring-scheduler/src/line.rs` | the operations that wait for a slot |
+| `gk-ring-scheduler/src/idle.rs` | the multishot entries that can be stopped for them |
 | `gk-ring-scheduler/src/cancels.rs` | what the kernel did not find when it was to be cancelled |
 | `gk-ring-scheduler/src/timers.rs` | the timers of the ring, and what the kernel is told of them |
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
@@ -103,6 +104,13 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 - Who is woken loses the place, so a task that does not come for its slot holds nobody up; the next call wakes the next one. One that
   comes too late goes to the end.
 - `start_entries` and `open_inbox` cannot wait, as they answer at once. They take any free slot, and are refused if there is none.
+- A multishot entry keeps its slot while nobody needs it. So its owner offers it (`Handle::offer_slot`, the trait `Idle`) when the last task that
+  waited for it leaves, and the scheduler keeps the offers (`idle.rs`, QA.md Q51). If more operations wait than slots are free, it asks as many owners
+  as slots are missing, less those that are stopping already. An owner looks for itself whether it is still idle, and has its entry cancelled or
+  says no; then it offers again the next time. So an entry that is needed again and again is offered once, and costs a look at a flag for each call.
+- `park` does not sleep in the round in which it asked: the cancel can have found no room in the queue, which limits the next sleep and not this
+  one. While something is stopping, it sleeps for one completion, whatever `wait` says.
+- An entry is not started while operations wait in line (`Handle::has_waiting`): the call goes on as an ordinary operation, behind them.
 - A slot is in use until the future returned its result. A task that starts more operations than there are slots and waits for one of
   the last before it polls the first waits for ever.
 
@@ -316,6 +324,9 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - `udp_recv_from_multishot` (Q50), 2026-12-29, one pinned core, loopback, without the time of the sends, medians of 7 rounds, three runs within 3 %: 64
   bytes, 8 at once 0.89 µs each for 1.41, 32 at once 0.77 for 1.38, 100 at once 0.75 for 1.37; 1400 bytes, 32 at once 0.85 for 1.45. One message for which
   the server waits 1.67 for 2.30, one that is there already 1.61 for 1.51. A socket that is made for one message and dropped 23.0 for 21.4.
+- Idle multishot entries that can be stopped (QA.md Q51), old against new, medians of alternating runs of 9 rounds: a NOP 154.2 against 153.6 ns (32 at a
+  time) and 458.8 against 455.8 (one at a time), 1000 operations on 64 slots 329 against 333 ns each, a UDP message through a multishot entry with its
+  send 4774 against 4809, one of a pool on TCP 9148 against 9226. All within the spread of the runs.
 - How late a timer is, in microseconds, median and most, with ticks of 1 ms and the next sleep begun right after the last, 1 ms to 6 s: 996 to 1257 and
   up to 1340 for a `GlobalTimer`, 770 to 999 and up to 1930 for a ring. A tick of that is the rounding.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and

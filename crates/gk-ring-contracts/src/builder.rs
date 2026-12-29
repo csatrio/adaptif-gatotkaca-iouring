@@ -64,7 +64,8 @@ pub struct GkRingBuilder {
     pub accept_close_on_exec: bool,
     /// Whether a `TcpListener` or `UnixListener` of `gk_ring_streams::net` accepts with one entry for all its connections (`IORING_ACCEPT_MULTISHOT`), and not
     /// with one for each. It begins with the first `accept` and goes on by itself, so a connection can be there before it is asked for. It keeps
-    /// a slot of the ring and one more file descriptor for as long as the listener is there. Default: false.
+    /// a slot of the ring and one more file descriptor for as long as the listener is there, but for
+    /// [`stop_idle_multishot`](Self::stop_idle_multishot). Default: false.
     pub accept_multishot: bool,
     /// How many connections may wait there for a task to take them, with [`accept_multishot`](Self::accept_multishot). Then the listener stops,
     /// and goes on once they were taken; those that come meanwhile wait in the kernel, as they do without multishot. A few more can come before
@@ -73,13 +74,22 @@ pub struct GkRingBuilder {
     /// Whether a `UdpSocket` of `gk_ring_streams::net` receives all its messages with one entry (multishot), and not with one for each. It begins
     /// with the first `recv_from`, `recv` or peek and goes on by itself, and each message is copied from there. Faster if messages come in
     /// bursts, and slower for sockets that live only for a few. It keeps a slot of the ring and one more file descriptor for as long as the
-    /// socket is there. The sockets of a ring share [`pool_buffers`](Self::pool_buffers) buffers for that, each with room for the longest message.
+    /// socket is there, but for [`stop_idle_multishot`](Self::stop_idle_multishot). The sockets of a ring share [`pool_buffers`](Self::pool_buffers) buffers for that, each with room for the longest message.
     /// Not used with [`sq_poll`](Self::sq_poll). Default: false.
     pub udp_recv_from_multishot: bool,
     /// How many messages may wait there for a task to take them, with [`udp_recv_from_multishot`](Self::udp_recv_from_multishot). Then the
     /// socket stops, and goes on once they were taken; meanwhile the kernel keeps what comes, as far as its own buffer reaches. A few more can come
     /// before it has stopped. At least one. Default: 128.
     pub udp_recv_from_ahead: u32,
+    /// Whether a multishot entry of `gk_ring_streams` for which no task waits is stopped when an operation waits for a slot and none is free: that of
+    /// a listener that nobody accepts from, of a `UdpSocket` that nobody receives from, or of a stream of a `Pool` between two chunks. Only as many
+    /// are stopped as slots are missing. Nothing is lost by it: what came waits as before, and the next call starts the entry again, or does an
+    /// ordinary operation while others still wait for a slot. Each time costs a cancel and a new entry, so a ring that often does this wants more
+    /// [`completions`](Self::completions).
+    ///
+    /// If not, such an entry keeps its slot for as long as the socket is there, and with as many of them as there are slots everything else waits
+    /// for good. Default: true.
+    pub stop_idle_multishot: bool,
     /// Whether `net::send` always adds `MSG_NOSIGNAL`, so that a connection that is gone is the error `EPIPE` and not the signal
     /// `SIGPIPE`, which ends a process that does not handle it. Default: true, the safe choice. The kernel was seen to send no
     /// signal for io_uring either way (Linux 7.0): the setting then only says what it is asked.
@@ -137,6 +147,7 @@ impl Default for GkRingBuilder {
             accept_ahead: 128,
             udp_recv_from_multishot: false,
             udp_recv_from_ahead: 128,
+            stop_idle_multishot: true,
             send_no_signal: true,
             cancel_retry: Duration::from_millis(10),
             file_chunk: 128 * 1024,
@@ -193,6 +204,7 @@ impl GkRingBuilder {
         accept_ahead: u32,
         udp_recv_from_multishot: bool,
         udp_recv_from_ahead: u32,
+        stop_idle_multishot: bool,
         send_no_signal: bool,
         cancel_retry: Duration,
         file_chunk: u32,

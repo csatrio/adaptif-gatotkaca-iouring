@@ -1,6 +1,11 @@
 //! What completions leave to do. The ring finds it, a scheduler does it.
 
-use std::{io, rc::Rc, task::Waker, time::Duration};
+use std::{
+    io,
+    rc::{Rc, Weak},
+    task::Waker,
+    time::Duration,
+};
 
 use crate::{
     completion::{Completion, Completions},
@@ -80,13 +85,24 @@ pub struct Backlog {
     pub overflow: bool,
 }
 
-/// Where an operation stands that waits for a slot of the ring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where an operation stands that waits for a slot of the ring, or an entry that offers its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Place {
-    /// It did not wait before.
+    /// It did not wait before, or offers none.
+    #[default]
     New,
-    /// The number it was given. It can have lost its place since, because it was woken.
+    /// The number it was given. It can have lost its place since, because it was woken or asked.
     Number(u64),
+}
+
+/// An entry in flight that nobody needs at times, and that can be started again, such as a multishot receive while no task receives. It keeps its
+/// slot all the same, and offers it with [`WorkQueue::offer_slot`].
+pub trait Idle: 'static {
+    /// An operation waits for a slot. If still nobody needs the entry, have it cancelled. Returns whether it is ending, so that its slot will be free
+    /// soon. If not, the offer is over.
+    ///
+    /// Called while the ring's state is free.
+    fn stop_if_idle(&self) -> bool;
 }
 
 /// What the ring hands on: the work it finds, and what to do when the submission queue is full or every slot is in use. A scheduler
@@ -127,6 +143,22 @@ pub trait WorkQueue {
 
     /// The operation of `place` started, or was dropped: it waits no longer.
     fn leave_line(&self, place: Place) {
+        let _ = place;
+    }
+
+    /// `owner` has an entry in flight that nobody needs at the moment. Ask it to stop when operations wait for a slot and none is free. Returns the
+    /// place of the offer, or [`Place::New`] if nobody will ask, as this does unless implemented.
+    ///
+    /// It is an offer until the owner says no or takes it back with [`withdraw_slot`](Self::withdraw_slot): not when it is needed again meanwhile.
+    /// Called while the ring's state is free.
+    fn offer_slot(&self, owner: Weak<dyn Idle>) -> Place {
+        let _ = owner;
+        Place::New
+    }
+
+    /// The entry that was offered at `place` has ended. To be called for each that has, also after it was asked to stop: until then its slot counts
+    /// as one that will be free soon.
+    fn withdraw_slot(&self, place: Place) {
         let _ = place;
     }
 

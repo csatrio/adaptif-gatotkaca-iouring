@@ -40,6 +40,7 @@
 
 mod cancels;
 mod extension;
+mod idle;
 mod line;
 mod timers;
 
@@ -61,9 +62,10 @@ pub use gk_ring_contracts::builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun};
 use gk_ring_contracts::{
     errors::RingError,
     timer::Timers,
-    work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
+    work::{Idle, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Handle, Ring};
+use idle::Offers;
 use line::Line;
 use timers::{Bell, Wakeups};
 
@@ -76,6 +78,8 @@ struct Pending<X> {
     early: Cell<bool>,
     /// The operations for which the ring had no slot.
     line: Line,
+    /// The entries that can be stopped for them.
+    offers: Offers,
     /// What the kernel did not find when it was to be cancelled.
     cancels: Cancels,
     /// The timers of the tasks. The inbox of the kernel's timer has it too.
@@ -127,6 +131,14 @@ impl<X: Extension> WorkQueue for Pending<X> {
 
     fn leave_line(&self, place: Place) {
         self.line.leave(place);
+    }
+
+    fn offer_slot(&self, owner: Weak<dyn Idle>) -> Place {
+        self.offers.add(owner)
+    }
+
+    fn withdraw_slot(&self, place: Place) {
+        self.offers.withdraw(place);
     }
 
     fn timers(&self) -> &dyn Timers {
@@ -197,7 +209,8 @@ fn unless_signal(result: io::Result<()>) -> io::Result<()> {
 /// else [`park`](Self::park). Tasks are woken from inside these calls.
 ///
 /// The ring has a fixed number of slots for what is open ([`completions`](GkRingBuilder#structfield.completions)). Operations beyond
-/// that wait here, in the order they were first polled, and their tasks are woken when slots are free.
+/// that wait here, in the order they were first polled, and their tasks are woken when slots are free. For them it stops multishot entries that
+/// nobody needs at the moment ([`stop_idle_multishot`](GkRingBuilder#structfield.stop_idle_multishot)).
 ///
 /// Dropping it cancels what is in flight and waits for the kernel to finish, for as long as
 /// the setting [`shutdown_wait`](GkRingBuilder#structfield.shutdown_wait) says. Tasks that wait are woken
@@ -231,6 +244,7 @@ impl<X: Extension> Scheduler<X> {
             work: RefCell::default(),
             early: Cell::new(false),
             line: Line::default(),
+            offers: Offers::new(settings.stop_idle_multishot),
             cancels: Cancels::default(),
             timers: Rc::new(Wakeups::new(settings.timer_tick)),
             early_submits: Cell::new(0),
@@ -316,12 +330,15 @@ impl<X: Extension> Scheduler<X> {
             return self.submit_queued();
         }
         let wait = self.extension.wait(self.ring.settings().wait);
+        // A slot that will be free is one completion, and who waits for it cannot start what would bring the others.
+        let wait = if self.pending.offers.any_stopping() { Wait::default() } else { wait };
         // The last of these: the hooks can have dropped something whose cancel found no room.
         let timeout = self.extension.limit(timeout).min(timeout).min(self.cancel_again());
         // Behind those hooks, as they can have registered a timer.
         let timeout = timeout.min(self.pending.timers.before_sleep(&self.bell, wait.completions));
         // Starting something in these hooks can have reaped completions, and dropping something can have freed a slot for one that waits.
-        // And with a thread of the kernel, what is waited for can be there without a system call.
+        // What was asked to stop only now may have found no room for its cancel, which limits no sleep yet. And with a thread of the kernel, what
+        // is waited for can be there without a system call.
         if self.admit() || !self.pending.is_empty() || (self.pending.sq_poll && self.ring.completions() >= wait.completions.max(1) as usize)
         {
             return self.submit_queued();
@@ -405,15 +422,17 @@ impl<X: Extension> Scheduler<X> {
         if cancels.any() { every } else { Duration::MAX }
     }
 
-    /// Wake as many operations that wait for a slot as there are free slots. Whether there was one to wake.
+    /// Wake as many operations that wait for a slot as there are free slots, and have idle entries stopped for the others. Whether there was one
+    /// to wake or to stop.
     fn admit(&self) -> bool {
         let waiting = self.pending.line.len();
         if waiting == 0 {
             return false;
         }
         let free = self.ring.free_slots(waiting);
+        let stops = self.pending.offers.stop(waiting - free);
         self.pending.line.wake(free);
-        free > 0
+        free > 0 || stops
     }
 
     /// Drive the ring for as long as the extension wants what is in flight to go on.
@@ -579,6 +598,7 @@ mod tests {
             work: RefCell::default(),
             early: Cell::new(false),
             line: Line::default(),
+            offers: Offers::new(true),
             cancels: Cancels::default(),
             timers: Rc::new(Wakeups::new(Duration::ZERO)),
             early_submits: Cell::new(0),

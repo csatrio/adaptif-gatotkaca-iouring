@@ -8,6 +8,8 @@
 //!
 //! If the entry cannot be started, mostly because every slot of the ring is taken, each task does an ordinary operation, which can wait for a
 //! slot. Never both at once: something would wait here while the tasks wait for their own. So nobody is in line meanwhile.
+//!
+//! While nobody is in line, the entry offers its slot to the scheduler, which has it stopped if an operation waits for one ([`Idle`]).
 
 use std::{
     cell::{OnceCell, RefCell},
@@ -22,7 +24,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use gk_ring_contracts::errors::RingError;
+use gk_ring_contracts::{
+    errors::RingError,
+    work::{Idle, Place},
+};
 use gk_ring_core::{
     io_uring::squeue::Entry,
     ring::{Completion, Completions, Ends, GkRingBuilder, Handle, Target, Token},
@@ -96,6 +101,8 @@ struct State<T> {
     line: VecDeque<(u64, Waker)>,
     /// The last number that was given out.
     last: u64,
+    /// Where the entry stands that offers its slot. It can be needed again since.
+    offer: Place,
 }
 
 enum Stage {
@@ -126,7 +133,7 @@ impl<S: AsFd + AsRawFd + From<OwnedFd> + 'static, K: Source> Socket<Fed<S, K>> {
 
 impl<S: AsFd, K: Source> Fed<S, K> {
     pub(super) fn new(ring: &Handle, std: S) -> Self {
-        let state = State { ready: VecDeque::new(), stage: Stage::Idle, ordinary: 0, line: VecDeque::new(), last: 0 };
+        let state = State { ready: VecDeque::new(), stage: Stage::Idle, ordinary: 0, line: VecDeque::new(), last: 0, offer: Place::New };
         let feed = Feed { ring: ring.clone(), source: K::default(), file: OnceCell::new(), state: RefCell::new(state) };
         Self { std, users: Rc::new(Users(Rc::new(feed))) }
     }
@@ -250,6 +257,19 @@ impl<K: Source> Feed<K> {
         Ok(())
     }
 
+    /// Let others have the slot of the entry, if it runs and nobody waits for it.
+    fn offer(self: &Rc<Self>) {
+        {
+            let state = self.state.borrow();
+            if state.offer != Place::New || !state.line.is_empty() || !matches!(state.stage, Stage::Armed(_)) {
+                return;
+            }
+        }
+        let owner = Rc::downgrade(self);
+        let place = self.ring.offer_slot(owner);
+        self.state.borrow_mut().offer = place;
+    }
+
     /// Have the kernel end the entry, if it runs.
     fn stop(&self) {
         let token = {
@@ -281,10 +301,28 @@ impl<K: Source> Feed<K> {
     }
 }
 
+impl<K: Source> Idle for Feed<K> {
+    fn stop_if_idle(&self) -> bool {
+        {
+            let mut state = self.state.borrow_mut();
+            match state.stage {
+                Stage::Armed(_) if state.line.is_empty() => {}
+                Stage::Stopping => return true,
+                _ => {
+                    state.offer = Place::New;
+                    return false;
+                }
+            }
+        }
+        self.stop();
+        true
+    }
+}
+
 impl<K: Source> Completions for Feed<K> {
     fn completed(&self, completion: Completion) {
         let came = self.source.came(&completion);
-        let full = {
+        let (full, offer) = {
             let mut state = self.state.borrow_mut();
             let mut stage = Stage::Idle;
             match came {
@@ -298,8 +336,10 @@ impl<K: Source> Completions for Feed<K> {
                 // Also with something, such as if the completion queue was full.
                 state.stage = stage;
             }
-            state.ready.len() >= K::ahead(self.ring.settings()) as usize
+            let offer = if completion.last { mem::take(&mut state.offer) } else { Place::New };
+            (state.ready.len() >= K::ahead(self.ring.settings()) as usize, offer)
         };
+        self.ring.withdraw_slot(offer);
         if full {
             self.stop();
         }
@@ -334,7 +374,8 @@ impl<K: Source> Waiter<'_, K> {
             match mem::replace(&mut state.stage, Stage::Idle) {
                 Stage::Failed(error) => return Poll::Ready(Err(error)),
                 Stage::Idle => {
-                    let start = state.ordinary == 0;
+                    // Nor while others wait for a slot, which the entry would keep.
+                    let start = state.ordinary == 0 && !feed.ring.has_waiting();
                     drop(state);
                     if !start || feed.arm(self.socket).is_err() {
                         // It says what is wrong, if it is not only a slot that is missing.
@@ -382,5 +423,6 @@ impl<K: Source> Drop for Waiter<'_, K> {
         };
         drop(waker);
         feed.pass_on();
+        feed.offer();
     }
 }

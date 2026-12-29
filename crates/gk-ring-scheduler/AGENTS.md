@@ -1,11 +1,11 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 to Q39, and Q46.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 to Q39, Q46 and Q51.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
-room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/cancels.rs` what the kernel is to be asked again to cancel; `src/timers.rs` the timers of the ring; `src/extension.rs` is `Extension`,
+room in a full queue, how long to sleep, when what completions leave to do is done, and how long a shutdown waits. `src/lib.rs` is the `Scheduler`; `src/line.rs` the operations that wait for a slot of the ring; `src/idle.rs` the multishot entries that can be stopped for them; `src/cancels.rs` what the kernel is to be asked again to cancel; `src/timers.rs` the timers of the ring; `src/extension.rs` is `Extension`,
 code at fixed points of it. It is no executor: it wakes tasks and never polls one.
 
 ## Dependencies
@@ -24,7 +24,9 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - Work is done in the order it came, and one call does only what was there when it began.
 - Who waits for a slot is woken when one is free, at the start of `park` and after each round of work. A woken one leaves the line, so
   one that never comes holds nobody up.
-- `park` does not sleep while there is work, nor when it woke one that waits. Every hook that can start or drop something is called before that is looked at.
+- An entry that was asked to stop counts in `Offers` until its owner withdraws it, which it does at its last completion: so no more are stopped than
+  slots are missing. The owner is asked while nothing is borrowed.
+- `park` does not sleep while there is work, nor when it woke one that waits or asked an entry to stop. Every hook that can start or drop something is called before that is looked at.
 - What is in `Cancels` limits every sleep, in `park` and in the shutdown, and is asked for in every path that submits.
 - The next timer ends every sleep of `park`: the kernel was told of it (`Told::At`), or the sleep is limited, as it always is with a `Wait` for several completions. Told is what the kernel took, not what is queued: `entered` comes directly behind every enter of `park` and `submit`. `before_sleep` comes behind every
   hook that can register one. Whatever goes wrong with the kernel's timer (refused, ended, changed as it went off) leads to `Told::Nothing` or

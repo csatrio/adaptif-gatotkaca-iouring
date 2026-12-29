@@ -405,6 +405,7 @@ The ones you are most likely to change:
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
 | `udp_recv_from_multishot` | off | a `UdpSocket` receives all messages with one entry, also before you ask for them |
 | `udp_recv_from_ahead` | 128 | how many of them may wait for you; then it pauses, and the kernel keeps what comes |
+| `stop_idle_multishot` | on | an idle multishot socket gives up its slot when an operation needs one: [below](#when-every-slot-is-in-use) |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
 | `timer_tick` | 1 ms | how late a timer can be; finer ones wake the thread more often |
@@ -415,7 +416,48 @@ The ones you are most likely to change:
 The others (`task_run`, `register_ring_fd`, `submit_all`, `full_queue_submits`, `cancel_retry`, `timer_slot`, `wait`, `shutdown_poll`, and the safety
 flags `open_close_on_exec`, `accept_close_on_exec` and `send_no_signal`) are described at `GkRingBuilder`.
 
-If more operations are started than there are slots, the rest wait in line and start in order.
+### When every slot is in use
+
+A ring has `completions` slots, and one is kept for timers. Whatever is open takes one: an operation, and also each multishot entry, for as long as
+it runs. If more operations are started than there are slots, the rest wait in line and start in order.
+
+**Which sockets use multishot.** One entry then serves many connections or messages, which saves an entry for each:
+
+| Socket | Multishot |
+|---|---|
+| `TcpListener`, `UnixListener` | if you turn on `accept_multishot` |
+| `UdpSocket` | if you turn on `udp_recv_from_multishot`; off, each receive is an entry of its own |
+| a socket given to a [`Pool`](#streams-of-chunks) | always, but for `SqPoll` |
+| `TcpStream`, `UnixStream`, `UnixDatagram` by themselves | never |
+
+**Idle ones make room.** Such an entry runs on between your calls, and so keeps its slot while nobody waits for it. When an operation waits in line
+and no slot is free, the scheduler stops idle entries, only as many as slots are missing:
+
+- **Idle** is a listener without a pending `accept`, a `UdpSocket` without a pending receive, and a stream of a pool between two calls of `next`. One
+  that a task waits for is never stopped.
+- **Nothing is lost.** What came already waits for you, and what comes later waits in the kernel, as far as its own queue for the socket reaches.
+- **It goes on by itself.** The next call starts the entry again. While others still wait for a slot, that call is an ordinary operation, which waits
+  in the same line. Limit such a call with `set_read_timeout` and not by dropping it: an ordinary `accept` or receive that is dropped can lose what
+  just came.
+- **It has a price**: a cancel and a new entry each time. If your ring is often full, raise `completions` above the number of sockets it serves.
+
+To turn it off:
+
+```rust
+use std::io;
+
+use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+
+fn idle_sockets_keep_their_slot() -> io::Result<Scheduler> {
+    let settings = GkRingBuilder::new().completions(8192).accept_multishot(true).stop_idle_multishot(false);
+    Scheduler::build(&settings, ())
+}
+```
+
+Then a multishot socket keeps its slot until it is dropped. With as many of them as slots every other operation waits for good, so `completions` has to
+be larger than their number.
+
+Entries that you start yourself with `start_entries` are never stopped, unless you offer them: implement `Idle` and call `Handle::offer_slot`.
 
 ### A ring for one short job
 

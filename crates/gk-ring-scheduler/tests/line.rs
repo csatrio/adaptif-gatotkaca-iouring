@@ -5,20 +5,25 @@
 mod common;
 
 use std::{
-    io::{self, ErrorKind},
+    cell::{Cell, RefCell},
+    io::{self, ErrorKind, PipeReader},
     os::fd::{AsRawFd, OwnedFd},
     pin::{Pin, pin},
+    rc::Rc,
     sync::{Arc, atomic::Ordering::SeqCst},
     task::{Context, Poll, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::*;
+use gk_ring_contracts::work::{Idle, Place};
 use gk_ring_core::{
+    advanced::poll_multi,
     fs,
-    ring::{Op, SharedFd},
+    io_uring::{opcode, types::Fd},
+    ring::{Completion, Completions, Ends, Handle, Op, SharedFd, Target, Token},
 };
-use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler};
 
 /// A ring with `slots` slots, all of them for operations.
 fn ring(slots: u32) -> io::Result<Scheduler> {
@@ -225,4 +230,71 @@ fn a_waiting_operation_is_not_seen_by_the_kernel() -> Test {
     there.park_timeout(Duration::from_millis(20))?;
     assert_eq!(owner.seen(), []);
     Ok(())
+}
+
+/// Looks whether a pipe can be read, for nobody.
+struct Looks {
+    ring: Handle,
+    pipe: PipeReader,
+    entry: Cell<(Token, Place)>,
+}
+
+impl Completions for Looks {
+    fn completed(&self, completion: Completion) {
+        if completion.last {
+            self.ring.withdraw_slot(self.entry.get().1);
+        }
+    }
+}
+
+impl Idle for Looks {
+    fn stop_if_idle(&self) -> bool {
+        self.ring.cancel_or_later(self.entry.get().0);
+        true
+    }
+}
+
+/// Before the ring sleeps, once: fills the queue, and has a task wait for a slot.
+#[derive(Default)]
+struct Late {
+    full: RefCell<Option<(PipeReader, Token)>>,
+    task: RefCell<Option<(Arc<Flag>, Op<Nop>)>>,
+}
+
+impl Extension for Late {
+    fn before_enter(&self, ring: &Handle) {
+        let Some((pipe, inbox)) = &*self.full.borrow() else { return };
+        if self.task.borrow().is_none() {
+            // SAFETY: it points to no memory, and the pipe stays open as long as the ring.
+            let queued = unsafe { ring.start_for_inbox(*inbox, opcode::PollAdd::new(Fd(pipe.as_raw_fd()), libc::POLLIN as u32).build()) };
+            assert!(queued.is_ok());
+            let (flag, mut op) = (Arc::new(Flag::default()), ring.start(Nop));
+            assert!(Pin::new(&mut op).poll(&mut Context::from_waker(&Waker::from(flag.clone()))).is_pending());
+            *self.task.borrow_mut() = Some((flag, op));
+        }
+    }
+}
+
+#[test]
+fn an_entry_whose_cancel_found_no_room_is_still_stopped() -> Test {
+    let settings = GkRingBuilder::new().entries(1).completions(2).timer_slot(false).full_queue_submits(0);
+    let ring = Scheduler::build(&settings, Late::default())?;
+    let ((pipe, _writer), (other, _other_writer)) = (pipe()?, pipe()?);
+    let inbox = ring.open_inbox(Log::new(()))?;
+    let looks = Rc::new(Looks { ring: (*ring).clone(), pipe, entry: Cell::new((inbox, Place::New)) });
+    let entry = poll_multi(Target::Fd(looks.pipe.as_raw_fd()), libc::POLLIN as u32);
+    // SAFETY: it points to no memory, and the owner keeps the pipe open.
+    let token = unsafe { ring.start_entries([entry], Ends::Each, looks.clone()) }?;
+    let owner = Rc::downgrade(&looks);
+    looks.entry.set((token, ring.offer_slot(owner)));
+    ring.submit()?;
+    *ring.extension().full.borrow_mut() = Some((other, inbox));
+    let start = Instant::now();
+    loop {
+        ring.park_timeout(Duration::from_secs(5))?;
+        assert!(start.elapsed() < Duration::from_secs(5), "it slept with a cancel that the kernel was not told of");
+        if ring.extension().task.borrow().as_ref().is_some_and(|(flag, _)| flag.0.load(SeqCst)) {
+            return Ok(());
+        }
+    }
 }

@@ -12,7 +12,11 @@ use std::{
 
 use bytes::{Buf, BytesMut};
 use gk_ring_bytes::ForBytes;
-use gk_ring_contracts::{buf::IoBufMut, errors::RingError};
+use gk_ring_contracts::{
+    buf::IoBufMut,
+    errors::RingError,
+    work::{Idle, Place},
+};
 use gk_ring_core::{
     advanced::{BufRingMemory, BufRingUse, SqPoll, read_multi, recv_msg_multi, recv_multi, register_buf_ring, unregister_buf_ring},
     fs,
@@ -29,6 +33,9 @@ use crate::{Room, buffers::Buffers, net::MessageSocket};
 /// [`pool_buffer_size`](gk_ring_core::ring::GkRingBuilder#structfield.pool_buffer_size) bytes, and makes them when they are needed. A chunk that came and was not taken yet
 /// keeps one. When all are in use, a stream goes on with an ordinary read into memory of its own, one at a time: it never waits for a
 /// chunk that another task holds. So what comes faster than it is taken waits in the kernel, and the peer with it.
+///
+/// A stream takes a slot of the ring. Between two chunks it gives it up if an operation waits for one, such as the send of an answer (the setting
+/// [`stop_idle_multishot`](gk_ring_core::ring::GkRingBuilder#structfield.stop_idle_multishot)).
 ///
 /// Make the buffers large enough for a whole message: one that comes in pieces costs a completion for each.
 ///
@@ -78,7 +85,14 @@ impl Pool {
     }
 
     fn stream<F: AsTarget + Clone>(&self, file: &F, kind: Kind) -> Receiver<F> {
-        let state = RefCell::new(State { ready: VecDeque::new(), stage: Stage::Idle, more_behind: 0, waker: Waker::noop().clone() });
+        let state = RefCell::new(State {
+            ready: VecDeque::new(),
+            stage: Stage::Idle,
+            more_behind: 0,
+            waker: Waker::noop().clone(),
+            waits: false,
+            offer: Place::New,
+        });
         let feed = Feed { group: self.shared.clone(), file: file.clone(), kind, state, gone: Cell::new(false) };
         Receiver {
             feed: Rc::new(feed),
@@ -225,6 +239,10 @@ struct State {
     more_behind: u32,
     /// The task that waits, or one that does nothing.
     waker: Waker,
+    /// A task waits for the next chunk: a call of `next` runs.
+    waits: bool,
+    /// Where the entry stands that offers its slot. It can be needed again since.
+    offer: Place,
 }
 
 /// Whether an entry is to be cancelled, for a new one to take its place.
@@ -256,7 +274,7 @@ impl<F: AsTarget> Completions for Feed<F> {
                 self.state.borrow_mut().ready.push_back(chunk);
             }
         }
-        let (waker, renew) = {
+        let (waker, renew, offer) = {
             let mut state = self.state.borrow_mut();
             let mut renew = Renew::No;
             if cqueue::sock_nonempty(completion.flags) {
@@ -282,12 +300,52 @@ impl<F: AsTarget> Completions for Feed<F> {
             {
                 renew = Renew::Entry(token);
             }
-            (mem::replace(&mut state.waker, Waker::noop().clone()), renew)
+            let offer = if completion.last { mem::take(&mut state.offer) } else { Place::New };
+            (mem::replace(&mut state.waker, Waker::noop().clone()), renew, offer)
         };
+        self.group.ring.withdraw_slot(offer);
         if let Renew::Entry(token) = renew {
             self.group.ring.cancel_or_later(token);
         }
         waker.wake();
+    }
+}
+
+impl<F: AsTarget> Idle for Feed<F> {
+    fn stop_if_idle(&self) -> bool {
+        let token = {
+            let mut state = self.state.borrow_mut();
+            match state.stage {
+                Stage::Armed(token) if !state.waits => token,
+                // It was cancelled with its receiver.
+                _ if self.gone.get() => return true,
+                _ => {
+                    state.offer = Place::New;
+                    return false;
+                }
+            }
+        };
+        self.group.ring.cancel_or_later(token);
+        true
+    }
+}
+
+/// A call that waits for the next chunk. The stream needs its entry until this is dropped.
+struct Waits<'a, F: AsTarget + Clone>(&'a mut Receiver<F>);
+
+impl<F: AsTarget + Clone> Drop for Waits<'_, F> {
+    fn drop(&mut self) {
+        let feed = &self.0.feed;
+        {
+            let mut state = feed.state.borrow_mut();
+            state.waits = false;
+            if state.offer != Place::New || !matches!(state.stage, Stage::Armed(_)) {
+                return;
+            }
+        }
+        let owner = Rc::downgrade(feed);
+        let place = feed.group.ring.offer_slot(owner);
+        feed.state.borrow_mut().offer = place;
     }
 }
 
@@ -320,8 +378,15 @@ impl<F: AsTarget + Clone> Receiver<F> {
     /// After an error the following call tries again. A future that is dropped before it ended lost nothing.
     pub async fn next(&mut self) -> io::Result<Option<&mut BytesMut>> {
         self.give_back();
-        let came = std::future::poll_fn(|cx| self.poll_next(cx)).await?;
+        let came = self.came().await?;
         Ok(if came { Some(&mut self.chunk) } else { None })
+    }
+
+    /// Whether a chunk came, which is then in `chunk`, or the end.
+    async fn came(&mut self) -> io::Result<bool> {
+        self.feed.state.borrow_mut().waits = true;
+        let waits = Waits(self);
+        std::future::poll_fn(|cx| waits.0.poll_next(cx)).await
     }
 
     /// Hand every chunk to `handler` until the end, the first error of the stream or one of the handler: a task of its own.
@@ -402,8 +467,8 @@ impl<F: AsTarget + Clone> Receiver<F> {
             stage => {
                 drop(state);
                 // Without a buffer the kernel would only end it again. Starting it fails mostly because no slot of the ring is free.
-                // An ordinary operation can wait for one, or says what is wrong.
-                let free = matches!(stage, Stage::Idle) && self.feed.group.any_free();
+                // An ordinary operation can wait for one, or says what is wrong. While others wait for a slot, the entry would keep it from them.
+                let free = matches!(stage, Stage::Idle) && self.feed.group.any_free() && !self.feed.group.ring.has_waiting();
                 if !free || self.arm().is_err() {
                     match self.start_once() {
                         Ok(once) => self.once = once,
@@ -489,7 +554,7 @@ impl<F: MessageSocket> Messages<F> {
         let chunks = &mut self.chunks;
         chunks.give_back();
         // Always a message: they have no end.
-        std::future::poll_fn(|cx| chunks.poll_next(cx)).await?;
+        chunks.came().await?;
         let from = match &chunks.feed.kind {
             Kind::RecvFrom(head) if chunks.lent => head.open(&mut chunks.chunk)?,
             _ => mem::replace(&mut chunks.from, Address::Other(0)),

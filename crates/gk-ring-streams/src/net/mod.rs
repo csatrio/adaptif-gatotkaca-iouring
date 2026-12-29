@@ -82,8 +82,15 @@
 //! - The sockets of a ring share a group of buffers, with the highest number that is free: 65535, if no [`Pool`](crate::Pool) has it.
 //! - In non-blocking mode a message can come before an earlier one, if the ring runs with another
 //!   [`TaskRun`](gk_ring_contracts::builder::TaskRun) than `Deferred`.
-//! - Without a free slot or buffer, and always with `SqPoll`, a receive is an ordinary one, and so is one in non-blocking mode that finds nothing here.
+//! - Without a free slot or buffer, while other operations wait for a slot, and always with `SqPoll`, a receive is an ordinary one, and so is one in non-blocking mode that finds nothing here.
 //!   One that is dropped can then lose what it just received, as without the setting. It is the same with an `accept` that finds no free slot.
+//!
+//! # When the ring has no slot left
+//!
+//! Each of these entries takes a slot of the ring, also while no task accepts or receives. If an operation waits for a slot then, the entry is
+//! stopped, and the next call starts it again: the setting
+//! [`stop_idle_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.stop_idle_multishot), on by default. What it brought waits here as
+//! before, and the rest in the kernel. While a task waits for it, it is left alone.
 
 mod accept;
 mod feed;

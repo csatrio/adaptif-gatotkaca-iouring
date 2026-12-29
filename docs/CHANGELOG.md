@@ -42,6 +42,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   the standard library (Q42), and the setting `send_retry` (Q43).
 - The settings `accept_multishot` and `accept_ahead`: a `TcpListener` or `UnixListener` accepts all its connections with one entry (Q48).
 - The settings `udp_recv_from_multishot` and `udp_recv_from_ahead`: a `UdpSocket` receives all its messages with one entry (Q50). `Handle::is_same`.
+- The setting `stop_idle_multishot`, on by default: a multishot entry that no task waits for gives its slot to an operation that waits for one
+  (Q51). For it `Idle`, `WorkQueue::offer_slot` and `withdraw_slot`, `Handle::offer_slot`, `withdraw_slot` and `has_waiting`.
 - `Pool::recv_from`: all messages of a `UdpSocket` or `UnixDatagram` from one entry, each with its sender (Q49). For it `advanced::recv_msg_multi`,
   `Address::from_bytes` and the trait `net::MessageSocket`.
 - The streams of a pool find the end of a Unix stream that comes right behind much data (Q44). The time limits of `net` count from the call, and
@@ -66,6 +68,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - Multishot (GOTCHAS.md): a multishot timeout, and one of several entries started together, could outlive its cancel. After a shutdown that
   did not wait for the kernel, an `accept`, a receive or a `next` waited for good. An error that `udp_recv_from_multishot` brought was not told
   by `take_error` and lost by `into_std`, and an `accept` could get the error of a call that was given up. New: `Handle::is_closed`.
+- With as many multishot sockets or streams of a pool as slots, everything else waited for good (Q51).
 
 ### Fixed against the source
 - GOTCHAS.md G1 to G5: an endless submit, lost wakes after a panic, 4 GiB buffers, `MSG_TRUNC`, long abstract names.

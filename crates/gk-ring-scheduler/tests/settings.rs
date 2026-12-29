@@ -488,6 +488,27 @@ fn a_udp_socket_receives_ahead_only_if_it_is_told_and_only_so_many() -> Test {
 }
 
 #[test]
+fn an_idle_multishot_entry_gives_its_slot_to_an_operation_that_waits_unless_told_otherwise() -> Test {
+    for (settings, stops) in [(GkRingBuilder::new(), true), (GkRingBuilder::new().stop_idle_multishot(false), false)] {
+        let ring = build(settings.entries(1).completions(1).udp_recv_from_multishot(true))?;
+        let socket = gk_ring_streams::net::UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(b"x", socket.local_addr()?)?;
+        block_on(&ring, socket.recv_from(vec![0; 4])).0?;
+        // The entry goes on, in the only slot.
+        let mut nop = ring.start(Nop);
+        assert!(poll_once(&mut nop).is_pending());
+        let tries = if stops { 1000 } else { 10 };
+        let done = (0..tries).any(|_| ring.park_timeout(Duration::from_millis(5)).is_ok() && poll_once(&mut nop).is_ready());
+        assert_eq!(done, stops);
+        drop(nop);
+        // Once nothing waits, the socket goes on as before.
+        std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(b"y", socket.local_addr()?)?;
+        assert_eq!(block_on(&ring, socket.recv_from(vec![0; 4])).0?.0, 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_full_peer_is_tried_again_so_often() -> Test {
     use std::os::unix::net::UnixDatagram as Std;
     for (retry, waits) in [(1, false), (300, true)] {

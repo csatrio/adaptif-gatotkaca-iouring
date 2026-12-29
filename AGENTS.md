@@ -147,12 +147,13 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: a sleep for several completions | Does one timer, one time limit or one cancel end a sleep that waits for more (`Wait`)? |
 | Found: a multishot entry between two results | Is it found there by a cancel? Does the test ask only once, or does it hide a miss by asking again? |
 | Found: what an entry took ahead | Who else would the kernel have told: `take_error`, `into_std`, a task that is gone? Does a call that begins after the ring was closed end? |
+| Found: a slot kept without a need | Who holds a slot while no task waits for it? With as many of them as slots, does everybody else go on? |
 | Found: the kernel tries again | What is left of a request that had to wait: its data, its place in the buffer? Compare the contents, not only the count. |
 
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
 - A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the
   fix as new code: the next round hunts it too.
-- `tests/storm.rs` and `tests/timer_storm.rs` of the scheduler, `tests/net_storm.rs` and `every_connection` in `tests/accept.rs` and `every_message` in `tests/udp.rs` of the streams, and `many_threads` of the timers run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
+- `tests/storm.rs` and `tests/timer_storm.rs` of the scheduler, `tests/net_storm.rs` and `every_connection` in `tests/accept.rs` and `every_message` in `tests/udp.rs` and `whoever_waits` in `tests/idle.rs` of the streams, and `many_threads` of the timers run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
 - Plant faults in the changed lines, to see that a test notices each. Rebuild for each one: a copy that keeps the old file times is not
   compiled again, and the results are those of the fault before.
 - Each bug gets a line in `docs/GOTCHAS.md`. The report says what was not looked at, and what was found and not fixed.
