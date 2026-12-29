@@ -446,7 +446,7 @@ The ones you are most likely to change:
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
 | `udp_recv_from_multishot` | off | a `UdpSocket` receives all messages with one entry, also before you ask for them |
 | `udp_recv_from_ahead` | 128 | how many of them may wait for you; then it pauses, and the kernel keeps what comes |
-| `stop_idle_multishot` | on | an idle multishot socket gives up its slot when an operation needs one: [below](#when-every-slot-is-in-use) |
+| `stop_idle_multishot` | on | an idle multishot socket gives up its slot when an operation needs one. **Off, `completions` has to be larger than the number of connections**: [below](#when-every-slot-is-in-use) |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
 | `timer_tick` | 1 ms | how late a timer can be; finer ones wake the thread more often |
@@ -495,8 +495,12 @@ fn idle_sockets_keep_their_slot() -> io::Result<Scheduler> {
 }
 ```
 
-Then a multishot socket keeps its slot until it is dropped. With as many of them as slots every other operation waits for good, so `completions` has to
-be larger than their number.
+**Then `completions` has to be larger than the number of connections**, or the ring can hang. A multishot socket keeps its slot until it is dropped, and
+so does each connection in a `Pool`, also while its task does something else. With as many of them as slots, nothing else ever gets one: every task
+waits to send its answer, and none gives up the slot that another needs. There is no error, the connections just stop.
+
+Count one slot for each connection in a pool, each listener with `accept_multishot` and each `UdpSocket` with `udp_recv_from_multishot`, one for timers,
+and those for what else is open at once, such as sends and file reads. If you cannot limit the number of connections, leave the setting on.
 
 Entries that you start yourself with `start_entries` are never stopped, unless you offer them: implement `Idle` and call `Handle::offer_slot`. For an
 operation of your own that goes on while its task does something else, call `Op::set_aside`: it gives its slot back as soon as the kernel is done, and with
