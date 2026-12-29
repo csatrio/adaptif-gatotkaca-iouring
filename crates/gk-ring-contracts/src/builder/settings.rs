@@ -128,7 +128,8 @@ pub struct GkRingBuilder {
     /// `Duration::MAX`: as long as it takes. Default: 2 s.
     pub shutdown_wait: Duration,
     /// The longest single sleep of that wait, always in the kernel, where a completion ends it. After it, what the kernel did not take is
-    /// tried again. Default: 10 ms.
+    /// tried again, and an extension that holds the shutdown is asked again. So not `Duration::MAX`: then only a completion would lead there.
+    /// Default: 10 ms.
     pub shutdown_poll: Duration,
 }
 

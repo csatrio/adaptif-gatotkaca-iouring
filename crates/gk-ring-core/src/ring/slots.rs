@@ -332,16 +332,17 @@ impl Slots {
         }
     }
 
-    /// A completion arrived that is for no slot. If it is the answer to a cancel that found nothing (`ENOENT`), although its target is in
+    /// A completion arrived that is for no slot. If it is the answer to a cancel that stopped nothing, although its target is in
     /// flight, there is something to do: an entry of a chain can only be found once it began, and a multishot timeout not while it goes off.
     #[cold]
     fn answered(&mut self, user_data: u64, res: i32) -> Reaped {
-        if user_data & ANSWER == 0 || res != -libc::ENOENT {
+        if user_data & ANSWER == 0 || ![-libc::ENOENT, -libc::EALREADY].contains(&res) {
             return Reaped::Nothing;
         }
         let id = user_data & !ANSWER;
         match self.get(id) {
-            Some(slot) if slot.can_be_cancelled() => {
+            // `EALREADY` says that it is just at work. Then an operation ends, but a multishot timeout that is going off on another core goes on.
+            Some(slot) if slot.can_be_cancelled() && (res == -libc::ENOENT || slot.state == State::Owned) => {
                 let again = std::mem::replace(&mut slot.missed, true);
                 Reaped::Cancel(id, if again { Missed::Again } else { Missed::First })
             }
@@ -816,8 +817,10 @@ mod tests {
         };
         let chain = slots.vacant()?.owned(Rc::new(Log::default()), 2, Ends::Each);
         let running = slots.vacant()?.operation(true);
-        for (answer, expected) in [(-libc::ENOENT, true), (0, false), (-libc::EALREADY, false), (-libc::EINVAL, false)] {
-            assert_eq!((again(&mut slots, chain, answer), again(&mut slots, running, answer)), (expected, expected), "{answer}");
+        for (answer, expected) in
+            [(-libc::ENOENT, (true, true)), (0, (false, false)), (-libc::EALREADY, (true, false)), (-libc::EINVAL, (false, false))]
+        {
+            assert_eq!((again(&mut slots, chain, answer), again(&mut slots, running, answer)), expected, "{answer}");
         }
         // Of a chain the next entry can still begin. An operation with a result only holds its memory.
         run(complete(&mut slots, chain.0, 0, 0));

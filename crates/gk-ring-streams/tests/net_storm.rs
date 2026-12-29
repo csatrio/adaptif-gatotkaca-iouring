@@ -417,12 +417,13 @@ fn settings(dice: &Dice) -> (GkRingBuilder, bool) {
         .pool_buffer_size(100 + dice.roll(20_000) as u32)
         .full_queue_submits([1, 8][dice.roll(2)])
         .submit_all(dice.roll(2) == 0)
-        .cancel_retry(Duration::from_millis(1))
+        .cancel_retry([Duration::from_millis(1), Duration::ZERO, Duration::from_micros(30)][dice.roll(3)])
+        .shutdown_poll([Duration::from_millis(10), Duration::ZERO, Duration::from_nanos(1)][dice.roll(3)])
         .accept_multishot(dice.roll(2) == 0)
         .accept_ahead(1 + dice.roll(4) as u32)
         .stop_idle_multishot(dice.roll(4) > 0)
         .timer_slot(dice.roll(3) > 0)
-        .timer_tick(Duration::from_micros([1000, 100, 7][dice.roll(3)]));
+        .timer_tick(Duration::from_nanos([1_000_000, 100_000, 7_000, 1, 0][dice.roll(5)]));
     let settings = match dice.roll(6) {
         0 => settings.sq_poll(SqPoll::On { idle: Duration::from_millis(1) }),
         1 => settings.task_run(TaskRun::Immediate),

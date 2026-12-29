@@ -71,7 +71,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ### Fixed
 - Found by a bug hunt on the scheduler and the sockets, each in `GOTCHAS.md`: streams that give up waiting, and files that are read ahead, could take every
-  slot from what their own tasks do next; cancels that waited for others, or were lost in a panic; vectored calls without room or bytes.
+  slot from what their own tasks do next; cancels that waited for others, were lost in a panic, or met a timer that was just going off; vectored calls without room or bytes.
 - Timers of a ring: late or lost when the kernel refused the entry that tells it of them, late with a `Wait` for several completions, never woken if
   a panic came as the ring was dropped, and a waker kept by a closed ring. `Wait::at_most` no longer makes a `park_timeout` longer
   (GOTCHAS.md).

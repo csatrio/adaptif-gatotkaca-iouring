@@ -145,7 +145,7 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: time limits | From when does a limit count if there is no slot yet? Is one kept that the socket had before, or got from its listener? Does a timer fire while its waker is exchanged, or the kernel's while it is changed? |
 | Found: told, but not taken | What does the scheduler believe the kernel knows although it refused the submit, stopped at another entry, or never came to it? How late is a timer then, and not only: is it lost? |
 | Found: a sleep for several completions | Does one timer, one time limit or one cancel end a sleep that waits for more (`Wait`)? |
-| Found: a multishot entry between two results | Is it found there by a cancel? Does the test ask only once, or does it hide a miss by asking again? |
+| Found: a multishot entry between two results | Is it found there by a cancel? What does each answer to one say (`ENOENT`, `EALREADY`)? Does the test ask only once, or does it hide a miss by asking again? |
 | Found: what an entry took ahead | Who else would the kernel have told: `take_error`, `into_std`, a task that is gone? Does a call that begins after the ring was closed end? |
 | Found: a slot kept without a need | Who holds a slot while no task waits for it? With as many of them as slots, does everybody else go on? Also what is done, but not polled: after a future was given up, and what is started ahead. |
 | Found: one state for several | Does one clock, flag or list stand for many (`cancel_retry`)? Does the second have to wait for the first? |

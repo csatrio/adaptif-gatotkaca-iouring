@@ -546,7 +546,8 @@ fn storm(seed: u64) -> Test {
         .pool_buffer_size(64)
         .file_chunk(100 + dice.roll(400) as u32)
         .full_queue_submits([1, 8][dice.roll(2)])
-        .cancel_retry(Duration::from_millis(1))
+        .cancel_retry([Duration::from_millis(1), Duration::ZERO, Duration::from_micros(30)][dice.roll(3)])
+        .shutdown_poll([Duration::from_millis(10), Duration::ZERO, Duration::from_nanos(1)][dice.roll(3)])
         .timer_tick(Duration::from_micros(50))
         .timer_slot(dice.roll(2) == 0);
     let settings = match dice.roll(6) {

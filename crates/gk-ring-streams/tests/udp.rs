@@ -511,7 +511,8 @@ fn storm(seed: u64) -> Test {
         .pool_ready(1 + dice.roll(20) as u16)
         .full_queue_submits([1, 8][dice.roll(2)])
         .submit_all(dice.roll(2) == 0)
-        .cancel_retry(ms(1))
+        .cancel_retry([Duration::from_millis(1), Duration::ZERO, Duration::from_micros(30)][dice.roll(3)])
+        .shutdown_poll([Duration::from_millis(10), Duration::ZERO, Duration::from_nanos(1)][dice.roll(3)])
         .stop_idle_multishot(dice.roll(4) > 0)
         .timer_slot(dice.roll(2) == 0);
     let settings = match dice.roll(5) {

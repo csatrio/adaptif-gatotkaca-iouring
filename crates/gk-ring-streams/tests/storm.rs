@@ -114,7 +114,8 @@ fn storm(seed: u64) -> Test {
         .pool_ready(random.below(20) as u16)
         .pool_buffer_size(1 + random.below(600) as u32)
         .full_queue_submits(random.below(3) as u32)
-        .cancel_retry(Duration::from_millis(1))
+        .cancel_retry([Duration::from_millis(1), Duration::ZERO, Duration::from_micros(30)][random.below(3)])
+        .shutdown_poll([Duration::from_millis(10), Duration::ZERO, Duration::from_nanos(1)][random.below(3)])
         .stop_idle_multishot(random.below(4) > 0)
         .sq_poll(if random.below(16) == 0 { SqPoll::On { idle: Duration::from_millis(1) } } else { SqPoll::Off });
     let ring: Scheduler = Scheduler::build(&settings, ())?;

@@ -127,7 +127,7 @@ Dropping an `Op`, `Handle::cancel` and the shutdown queue one cancel for each en
 until then its slot keeps what the kernel uses.
 
 A cancel can miss: between two entries of a chain the kernel has nothing under the id, nor while a multishot timeout goes off. So each cancel
-has the id in its `user_data`, with bit 63, and `Slots::complete` looks at the answer. `ENOENT` for something still in flight is handed to the scheduler, as is
+has the id in its `user_data`, with bit 63, and `Slots::complete` looks at the answer. `ENOENT` for something still in flight, and `EALREADY` for entries that can go on, is handed to the scheduler, as is
 a cancel for a dropped operation that found no room (QA.md Q39). `cancels.rs` keeps these ids. The scheduler asks again at the next `submit`
 or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. The core tells whether that target was missed before (`Missed`), so that
 the pause is only for that one: another, and one that the kernel was not asked for at all, does not wait for it. An id stays with the scheduler until the

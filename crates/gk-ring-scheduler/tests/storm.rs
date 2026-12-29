@@ -533,8 +533,14 @@ fn settings(dice: &Dice) -> GkRingBuilder {
     let entries = 1 << dice.roll(4);
     let settings = GkRingBuilder::new().entries(entries.max(4)).completions(entries.max(4) << dice.roll(3));
     let settings = settings.full_queue_submits([0, 1, 8][dice.roll(3)]).submit_all(dice.roll(2) == 0);
-    let settings = settings.cancel_retry(Duration::from_millis(1));
-    let settings = settings.timer_slot(dice.roll(3) > 0).timer_tick(Duration::from_micros([1000, 100, 7][dice.roll(3)]));
+    let settings = settings.cancel_retry([Duration::from_millis(1), Duration::ZERO, Duration::from_micros(30)][dice.roll(3)]);
+    // The edges of what each setting can be, as far as the storm can wait for it.
+    let polls = [Duration::from_millis(10), Duration::ZERO, Duration::from_nanos(1), Duration::from_millis(100)];
+    let settings = settings.shutdown_poll(polls[dice.roll(4)]).shutdown_wait([Duration::from_secs(2), Duration::MAX][dice.roll(2)]);
+    let at_most = [Duration::from_nanos(1), Duration::from_micros(200), Duration::from_millis(2)][dice.roll(3)];
+    let settings = if dice.roll(3) == 0 { settings.wait(Wait { completions: dice.roll(5) as u32, at_most }) } else { settings };
+    let settings = settings.stop_idle_multishot(dice.roll(4) > 0).register_ring_fd(dice.roll(4) > 0);
+    let settings = settings.timer_slot(dice.roll(3) > 0).timer_tick(Duration::from_nanos([1_000_000, 100_000, 7_000, 1, 0][dice.roll(5)]));
     match dice.roll(5) {
         0 => settings.sq_poll(SqPoll::On { idle: Duration::from_millis(1) }),
         1 => settings.task_run(TaskRun::Immediate),
