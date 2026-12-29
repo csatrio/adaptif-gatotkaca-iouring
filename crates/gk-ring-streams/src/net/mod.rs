@@ -65,8 +65,27 @@
 //!   closed with the listener.
 //! - The kernel does not tell the address of the peer, so [`accept`](TcpListener::accept) asks for it with a system call, which
 //!   [`incoming`](TcpListener::incoming) spares. A TCP connection that its peer has already reset has none any more, and is passed over.
+//!
+//! # One entry for all messages
+//!
+//! With the setting [`udp_recv_from_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.udp_recv_from_multishot) a [`UdpSocket`]
+//! receives with one entry of the ring for all its messages. Its methods are the same. What is different:
+//!
+//! - It begins with the first receive or peek and goes on by itself: up to
+//!   [`udp_recv_from_ahead`](gk_ring_contracts::builder::GkRingBuilder#structfield.udp_recv_from_ahead) messages wait here. Nothing is lost by
+//!   dropping a future of a receive, or by its time limit. What nobody took is lost with the socket.
+//! - A message is copied to the buffer of the caller, and only that one can be too small for it.
+//! - All receives and peeks of the socket, and of its clones, find what waits here. A [`Pool`](crate::Pool) or another process does not: so do
+//!   not receive from one socket in both ways.
+//! - An error of a connected socket is told by the next receive, never by a send.
+//! - The entry keeps the socket open until the ring is next driven after the last handle is gone.
+//! - The sockets of a ring share a group of buffers, with the highest number that is free: 65535, if no [`Pool`](crate::Pool) has it.
+//! - In non-blocking mode a message can come before an earlier one, if the ring runs with another
+//!   [`TaskRun`](gk_ring_contracts::builder::TaskRun) than `Deferred`.
+//! - Without a free slot or buffer, and always with `SqPoll`, a receive is an ordinary one, and so is one in non-blocking mode that finds nothing here.
 
 mod accept;
+mod feed;
 mod tcp;
 mod udp;
 mod unix;
@@ -200,11 +219,21 @@ impl<S: AsRawFd + 'static> Socket<S> {
         flags: i32,
         start: impl FnOnce(&Handle, i32) -> Op<O>,
     ) -> BufResult<T, B> {
+        self.run_until(Deadline::after(limit.get()), flags, start).await
+    }
+
+    /// The same, until `end`.
+    async fn run_until<O: Operation<Output = BufResult<T, B>>, T, B>(
+        &self,
+        end: Deadline,
+        flags: i32,
+        start: impl FnOnce(&Handle, i32) -> Op<O>,
+    ) -> BufResult<T, B> {
         let ring = &self.0.ring;
         if self.non_blocking() {
             return start(ring, flags | libc::MSG_DONTWAIT).await;
         }
-        let ((result, buf), stopped) = within(ring, Deadline::after(limit.get()), RingError::WouldBlock, |ring| start(ring, flags)).await;
+        let ((result, buf), stopped) = within(ring, end, RingError::WouldBlock, |ring| start(ring, flags)).await;
         (stopped.tell(result), buf)
     }
 
@@ -249,7 +278,11 @@ impl<S: AsRawFd + 'static> Socket<S> {
     }
 
     async fn recv_from<B: IoBufMut<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<(usize, Address), B> {
-        self.run(&self.0.modes.read_limit, flags, |ring, flags| net::recv_from(ring, self, buf, flags)).await
+        self.recv_from_until(self.read_end(), buf, flags).await
+    }
+
+    async fn recv_from_until<B: IoBufMut<By>, By: 'static>(&self, end: Deadline, buf: B, flags: i32) -> BufResult<(usize, Address), B> {
+        self.run_until(end, flags, |ring, flags| net::recv_from(ring, self, buf, flags)).await
     }
 
     async fn recv_vectored<B: IoBufMut<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
@@ -272,8 +305,8 @@ impl<S: AsRawFd + 'static> Socket<S> {
         self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
     }
 
-    /// Until when an accept that begins now waits: as long as a receive may.
-    fn accept_end(&self) -> Deadline {
+    /// Until when a receive or an accept that begins now waits.
+    fn read_end(&self) -> Deadline {
         Deadline::after(self.0.modes.read_limit.get())
     }
 
@@ -570,26 +603,26 @@ macro_rules! socket {
     };
 }
 
-/// As `plain`, for a listener.
-macro_rules! listener {
-    ($name:ident, $std:ty) => {
+/// As `plain`, for a socket with a feed: `$setting` turns it on, `$brought` is what it brings and `$take` the method that takes it.
+macro_rules! fed {
+    ($name:ident, $std:ty, $setting:literal, $brought:literal, $take:literal) => {
         impl $name {
             /// Take over a socket of the standard library.
             pub fn from_std(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<Self> {
-                $crate::net::Socket::adopt(ring, $crate::net::accept::Listening::new(ring, socket)).map(Self)
+                $crate::net::Socket::adopt(ring, $crate::net::feed::Fed::new(ring, socket)).map(Self)
             }
 
             /// The socket of the standard library, or this handle again if it is not the only one: another holder, or an operation in
             /// flight, still needs it.
             ///
-            /// With `accept_multishot` it also comes back while that entry runs, which this stops, and while connections wait that it
-            /// accepted. So drive the ring, take those with [`accept`](Self::accept) in non-blocking mode, and try again.
+            #[doc = concat!("With `", $setting, "` it also comes back while that entry runs, which this stops, and while ", $brought, " wait that")]
+            #[doc = concat!("it brought. So drive the ring, take those with [`", $take, "`](Self::", $take, ") in non-blocking mode, and try again.")]
             pub fn into_std(self) -> Result<$std, Self> {
-                self.0.into_listener().map_err(Self)
+                self.0.into_unfed().map_err(Self)
             }
 
-            /// Another file descriptor for the same socket, as in the standard library. They share its time limits and modes, and what
-            /// `accept_multishot` accepted. For another handle [`Clone`] is enough, and costs no system call.
+            /// Another file descriptor for the same socket, as in the standard library. They share its time limits and modes, and the
+            #[doc = concat!($brought, " that `", $setting, "` brought. For another handle [`Clone`] is enough, and costs no system call.")]
             pub fn try_clone(&self) -> std::io::Result<Self> {
                 self.0.try_clone().map(Self)
             }
@@ -675,7 +708,7 @@ macro_rules! stream {
     };
 }
 
-use {as_std, limited, listener, plain, socket, stream};
+use {as_std, fed, limited, plain, socket, stream};
 
 #[cfg(test)]
 mod tests {

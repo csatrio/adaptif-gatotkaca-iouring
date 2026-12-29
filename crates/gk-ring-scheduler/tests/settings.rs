@@ -461,6 +461,33 @@ fn a_listener_accepts_ahead_only_if_it_is_told_and_only_so_many() -> Test {
 }
 
 #[test]
+fn a_udp_socket_receives_ahead_only_if_it_is_told_and_only_so_many() -> Test {
+    let received = |settings: GkRingBuilder| {
+        let ring = build(settings)?;
+        let socket = gk_ring_streams::net::UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let client = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        client.connect(socket.local_addr()?)?;
+        client.send(b"x")?;
+        block_on(&ring, socket.recv_from(vec![0; 4])).0?;
+        for _ in 0..12 {
+            client.send(b"x")?;
+            ring.park_timeout(Duration::from_millis(1))?;
+        }
+        // Those that were not received are still there for others.
+        let other = std::net::UdpSocket::from(std::os::fd::AsFd::as_fd(&socket).try_clone_to_owned()?);
+        other.set_nonblocking(true)?;
+        Test::Ok(12 - std::iter::from_fn(|| other.recv(&mut [0; 4]).ok()).count())
+    };
+    let new = GkRingBuilder::new;
+    // The one for listeners does not turn it on.
+    assert_eq!(received(new().accept_multishot(true))?, 0);
+    assert_eq!(received(new().udp_recv_from_multishot(true))?, 12);
+    let few = received(new().udp_recv_from_multishot(true).udp_recv_from_ahead(4))?;
+    assert!((4..=6).contains(&few), "{few}");
+    Ok(())
+}
+
+#[test]
 fn a_full_peer_is_tried_again_so_often() -> Test {
     use std::os::unix::net::UnixDatagram as Std;
     for (retry, waits) in [(1, false), (300, true)] {

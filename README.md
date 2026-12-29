@@ -190,8 +190,9 @@ async fn sockets(ring: &Handle) -> io::Result<()> {
 - **Limit a wait with `set_read_timeout` and `set_write_timeout`**, not by dropping the future: a dropped receive can lose bytes that just came.
 - **Look names up elsewhere.** `connect("example.org:80")` works, but blocks the thread of the ring while it asks, as there.
 - **For a listener with many connections**, TCP or Unix, turn on the setting `accept_multishot`: one entry of the ring then accepts all of them.
-- **For a UDP server** take `pool.recv_from(&udp)?`: one entry brings all messages, each [with its sender](#streams-of-chunks). `udp.recv_from(buf)`
-  is an entry for each message, as your buffer comes with the call.
+- **For a UDP server** turn on the setting `udp_recv_from_multishot`: one entry of the ring then brings all messages, and `recv_from` copies each to
+  your buffer. Without a copy, and with the buffers of a pool, it is `pool.recv_from(&udp)?`, where each message comes [with its
+  sender](#streams-of-chunks).
 - **For many connections** give the socket to a [pool](#streams-of-chunks): `pool.recv(&stream)`.
 
 The documentation of the module lists every difference.
@@ -402,6 +403,8 @@ The ones you are most likely to change:
 | `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
 | `accept_multishot` | off | a `TcpListener` or `UnixListener` accepts all connections with one entry, also before you ask for them |
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
+| `udp_recv_from_multishot` | off | a `UdpSocket` receives all messages with one entry, also before you ask for them |
+| `udp_recv_from_ahead` | 128 | how many of them may wait for you; then it pauses, and the kernel keeps what comes |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
 | `timer_tick` | 1 ms | how late a timer can be; finer ones wake the thread more often |

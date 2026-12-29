@@ -208,6 +208,8 @@ async fn udp(ring: Ring<'_>, log: &mut Log) -> Test {
     log.told("nor without waiting", get!(b.recv_from(16)).map(|(_, bytes)| bytes));
     drop(a);
     b.set_nonblocking(false)?;
+    // What a ring has in flight on a socket keeps it open until the ring is driven, as it is here.
+    log.told("all is quiet", get!(b.recv(16)));
     b.set_read_timeout(None)?;
     log.told("nobody is there", put!(b.send(b"x")));
     log.told("which the next call tells", get!(b.recv(16)));

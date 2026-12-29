@@ -19,7 +19,7 @@ use gk_ring_core::{
 use super::{
     MessageSocket, Socket,
     accept::{Listener, Listening, Peer},
-    as_std, limited, listener, open, plain, socket, stream,
+    as_std, fed, limited, open, plain, socket, stream,
 };
 
 /// The address as the standard library has it: a peer without a name has an address too.
@@ -70,7 +70,7 @@ impl UnixStream {
 pub struct UnixListener(Socket<Listening<std_net::UnixListener>>);
 
 socket!(UnixListener, std::os::unix::net::UnixListener, SocketAddr);
-listener!(UnixListener, std::os::unix::net::UnixListener);
+fed!(UnixListener, std::os::unix::net::UnixListener, "accept_multishot", "connections", "accept");
 
 impl UnixListener {
     /// Listen at `path`, where the socket is created. If something is there, it is the error `AddrInUse`, and nobody removes the path
@@ -86,7 +86,7 @@ impl UnixListener {
 
     /// Wait for a connection, and return it with the address of the peer, which mostly has no name.
     pub async fn accept(&self) -> io::Result<(UnixStream, SocketAddr)> {
-        let (stream, peer) = self.0.next(self.0.accept_end()).await?;
+        let (stream, peer) = self.0.next(self.0.read_end()).await?;
         let peer = match peer {
             Peer::Known(peer) => peer,
             // Also of one that is gone already: unlike with TCP it keeps its address.
@@ -124,7 +124,7 @@ impl UnixIncoming<'_> {
     /// The next connection. Never `None`, as in the standard library; after an error the next call tries again.
     pub async fn next(&mut self) -> Option<io::Result<UnixStream>> {
         let listener = &self.listener.0;
-        let stream = listener.next(listener.accept_end()).await;
+        let stream = listener.next(listener.read_end()).await;
         Some(stream.map(|(stream, _)| UnixStream(Socket::new(&listener.0.ring, stream))))
     }
 }

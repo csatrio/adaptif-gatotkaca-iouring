@@ -70,6 +70,16 @@ pub struct GkRingBuilder {
     /// and goes on once they were taken; those that come meanwhile wait in the kernel, as they do without multishot. A few more can come before
     /// it has stopped. At least one. Default: 128.
     pub accept_ahead: u32,
+    /// Whether a `UdpSocket` of `gk_ring_streams::net` receives all its messages with one entry (multishot), and not with one for each. It begins
+    /// with the first `recv_from`, `recv` or peek and goes on by itself, and each message is copied from there. Faster if messages come in
+    /// bursts, and slower for sockets that live only for a few. It keeps a slot of the ring and one more file descriptor for as long as the
+    /// socket is there. The sockets of a ring share [`pool_buffers`](Self::pool_buffers) buffers for that, each with room for the longest message.
+    /// Not used with [`sq_poll`](Self::sq_poll). Default: false.
+    pub udp_recv_from_multishot: bool,
+    /// How many messages may wait there for a task to take them, with [`udp_recv_from_multishot`](Self::udp_recv_from_multishot). Then the
+    /// socket stops, and goes on once they were taken; meanwhile the kernel keeps what comes, as far as its own buffer reaches. A few more can come
+    /// before it has stopped. At least one. Default: 128.
+    pub udp_recv_from_ahead: u32,
     /// Whether `net::send` always adds `MSG_NOSIGNAL`, so that a connection that is gone is the error `EPIPE` and not the signal
     /// `SIGPIPE`, which ends a process that does not handle it. Default: true, the safe choice. The kernel was seen to send no
     /// signal for io_uring either way (Linux 7.0): the setting then only says what it is asked.
@@ -125,6 +135,8 @@ impl Default for GkRingBuilder {
             accept_close_on_exec: true,
             accept_multishot: false,
             accept_ahead: 128,
+            udp_recv_from_multishot: false,
+            udp_recv_from_ahead: 128,
             send_no_signal: true,
             cancel_retry: Duration::from_millis(10),
             file_chunk: 128 * 1024,
@@ -179,6 +191,8 @@ impl GkRingBuilder {
         accept_close_on_exec: bool,
         accept_multishot: bool,
         accept_ahead: u32,
+        udp_recv_from_multishot: bool,
+        udp_recv_from_ahead: u32,
         send_no_signal: bool,
         cancel_retry: Duration,
         file_chunk: u32,

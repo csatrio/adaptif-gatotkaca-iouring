@@ -16,9 +16,9 @@ use gk_ring_contracts::{buf::IoBufMut, errors::RingError};
 use gk_ring_core::{
     advanced::{BufRingMemory, BufRingUse, SqPoll, read_multi, recv_msg_multi, recv_multi, register_buf_ring, unregister_buf_ring},
     fs,
-    io_uring::{cqueue, types::RecvMsgOut},
+    io_uring::{cqueue, squeue::Entry, types::RecvMsgOut},
     net::{self, Address},
-    ring::{AsTarget, Completion, Completions, Ends, Handle, Op, Token},
+    ring::{AsTarget, Completion, Completions, Ends, Handle, Op, Target, Token},
 };
 
 use crate::{Room, buffers::Buffers, net::MessageSocket};
@@ -38,7 +38,7 @@ pub struct Pool {
     shared: Rc<Group>,
 }
 
-struct Group {
+pub(crate) struct Group {
     ring: Handle,
     id: u16,
     /// Freed only once the kernel does not know it any more.
@@ -49,18 +49,7 @@ impl Pool {
     /// Make the buffers and register them with `ring` as the group `group`: any number that no other group of this ring has, or the error
     /// is `EEXIST`. If the setting `pool_buffers` is not a power of two up to 32768, it is `InvalidInput`.
     pub fn new(ring: &Handle, group: u16) -> io::Result<Self> {
-        let settings = ring.settings();
-        let mut buffers = Buffers::new(settings.pool_buffers, settings.pool_ready, settings.pool_buffer_size)?;
-        let memory = BufRingMemory::Own(buffers.entries());
-        // SAFETY: the ring of the group has room for that many. It and the buffers in it are freed only after the group was unregistered or the
-        // ring closed (`Group::drop`), and each stream keeps the group until its last completion.
-        unsafe { register_buf_ring(ring, group, buffers.count(), memory, BufRingUse::Whole) }?;
-        // With a thread of the kernel a multishot receive can miss the end of a stream and then never ends (`docs/GOTCHAS.md`). Without buffers
-        // none is started: each chunk is then an ordinary read, which finds the end whenever it looks.
-        if settings.sq_poll == SqPoll::Off {
-            buffers.fill();
-        }
-        Ok(Self { shared: Rc::new(Group { ring: ring.clone(), id: group, buffers: ManuallyDrop::new(RefCell::new(buffers)) }) })
+        Ok(Self { shared: Rc::new(Group::new(ring, group, ring.settings().pool_buffer_size)?) })
     }
 
     /// What comes on `socket`, until the peer ends the stream. It starts with the first call of `next`.
@@ -79,10 +68,7 @@ impl Pool {
         if self.shared.buffers.borrow().size() <= MESSAGE_HEAD {
             return Err(RingError::InvalidArgument.into());
         }
-        // SAFETY: integers and pointers only, for which zero is a value.
-        let mut header: libc::msghdr = unsafe { mem::zeroed() };
-        header.msg_namelen = ADDRESS as libc::socklen_t;
-        Ok(Messages { chunks: self.stream(socket, Kind::RecvFrom(header)) })
+        Ok(Messages { chunks: self.stream(socket, Kind::RecvFrom(Head::new())) })
     }
 
     /// What can be read from `file`, from its own position on: a pipe or a terminal. One with an end, such as a file on a disk, is
@@ -112,7 +98,50 @@ impl fmt::Debug for Pool {
 }
 
 impl Group {
-    fn give(&self, buf: BytesMut) {
+    /// Make the buffers, of `size` bytes, and register them as the group `id`.
+    pub(crate) fn new(ring: &Handle, id: u16, size: u32) -> io::Result<Self> {
+        let settings = ring.settings();
+        let mut buffers = Buffers::new(settings.pool_buffers, settings.pool_ready, size)?;
+        let memory = BufRingMemory::Own(buffers.entries());
+        // SAFETY: the ring of the group has room for that many. It and the buffers in it are freed only after the group was unregistered or the
+        // ring closed (`Group::drop`), and each stream keeps the group until its last completion.
+        unsafe { register_buf_ring(ring, id, buffers.count(), memory, BufRingUse::Whole) }?;
+        // With a thread of the kernel a multishot receive can miss the end of a stream and then never ends (`docs/GOTCHAS.md`). Without buffers
+        // none is started: each chunk is then an ordinary read, which finds the end whenever it looks.
+        if settings.sq_poll == SqPoll::Off {
+            buffers.fill();
+        }
+        Ok(Self { ring: ring.clone(), id, buffers: ManuallyDrop::new(RefCell::new(buffers)) })
+    }
+
+    pub(crate) fn id(&self) -> u16 {
+        self.id
+    }
+
+    pub(crate) fn ring(&self) -> &Handle {
+        &self.ring
+    }
+
+    /// Whether the kernel has a buffer, as far as is known.
+    pub(crate) fn any_free(&self) -> bool {
+        self.buffers.borrow().any_free()
+    }
+
+    /// The kernel found no buffer.
+    pub(crate) fn ran_dry(&self) {
+        self.buffers.borrow_mut().ran_dry();
+    }
+
+    /// The buffer that `completion` names, if it does, with what the kernel wrote there. To be given back with [`give`](Self::give).
+    pub(crate) fn filled(&self, completion: &Completion) -> Option<BytesMut> {
+        let id = cqueue::buffer_select(completion.flags)?;
+        // UNWRAP: does not panic. An error brings no bytes.
+        let len = completion.result().map_or(0, |n| n as usize);
+        // SAFETY: the kernel says so with this completion. Nothing is started with a group but by this crate, which asks once for each.
+        Some(unsafe { self.buffers.borrow_mut().take(id, len) })
+    }
+
+    pub(crate) fn give(&self, buf: BytesMut) {
         self.buffers.borrow_mut().give(buf);
     }
 }
@@ -137,12 +166,40 @@ const ADDRESS: usize = size_of::<libc::sockaddr_storage>();
 /// How many bytes of a buffer the kernel takes for itself and for the address, before each message of [`Pool::recv_from`].
 pub const MESSAGE_HEAD: usize = 16 + ADDRESS;
 
+/// What a receive of messages with their addresses is asked with: how much room these get. The kernel reads it when the entry is submitted.
+pub(crate) struct Head(libc::msghdr);
+
+impl Head {
+    pub(crate) fn new() -> Self {
+        // SAFETY: integers and pointers only, for which zero is a value.
+        let mut header: libc::msghdr = unsafe { mem::zeroed() };
+        header.msg_namelen = ADDRESS as libc::socklen_t;
+        Self(header)
+    }
+
+    /// The entry, which points to this.
+    pub(crate) fn entry(&self, socket: Target, group: u16) -> Entry {
+        recv_msg_multi(socket, &self.0, group, 0)
+    }
+
+    /// Leave only the message in `chunk`, which the kernel wrote for such an entry. Returns the address before it.
+    pub(crate) fn open(&self, chunk: &mut BytesMut) -> Result<Address, RingError> {
+        let from = match RecvMsgOut::parse(chunk, &self.0) {
+            Ok(message) => Address::from_bytes(message.name_data()),
+            // The kernel always writes the head.
+            Err(()) => return Err(RingError::InvalidArgument),
+        };
+        chunk.advance(MESSAGE_HEAD);
+        Ok(from)
+    }
+}
+
 /// Which operation a stream is made of.
 enum Kind {
     Recv,
     Read,
-    /// Messages with their addresses. The header says how much room these get, and the kernel reads it when the entry is submitted.
-    RecvFrom(libc::msghdr),
+    /// Messages with their addresses.
+    RecvFrom(Head),
 }
 
 /// What the ring and a [`Receiver`] share: the ring keeps it until the last completion.
@@ -192,12 +249,8 @@ enum Stage {
 impl<F: AsTarget> Completions for Feed<F> {
     fn completed(&self, completion: Completion) {
         let result = completion.result();
-        // UNWRAP: does not panic. An error brings no bytes.
-        let len = result.as_ref().map_or(0, |&n| n as usize);
-        if let Some(id) = cqueue::buffer_select(completion.flags) {
-            // SAFETY: the kernel says so with this completion. Nothing else is started with this group (`Pool::new`).
-            let chunk = unsafe { self.group.buffers.borrow_mut().take(id, len) };
-            if len == 0 || self.gone.get() {
+        if let Some(chunk) = self.group.filled(&completion) {
+            if chunk.is_empty() || self.gone.get() {
                 self.group.give(chunk);
             } else {
                 self.state.borrow_mut().ready.push_back(chunk);
@@ -216,7 +269,7 @@ impl<F: AsTarget> Completions for Feed<F> {
                     // Such as when the completion queue was full, or with an empty message.
                     Ok(_) => Stage::Idle,
                     Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
-                        self.group.buffers.borrow_mut().ran_dry();
+                        self.group.ran_dry();
                         Stage::NoBuffer
                     }
                     // To be renewed. Or the ring closes, which the next start tells.
@@ -235,20 +288,6 @@ impl<F: AsTarget> Completions for Feed<F> {
             self.group.ring.cancel_or_later(token);
         }
         waker.wake();
-    }
-}
-
-impl<F> Feed<F> {
-    /// Leave only the message in `chunk`, which the kernel wrote for a `recv_msg_multi`. Returns the address before it.
-    fn open_message(&self, chunk: &mut BytesMut) -> Result<Address, RingError> {
-        let Kind::RecvFrom(header) = &self.kind else { return Err(RingError::InvalidArgument) };
-        let from = match RecvMsgOut::parse(chunk, header) {
-            Ok(message) => Address::from_bytes(message.name_data()),
-            // The kernel always writes the head.
-            Err(()) => return Err(RingError::InvalidArgument),
-        };
-        chunk.advance(MESSAGE_HEAD);
-        Ok(from)
     }
 }
 
@@ -363,7 +402,7 @@ impl<F: AsTarget + Clone> Receiver<F> {
                 drop(state);
                 // Without a buffer the kernel would only end it again. Starting it fails mostly because no slot of the ring is free.
                 // An ordinary operation can wait for one, or says what is wrong.
-                let free = matches!(stage, Stage::Idle) && self.feed.group.buffers.borrow().any_free();
+                let free = matches!(stage, Stage::Idle) && self.feed.group.any_free();
                 if !free || self.arm().is_err() {
                     match self.start_once() {
                         Ok(once) => self.once = once,
@@ -381,7 +420,7 @@ impl<F: AsTarget + Clone> Receiver<F> {
         let entry = match &feed.kind {
             Kind::Recv => recv_multi(target, group, 0),
             Kind::Read => read_multi(target, group),
-            Kind::RecvFrom(header) => recv_msg_multi(target, header, group, 0),
+            Kind::RecvFrom(head) => head.entry(target, group),
         };
         // SAFETY: the owner keeps the file open, the header in place and the group registered. A multishot entry has one last completion.
         let token = unsafe { ring.start_entries([entry], Ends::Each, feed.clone()) }?;
@@ -450,8 +489,10 @@ impl<F: MessageSocket> Messages<F> {
         chunks.give_back();
         // Always a message: they have no end.
         std::future::poll_fn(|cx| chunks.poll_next(cx)).await?;
-        let from =
-            if chunks.lent { chunks.feed.open_message(&mut chunks.chunk)? } else { mem::replace(&mut chunks.from, Address::Other(0)) };
+        let from = match &chunks.feed.kind {
+            Kind::RecvFrom(head) if chunks.lent => head.open(&mut chunks.chunk)?,
+            _ => mem::replace(&mut chunks.from, Address::Other(0)),
+        };
         Ok((&mut chunks.chunk, F::address(from)?))
     }
 

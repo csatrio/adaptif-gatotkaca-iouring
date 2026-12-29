@@ -414,6 +414,11 @@ impl Handle {
         drop(closed);
     }
 
+    /// Whether both are of one ring.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// What the ring was built with. An operation of another crate can read it, as those of `fs` and `net` do.
     pub fn settings(&self) -> &GkRingBuilder {
         &self.shared.settings

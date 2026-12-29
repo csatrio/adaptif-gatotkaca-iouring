@@ -21,7 +21,7 @@ use gk_ring_timers::Deadline;
 use super::{
     Modes, Socket,
     accept::{Listener, Listening, Peer},
-    as_std, ip, limited, listener, no_address, open, plain, socket, stream, within,
+    as_std, fed, ip, limited, no_address, open, plain, socket, stream, within,
 };
 
 /// A TCP connection: [`std::net::TcpStream`] on a ring.
@@ -107,7 +107,7 @@ impl TcpStream {
 pub struct TcpListener(Socket<Listening<std::net::TcpListener>>);
 
 socket!(TcpListener, std::net::TcpListener, SocketAddr);
-listener!(TcpListener, std::net::TcpListener);
+fed!(TcpListener, std::net::TcpListener, "accept_multishot", "connections", "accept");
 
 impl TcpListener {
     /// Listen on the first of the addresses that can be bound, as in the standard library: with `SO_REUSEADDR`, and with port 0 for any
@@ -118,7 +118,7 @@ impl TcpListener {
 
     /// Wait for a connection, and return it with the address of the peer.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
-        let end = self.0.accept_end();
+        let end = self.0.read_end();
         loop {
             let (stream, peer) = self.0.next(end).await?;
             let peer = match peer {
@@ -174,6 +174,6 @@ impl TcpIncoming<'_> {
     /// The next connection. Never `None`, as in the standard library; after an error the next call tries again.
     pub async fn next(&mut self) -> Option<io::Result<TcpStream>> {
         let listener = self.listener;
-        Some(listener.0.next(listener.0.accept_end()).await.map(|(stream, _)| listener.connection(stream)))
+        Some(listener.0.next(listener.0.read_end()).await.map(|(stream, _)| listener.connection(stream)))
     }
 }

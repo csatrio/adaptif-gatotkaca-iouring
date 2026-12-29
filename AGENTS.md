@@ -150,7 +150,7 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
 - A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the
   fix as new code: the next round hunts it too.
-- `tests/storm.rs` and `tests/timer_storm.rs` of the scheduler, `tests/net_storm.rs` and `every_connection` in `tests/accept.rs` of the streams, and `many_threads` of the timers run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
+- `tests/storm.rs` and `tests/timer_storm.rs` of the scheduler, `tests/net_storm.rs` and `every_connection` in `tests/accept.rs` and `every_message` in `tests/udp.rs` of the streams, and `many_threads` of the timers run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
 - Plant faults in the changed lines, to see that a test notices each. Rebuild for each one: a copy that keeps the old file times is not
   compiled again, and the results are those of the fault before.
 - Each bug gets a line in `docs/GOTCHAS.md`. The report says what was not looked at, and what was found and not fixed.

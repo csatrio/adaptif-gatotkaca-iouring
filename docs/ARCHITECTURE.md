@@ -44,7 +44,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-timer-wheel/src/wheel.rs`, `ticks.rs` | the wheel; time as it counts it |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
-| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs`; `accept.rs` the multishot accept |
+| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
 | `gk-ring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
 ## The path of an operation
@@ -201,7 +201,11 @@ socket of the standard library and what the kernel notes for it but does not loo
   `accept_ahead` connections waiting the entry is cancelled, and the next `accept` that finds none starts it again. If it cannot start, for want
   of a slot, each task does an ordinary accept, and the entry does not start before those are over.
 
-`tests/as_std.rs` runs the same scenarios on the sockets of the standard library and on these, and compares each step, on six kinds of ring.
+- With `udp_recv_from_multishot` (QA.md Q50) the same `Feed` brings the messages of a `UdpSocket`. What differs is its `Source`: the entry, what a
+  completion brings, and that an error is kept for the next receive. The messages lie in buffers of a `Group` as a `Pool` has one, which the UDP
+  sockets of a ring share (`shared_buffers`), and are copied to the caller. Without a free buffer a receive is an ordinary one.
+
+`tests/as_std.rs` runs the same scenarios on the sockets of the standard library and on these, and compares each step, on eight kinds of ring.
 
 ## Settings
 
@@ -309,6 +313,9 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - Messages of UDP (Q49), 2026-12-29, one pinned core, 64 bytes on loopback, without the time of the sends, medians of 7 rounds, three runs: 32 at once with
   `Pool::recv_from` 677 to 707 ns each, with `UdpSocket::recv_from` 1302 to 1394; of 1400 bytes 737 to 1210 for 1346 to 1872. One at a time 1531 to
   1551 for 1447 to 1473. To copy each message out of the pool made no difference that could be seen.
+- `udp_recv_from_multishot` (Q50), 2026-12-29, one pinned core, loopback, without the time of the sends, medians of 7 rounds, three runs within 3 %: 64
+  bytes, 8 at once 0.89 µs each for 1.41, 32 at once 0.77 for 1.38, 100 at once 0.75 for 1.37; 1400 bytes, 32 at once 0.85 for 1.45. One message for which
+  the server waits 1.67 for 2.30, one that is there already 1.61 for 1.51. A socket that is made for one message and dropped 23.0 for 21.4.
 - How late a timer is, in microseconds, median and most, with ticks of 1 ms and the next sleep begun right after the last, 1 ms to 6 s: 996 to 1257 and
   up to 1340 for a `GlobalTimer`, 770 to 999 and up to 1930 for a ring. A tick of that is the rounding.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and

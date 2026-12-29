@@ -265,8 +265,17 @@ fn the_sockets_do_what_those_of_the_standard_library_do() -> Test {
         GkRingBuilder::new().entries(2).completions(4),
         GkRingBuilder::new().task_run(TaskRun::Immediate),
         GkRingBuilder::new().sq_poll(SqPoll::On { idle: ms(20) }),
-        GkRingBuilder::new().accept_multishot(true),
-        GkRingBuilder::new().accept_multishot(true).accept_ahead(1).entries(2).completions(4),
+        GkRingBuilder::new().accept_multishot(true).udp_recv_from_multishot(true),
+        GkRingBuilder::new()
+            .accept_multishot(true)
+            .accept_ahead(1)
+            .udp_recv_from_multishot(true)
+            .udp_recv_from_ahead(1)
+            .pool_buffers(1)
+            .entries(2)
+            .completions(4),
+        GkRingBuilder::new().udp_recv_from_multishot(true).task_run(TaskRun::Immediate),
+        GkRingBuilder::new().udp_recv_from_multishot(true).sq_poll(SqPoll::On { idle: ms(20) }),
     ];
     // They mostly wait for limits of time: so all at once, each on a thread of its own.
     let theirs = std::thread::spawn(|| block_on(&Scheduler::new(8)?, on_std::all(())));

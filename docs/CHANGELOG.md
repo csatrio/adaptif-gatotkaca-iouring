@@ -41,6 +41,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `gk_ring_streams::net`: `TcpListener`, `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`, which behave like those of
   the standard library (Q42), and the setting `send_retry` (Q43).
 - The settings `accept_multishot` and `accept_ahead`: a `TcpListener` or `UnixListener` accepts all its connections with one entry (Q48).
+- The settings `udp_recv_from_multishot` and `udp_recv_from_ahead`: a `UdpSocket` receives all its messages with one entry (Q50). `Handle::is_same`.
 - `Pool::recv_from`: all messages of a `UdpSocket` or `UnixDatagram` from one entry, each with its sender (Q49). For it `advanced::recv_msg_multi`,
   `Address::from_bytes` and the trait `net::MessageSocket`.
 - The streams of a pool find the end of a Unix stream that comes right behind much data (Q44). The time limits of `net` count from the call, and
