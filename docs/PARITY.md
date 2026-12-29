@@ -24,7 +24,7 @@ for it (Q33).
 | `driver/op/close.rs` | 60 | `ring`, with the shared fd |
 | `driver/shared_fd.rs` | 970 | `ring`: a counted owned fd |
 | `buf/io_buf.rs`, `slice.rs` | 960 | `gk-ring-contracts`, `buf`: the two traits and one range view |
-| `driver/op/{multishot,accept_multi,recv_multi}.rs`, `buf_ring.rs` | 3,370 | anew, on the hooks: `Pool` (Q40) and the setting `accept_multishot` (Q48) of `gk-ring-streams` |
+| `driver/op/{multishot,accept_multi,recv_multi}.rs`, `buf_ring.rs` | 3,370 | anew, on the hooks: `Pool` (Q40) and the setting `accept_multishot` (Q48), for messages `Pool::recv_from` (Q49), of `gk-ring-streams` |
 | `driver/op/send_zc.rs`, `msghdr_pool.rs` | 1,480 | later: stream hook, or a plain operation |
 | `driver/{fixed_buf,fixed_files}.rs`, `op/fixed.rs` | 1,780 | later: registration access, `AsTarget`, extension of the scheduler |
 | `driver/chain.rs`, `op/{link_timeout,send_recv}.rs` | 1,050 | later: linked submission |

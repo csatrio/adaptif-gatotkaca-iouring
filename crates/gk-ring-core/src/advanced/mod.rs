@@ -25,7 +25,7 @@
 //! | entering the kernel without looking up the ring's descriptor: on by default | `register_ring_fd`, `unregister_ring_fd` | 5.18 |
 //! | chains | `chain`, `quiet_chain` | 5.3, 5.17 |
 //! | a time limit for one entry | `with_timeout` | 5.5 |
-//! | multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi`, `read_multi` | 5.13, 5.19, 6.0, 6.7 |
+//! | multishot: one entry, many completions | `poll_multi`, `accept_multi`, `recv_multi`, `recv_msg_multi`, `read_multi` | 5.13, 5.19, 6.0, 6.0, 6.7 |
 //! | groups of buffers the kernel picks from | `register_buf_ring`; its memory from the kernel; used piece by piece | 5.19, 6.4, 6.12 |
 //! | several of these buffers at once | `recv_bundle`, `recv_multi_bundle` | 6.10 |
 //! | zero-copy sends | `send_zc`, `send_msg_zc` | 6.0, 6.1 |
@@ -182,6 +182,20 @@ pub fn close_direct(slot: u32) -> Entry {
 #[cfg(kernel = "6.0")]
 pub fn recv_multi(socket: Target, group: u16, flags: i32) -> Entry {
     with_target!(socket, |fd| opcode::RecvMulti::new(fd, group).flags(flags).build())
+}
+
+/// Receive messages with what comes beside them, each into a buffer that the kernel picks from `group`, as for `recv_multi`.
+///
+/// In the buffer are, one after the other: an `io_uring_recvmsg_out`, the address of the sender in a field of `msg_namelen` bytes, control
+/// data in one of `msg_controllen`, and the message. [`types::RecvMsgOut::parse`] reads that, and [`Address::from_bytes`](crate::net::Address::from_bytes)
+/// the address. Nothing else of `message` is used, and it names no memory. A buffer without room for the first three ends the entry with `EFAULT`.
+///
+/// An empty message ends the entry too, and its completion counts what is before it: so it is told from an end, and another entry goes on.
+///
+/// The kernel reads `message` when the entry is submitted.
+#[cfg(kernel = "6.0")]
+pub fn recv_msg_multi(socket: Target, message: *const libc::msghdr, group: u16, flags: i32) -> Entry {
+    with_target!(socket, |fd| opcode::RecvMsgMulti::new(fd, message, group).flags(flags as u32).build())
 }
 
 /// Read from `file`, from its own position on, until it ends, it is cancelled or no buffer is left (`ENOBUFS`), each time into a buffer that

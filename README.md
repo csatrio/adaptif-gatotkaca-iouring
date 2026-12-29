@@ -189,7 +189,9 @@ async fn sockets(ring: &Handle) -> io::Result<()> {
 - **Leave sockets in blocking mode.** Nothing here blocks the thread. After `set_nonblocking(true)` you get `WouldBlock`, as there.
 - **Limit a wait with `set_read_timeout` and `set_write_timeout`**, not by dropping the future: a dropped receive can lose bytes that just came.
 - **Look names up elsewhere.** `connect("example.org:80")` works, but blocks the thread of the ring while it asks, as there.
-- **For a listener with many connections** turn on the setting `accept_multishot`: one entry of the ring then accepts all of them.
+- **For a listener with many connections**, TCP or Unix, turn on the setting `accept_multishot`: one entry of the ring then accepts all of them.
+- **For a UDP server** take `pool.recv_from(&udp)?`: one entry brings all messages, each [with its sender](#streams-of-chunks). `udp.recv_from(buf)`
+  is an entry for each message, as your buffer comes with the call.
 - **For many connections** give the socket to a [pool](#streams-of-chunks): `pool.recv(&stream)`.
 
 The documentation of the module lists every difference.
@@ -267,6 +269,7 @@ To plug in a buffer of your own, or one of another crate, see the documentation 
 |---|---|---|
 | a file on a disk | `read_file(&ring, &file, range)` | the next chunk is read while you work on this one |
 | a socket | `pool.recv(&socket)` | multishot: one entry receives all that comes |
+| a `UdpSocket` or `UnixDatagram` | `pool.recv_from(&socket)?` | the same, and each message comes with its sender |
 | a pipe or a terminal | `pool.read(&file)` | the same |
 
 **With a handler, as a task.** `for_each` is one future, to spawn on your executor:
@@ -397,7 +400,7 @@ The ones you are most likely to change:
 | `sq_poll` | off | a kernel thread takes the entries, so submitting needs no system call. It uses a whole core |
 | `io_poll` | off | ask the disk instead of waiting for its interrupt; only for `O_DIRECT` |
 | `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
-| `accept_multishot` | off | a `TcpListener` accepts all connections with one entry, also before you ask for them |
+| `accept_multishot` | off | a `TcpListener` or `UnixListener` accepts all connections with one entry, also before you ask for them |
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
 | `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most; made when needed |
@@ -472,7 +475,7 @@ the `unsafe` function `Handle::start_entries`.
 
 | Feature | Hooks |
 |---|---|
-| Multishot: one entry, many completions | `accept_multi`, `recv_multi`, `read_multi`, `poll_multi` |
+| Multishot: one entry, many completions | `accept_multi`, `recv_multi`, `recv_msg_multi`, `read_multi`, `poll_multi` |
 | Buffers the kernel picks | `register_buf_ring`, `recv_bundle`, `recv_multi_bundle` |
 | Zero-copy sends | `send_zc`, `send_msg_zc`, `was_copied` |
 | A send of several pieces | `send_vectored` (Linux 6.17) |

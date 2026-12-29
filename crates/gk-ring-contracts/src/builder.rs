@@ -62,7 +62,7 @@ pub struct GkRingBuilder {
     /// Whether `net::accept` always adds `SOCK_CLOEXEC`. If not, a program this process starts inherits the connection, unless the
     /// call asks for the flag. Default: true, the safe choice.
     pub accept_close_on_exec: bool,
-    /// Whether a `TcpListener` of `gk_ring_streams::net` accepts with one entry for all its connections (`IORING_ACCEPT_MULTISHOT`), and not
+    /// Whether a `TcpListener` or `UnixListener` of `gk_ring_streams::net` accepts with one entry for all its connections (`IORING_ACCEPT_MULTISHOT`), and not
     /// with one for each. It begins with the first `accept` and goes on by itself, so a connection can be there before it is asked for. It keeps
     /// a slot of the ring and one more file descriptor for as long as the listener is there. Default: false.
     pub accept_multishot: bool,

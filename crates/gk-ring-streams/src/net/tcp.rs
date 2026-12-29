@@ -16,10 +16,12 @@ use gk_ring_core::{
     ring::Handle,
 };
 
+use gk_ring_timers::Deadline;
+
 use super::{
-    Deadline, Modes, Socket,
-    accept::{Listening, Next},
-    as_std, limited, no_address, open, plain, socket, stream, within,
+    Modes, Socket,
+    accept::{Listener, Listening, Peer},
+    as_std, ip, limited, listener, no_address, open, plain, socket, stream, within,
 };
 
 /// A TCP connection: [`std::net::TcpStream`] on a ring.
@@ -102,9 +104,10 @@ impl TcpStream {
 ///
 /// With the setting [`accept_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_multishot) one entry of the ring accepts
 /// all of them: see the [module](super#one-entry-for-all-connections).
-pub struct TcpListener(Socket<Listening>);
+pub struct TcpListener(Socket<Listening<std::net::TcpListener>>);
 
 socket!(TcpListener, std::net::TcpListener, SocketAddr);
+listener!(TcpListener, std::net::TcpListener);
 
 impl TcpListener {
     /// Listen on the first of the addresses that can be bound, as in the standard library: with `SO_REUSEADDR`, and with port 0 for any
@@ -113,35 +116,11 @@ impl TcpListener {
         Ok(Self(Socket::new(ring, Listening::new(ring, std::net::TcpListener::bind(address)?))))
     }
 
-    /// Take over a socket of the standard library.
-    pub fn from_std(ring: &Handle, socket: std::net::TcpListener) -> io::Result<Self> {
-        Socket::adopt(ring, Listening::new(ring, socket)).map(Self)
-    }
-
-    /// The socket of the standard library, or this handle again if it is not the only one: another holder, or an operation in flight, still
-    /// needs it.
-    ///
-    /// With `accept_multishot` it also comes back while that entry runs, which this stops, and while connections wait that it accepted. So drive
-    /// the ring, take those with [`accept`](Self::accept) in non-blocking mode, and try again.
-    pub fn into_std(self) -> Result<std::net::TcpListener, Self> {
-        if self.0.is_only_one() && !self.0.0.std.stop() {
-            return Err(self);
-        }
-        self.0.into_std().map(Listening::into_std).map_err(Self)
-    }
-
-    /// Another file descriptor for the same socket, as in the standard library. They share its time limits and modes, and what
-    /// `accept_multishot` accepted. For another handle [`Clone`] is enough, and costs no system call.
-    pub fn try_clone(&self) -> io::Result<Self> {
-        let shared = &self.0.0;
-        Ok(Self(Socket::with(&shared.ring, shared.std.try_clone()?, shared.modes.clone())))
-    }
-
     /// Wait for a connection, and return it with the address of the peer.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let end = self.0.accept_end();
         loop {
-            let (stream, peer) = self.next(end).await?;
+            let (stream, peer) = self.0.next(end).await?;
             let peer = match peer {
                 Peer::Known(peer) => peer,
                 Peer::Unasked => match stream.peer_addr() {
@@ -152,29 +131,6 @@ impl TcpListener {
                 },
             };
             return Ok((self.connection(stream), peer));
-        }
-    }
-
-    async fn next(&self, end: Deadline) -> io::Result<(std::net::TcpStream, Peer)> {
-        let std = &self.0.0.std;
-        if self.0.non_blocking() {
-            if let Some(stream) = std.waiting() {
-                return Ok((stream.into(), Peer::Unasked));
-            }
-            // The kernel would wait all the same. This cannot.
-            return std.accept().map(|(stream, peer)| (stream, Peer::Known(peer)));
-        }
-        let _ordinary = if self.0.0.ring.settings().accept_multishot {
-            match std.next(end).await? {
-                Next::Connection(stream) => return Ok((stream.into(), Peer::Unasked)),
-                Next::Ordinary(ordinary) => Some(ordinary),
-            }
-        } else {
-            None
-        };
-        match self.0.accept(end).await? {
-            (stream, Address::Ip(peer)) => Ok((stream, Peer::Known(peer))),
-            _ => Err(RingError::InvalidArgument.into()),
         }
     }
 
@@ -195,11 +151,17 @@ impl TcpListener {
     }
 }
 
-/// Who a connection is from.
-enum Peer {
-    Known(SocketAddr),
-    /// A multishot accept does not tell.
-    Unasked,
+impl Listener for std::net::TcpListener {
+    type Stream = std::net::TcpStream;
+    type Peer = SocketAddr;
+
+    fn accept_std(&self) -> io::Result<(Self::Stream, SocketAddr)> {
+        self.accept()
+    }
+
+    fn peer(address: Address) -> io::Result<SocketAddr> {
+        ip(address)
+    }
 }
 
 /// The connections of a [`TcpListener`]: see [`incoming`](TcpListener::incoming).
@@ -212,6 +174,6 @@ impl TcpIncoming<'_> {
     /// The next connection. Never `None`, as in the standard library; after an error the next call tries again.
     pub async fn next(&mut self) -> Option<io::Result<TcpStream>> {
         let listener = self.listener;
-        Some(listener.next(listener.0.accept_end()).await.map(|(stream, _)| listener.connection(stream)))
+        Some(listener.0.next(listener.0.accept_end()).await.map(|(stream, _)| listener.connection(stream)))
     }
 }

@@ -8,7 +8,7 @@ use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
     fs::File,
     io::{self, ErrorKind, Read as _, Write as _},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr::{self, NonNull},
     rc::Rc,
@@ -25,8 +25,9 @@ use gk_ring_core::{
     io_uring::{
         cqueue, opcode,
         squeue::Entry,
-        types::{BufRingEntry, DestinationSlot, Fd, Timespec},
+        types::{BufRingEntry, DestinationSlot, Fd, RecvMsgOut, Timespec},
     },
+    net::Address,
     ring::{Completion, Ends, Handle, Target, TaskRun},
 };
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
@@ -248,6 +249,39 @@ fn one_receive_fills_buffers_that_the_kernel_picks() -> Test {
             }
             group.end()?;
         }
+        Ok(())
+    })
+}
+
+#[test]
+#[cfg(kernel = "6.12")]
+fn one_receive_brings_messages_with_their_addresses_and_an_empty_one_ends_it() -> Test {
+    on_ring(|ring| {
+        let group = Group::new(ring, true, BufRingUse::Whole, 64)?;
+        let (from, to) = (UdpSocket::bind("127.0.0.1:0")?, UdpSocket::bind("127.0.0.1:0")?);
+        // SAFETY: integers and pointers, for which zero is a value.
+        let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+        header.msg_namelen = 28;
+        let header = Box::new(header);
+        let entry = recv_msg_multi(file(&to), &*header, Group::ID, 0);
+        let owner = Log::new(());
+        // SAFETY: the socket, the header and the group outlive the last completion, for which this waits.
+        unsafe { ring.start_entries([entry], Ends::Each, owner.clone()) }?;
+        // The second is longer than the room of 64 - 16 - 28 bytes.
+        for (count, text) in [(1, &b"abc"[..]), (2, &[7; 30]), (3, b"")] {
+            from.send_to(text, to.local_addr()?)?;
+            owner.wait(ring, count)?;
+            let completion = owner.seen.borrow()[count - 1];
+            let len = text.len().min(20);
+            assert_eq!((completion.res as usize, completion.last), (44 + len, text.is_empty()));
+            let bytes = group.bytes(completion.flags, 44 + len)?;
+            let Ok(message) = RecvMsgOut::parse(&bytes, &header) else { panic!("it has its head") };
+            assert_eq!((message.payload_data(), message.is_payload_truncated()), (&text[..len], len < text.len()));
+            let Address::Ip(address) = Address::from_bytes(message.name_data()) else { panic!("it has an address") };
+            assert_eq!(address, from.local_addr()?);
+        }
+        assert!(matches!(Address::from_bytes(&[]), Address::Other(0)));
+        group.end()?;
         Ok(())
     })
 }

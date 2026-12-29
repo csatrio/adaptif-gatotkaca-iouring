@@ -10,18 +10,18 @@ use std::{
     task::{Context, Poll, Waker, ready},
 };
 
-use bytes::BytesMut;
+use bytes::{Buf, BytesMut};
 use gk_ring_bytes::ForBytes;
-use gk_ring_contracts::buf::IoBufMut;
+use gk_ring_contracts::{buf::IoBufMut, errors::RingError};
 use gk_ring_core::{
-    advanced::{BufRingMemory, BufRingUse, SqPoll, read_multi, recv_multi, register_buf_ring, unregister_buf_ring},
+    advanced::{BufRingMemory, BufRingUse, SqPoll, read_multi, recv_msg_multi, recv_multi, register_buf_ring, unregister_buf_ring},
     fs,
-    io_uring::cqueue,
-    net,
+    io_uring::{cqueue, types::RecvMsgOut},
+    net::{self, Address},
     ring::{AsTarget, Completion, Completions, Ends, Handle, Op, Token},
 };
 
-use crate::{Room, buffers::Buffers};
+use crate::{Room, buffers::Buffers, net::MessageSocket};
 
 /// Buffers that the kernel picks from, for all receives of a ring to share: idle connections hold none. Cheap to clone.
 ///
@@ -65,9 +65,24 @@ impl Pool {
 
     /// What comes on `socket`, until the peer ends the stream. It starts with the first call of `next`.
     ///
-    /// On a socket for messages each chunk is one message, cut to the size of a buffer, and an empty one looks like the end.
+    /// On a socket for messages each chunk is one message, cut to the size of a buffer, and an empty one looks like the end, which anybody can
+    /// send. A server takes [`recv_from`](Self::recv_from).
     pub fn recv<F: AsTarget + Clone>(&self, socket: &F) -> Receiver<F> {
         self.stream(socket, Kind::Recv)
+    }
+
+    /// The messages that come on `socket`, each with the address it is from. It starts with the first call of `next`, and has no end.
+    ///
+    /// A message can have [`MESSAGE_HEAD`] bytes less than a buffer has (`pool_buffer_size`): a longer one is cut, as with a buffer of your own.
+    /// If a buffer has no more than those, it is the error `InvalidInput`.
+    pub fn recv_from<F: MessageSocket>(&self, socket: &F) -> io::Result<Messages<F>> {
+        if self.shared.buffers.borrow().size() <= MESSAGE_HEAD {
+            return Err(RingError::InvalidArgument.into());
+        }
+        // SAFETY: integers and pointers only, for which zero is a value.
+        let mut header: libc::msghdr = unsafe { mem::zeroed() };
+        header.msg_namelen = ADDRESS as libc::socklen_t;
+        Ok(Messages { chunks: self.stream(socket, Kind::RecvFrom(header)) })
     }
 
     /// What can be read from `file`, from its own position on: a pipe or a terminal. One with an end, such as a file on a disk, is
@@ -79,7 +94,14 @@ impl Pool {
     fn stream<F: AsTarget + Clone>(&self, file: &F, kind: Kind) -> Receiver<F> {
         let state = RefCell::new(State { ready: VecDeque::new(), stage: Stage::Idle, more_behind: 0, waker: Waker::noop().clone() });
         let feed = Feed { group: self.shared.clone(), file: file.clone(), kind, state, gone: Cell::new(false) };
-        Receiver { feed: Rc::new(feed), once: Once::None, chunk: BytesMut::new(), spare: BytesMut::new(), lent: false }
+        Receiver {
+            feed: Rc::new(feed),
+            once: Once::None,
+            from: Address::Other(0),
+            chunk: BytesMut::new(),
+            spare: BytesMut::new(),
+            lent: false,
+        }
     }
 }
 
@@ -109,11 +131,18 @@ impl Drop for Group {
     }
 }
 
+/// Room for any address.
+const ADDRESS: usize = size_of::<libc::sockaddr_storage>();
+
+/// How many bytes of a buffer the kernel takes for itself and for the address, before each message of [`Pool::recv_from`].
+pub const MESSAGE_HEAD: usize = 16 + ADDRESS;
+
 /// Which operation a stream is made of.
-#[derive(Clone, Copy)]
 enum Kind {
     Recv,
     Read,
+    /// Messages with their addresses. The header says how much room these get, and the kernel reads it when the entry is submitted.
+    RecvFrom(libc::msghdr),
 }
 
 /// What the ring and a [`Receiver`] share: the ring keeps it until the last completion.
@@ -182,8 +211,9 @@ impl<F: AsTarget> Completions for Feed<F> {
             }
             if completion.last {
                 state.stage = match result {
+                    // Never of a message: even an empty one comes with its head.
                     Ok(0) => Stage::Ended,
-                    // Such as when the completion queue was full.
+                    // Such as when the completion queue was full, or with an empty message.
                     Ok(_) => Stage::Idle,
                     Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
                         self.group.buffers.borrow_mut().ran_dry();
@@ -208,11 +238,26 @@ impl<F: AsTarget> Completions for Feed<F> {
     }
 }
 
+impl<F> Feed<F> {
+    /// Leave only the message in `chunk`, which the kernel wrote for a `recv_msg_multi`. Returns the address before it.
+    fn open_message(&self, chunk: &mut BytesMut) -> Result<Address, RingError> {
+        let Kind::RecvFrom(header) = &self.kind else { return Err(RingError::InvalidArgument) };
+        let from = match RecvMsgOut::parse(chunk, header) {
+            Ok(message) => Address::from_bytes(message.name_data()),
+            // The kernel always writes the head.
+            Err(()) => return Err(RingError::InvalidArgument),
+        };
+        chunk.advance(MESSAGE_HEAD);
+        Ok(from)
+    }
+}
+
 /// An ordinary read or receive, into memory of its own.
 enum Once<F: AsTarget> {
     None,
     Read(Op<fs::Read<F, Room, ForBytes>>),
     Recv(Op<net::Recv<F, Room, ForBytes>>),
+    RecvFrom(Op<net::RecvFrom<F, Room, ForBytes>>),
 }
 
 /// The chunks that come on one socket, pipe or terminal: see [`Pool`]. Dropping it cancels the receive; what came and was not taken is
@@ -220,6 +265,8 @@ enum Once<F: AsTarget> {
 pub struct Receiver<F: AsTarget + Clone> {
     feed: Rc<Feed<F>>,
     once: Once<F>,
+    /// Who the last message is from that an ordinary receive brought.
+    from: Address,
     /// The last chunk handed out.
     chunk: BytesMut,
     /// Memory for an ordinary read.
@@ -258,6 +305,7 @@ impl<F: AsTarget + Clone> Receiver<F> {
     /// Whether a chunk came, which is then in `chunk`.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<bool>> {
         let mut registered = false;
+        let messages = matches!(self.feed.kind, Kind::RecvFrom(_));
         loop {
             let (result, buf) = match &mut self.once {
                 Once::None => match self.poll_feed(cx, &mut registered) {
@@ -266,9 +314,17 @@ impl<F: AsTarget + Clone> Receiver<F> {
                 },
                 Once::Read(op) => ready!(Pin::new(op).poll(cx)),
                 Once::Recv(op) => ready!(Pin::new(op).poll(cx)),
+                Once::RecvFrom(op) => {
+                    let (result, buf) = ready!(Pin::new(op).poll(cx));
+                    let len = result.map(|(len, from)| {
+                        self.from = from;
+                        len
+                    });
+                    (len, buf)
+                }
             };
             self.once = Once::None;
-            let came = result? > 0;
+            let came = result? > 0 || messages;
             if came {
                 self.chunk = buf.into_inner();
             } else {
@@ -321,11 +377,13 @@ impl<F: AsTarget + Clone> Receiver<F> {
 
     fn arm(&self) -> io::Result<()> {
         let (feed, ring) = (&self.feed, &self.feed.group.ring);
-        let entry = match feed.kind {
-            Kind::Recv => recv_multi(feed.file.target(), feed.group.id, 0),
-            Kind::Read => read_multi(feed.file.target(), feed.group.id),
+        let (target, group) = (feed.file.target(), feed.group.id);
+        let entry = match &feed.kind {
+            Kind::Recv => recv_multi(target, group, 0),
+            Kind::Read => read_multi(target, group),
+            Kind::RecvFrom(header) => recv_msg_multi(target, header, group, 0),
         };
-        // SAFETY: the owner keeps the file open and the group registered. A multishot entry has one last completion.
+        // SAFETY: the owner keeps the file open, the header in place and the group registered. A multishot entry has one last completion.
         let token = unsafe { ring.start_entries([entry], Ends::Each, feed.clone()) }?;
         // Nothing completed yet: only the scheduler tells of it, later.
         let mut state = feed.state.borrow_mut();
@@ -338,10 +396,13 @@ impl<F: AsTarget + Clone> Receiver<F> {
         let (feed, ring) = (&self.feed, &self.feed.group.ring);
         buf.clear();
         let size = feed.group.buffers.borrow().size();
+        // As much of a message as a buffer of the pool has room for.
+        let size = if let Kind::RecvFrom(_) = feed.kind { size - MESSAGE_HEAD } else { size };
         buf.reserve(size);
         // It can have more room than was asked for.
         let buf = buf.into_slice_mut(..size)?;
-        Ok(match feed.kind {
+        Ok(match &feed.kind {
+            Kind::RecvFrom(_) => Once::RecvFrom(net::recv_from(ring, &feed.file, buf, 0)),
             Kind::Recv => Once::Recv(net::recv(ring, &feed.file, buf, 0)),
             Kind::Read => Once::Read(fs::read(ring, &feed.file, buf)),
         })
@@ -370,5 +431,44 @@ impl<F: AsTarget + Clone> Drop for Receiver<F> {
 impl<F: AsTarget + Clone> fmt::Debug for Receiver<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Receiver").field("group", &self.feed.group.id).finish_non_exhaustive()
+    }
+}
+
+/// The messages that come on one socket, each with the address of its sender: see [`Pool::recv_from`]. Dropping it cancels the receive; what
+/// came and was not taken is lost.
+pub struct Messages<F: MessageSocket> {
+    chunks: Receiver<F>,
+}
+
+impl<F: MessageSocket> Messages<F> {
+    /// The next message, which can be empty, and the address it is from. It is lent until the following call: see the [crate](crate).
+    ///
+    /// After an error the following call tries again: a connected UDP socket has one if its peer does not listen. A future that is dropped before
+    /// it ended lost nothing.
+    pub async fn next(&mut self) -> io::Result<(&mut BytesMut, F::Address)> {
+        let chunks = &mut self.chunks;
+        chunks.give_back();
+        // Always a message: they have no end.
+        std::future::poll_fn(|cx| chunks.poll_next(cx)).await?;
+        let from =
+            if chunks.lent { chunks.feed.open_message(&mut chunks.chunk)? } else { mem::replace(&mut chunks.from, Address::Other(0)) };
+        Ok((&mut chunks.chunk, F::address(from)?))
+    }
+
+    /// Hand every message to `handler` until the first error, of the socket or of the handler: a task of its own.
+    pub async fn for_each<E: From<io::Error>>(
+        mut self,
+        mut handler: impl AsyncFnMut(&mut BytesMut, F::Address) -> Result<(), E>,
+    ) -> Result<(), E> {
+        loop {
+            let (message, from) = self.next().await?;
+            handler(message, from).await?;
+        }
+    }
+}
+
+impl<F: MessageSocket> fmt::Debug for Messages<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Messages").field("group", &self.chunks.feed.group.id).finish_non_exhaustive()
     }
 }

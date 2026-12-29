@@ -5,13 +5,10 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
 };
 
-use gk_ring_contracts::{
-    buf::{BufResult, IoBuf, IoBufMut},
-    errors::RingError,
-};
+use gk_ring_contracts::buf::{BufResult, IoBuf, IoBufMut};
 use gk_ring_core::{net::Address, ring::Handle};
 
-use super::{Socket, as_std, limited, plain, socket};
+use super::{MessageSocket, Socket, as_std, ip, limited, plain, socket};
 
 /// A UDP socket: [`std::net::UdpSocket`] on a ring.
 ///
@@ -88,10 +85,14 @@ impl UdpSocket {
     }
 }
 
+impl MessageSocket for UdpSocket {
+    type Address = SocketAddr;
+
+    fn address(from: Address) -> io::Result<SocketAddr> {
+        ip(from)
+    }
+}
+
 fn with_address<B>((result, buf): BufResult<(usize, Address), B>) -> BufResult<(usize, SocketAddr), B> {
-    let result = result.and_then(|(n, address)| match address {
-        Address::Ip(address) => Ok((n, address)),
-        _ => Err(RingError::InvalidArgument.into()),
-    });
-    (result, buf)
+    (result.and_then(|(n, address)| Ok((n, ip(address)?))), buf)
 }

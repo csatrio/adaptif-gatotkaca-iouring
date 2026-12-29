@@ -43,7 +43,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-timers/src/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
 | `gk-timer-wheel/src/wheel.rs`, `ticks.rs` | the wheel; time as it counts it |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
-| `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`: one multishot entry for a socket, a pipe or a terminal |
+| `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
 | `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs`; `accept.rs` the multishot accept |
 | `gk-ring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
@@ -174,6 +174,8 @@ memory is then used again; what the caller took out of it (`split`, `take`) stay
   last comes back first; the kernel itself always takes the one that waited longest (QA.md Q41).
 - An entry whose completions said 32 times that more is there is cancelled at the next one that does not, and another takes its place: the
   kernel could miss the end of a Unix stream otherwise (QA.md Q44).
+- `Pool::recv_from` is a `Receiver` over `recvmsg` (QA.md Q49). The kernel puts the address of the sender before each message, in the same buffer:
+  `Messages` reads it there and leaves only the message. An empty message ends the entry, but not the stream: the next one starts another.
 - Without a free buffer (`ENOBUFS`) or a free slot, and always with `SqPoll`, a chunk is an ordinary read into memory of the stream. So a
   stream never waits for a chunk that another task holds.
 
@@ -193,7 +195,7 @@ socket of the standard library and what the kernel notes for it but does not loo
 - In non-blocking mode a transfer carries `MSG_DONTWAIT`, and an accept is that of the standard library.
 - A message is sent with `MSG_DONTWAIT` always. After `EAGAIN` the socket is polled for room and the send starts anew (QA.md Q43). For a
   peer that is not connected polling tells nothing, so every second time it pauses for `send_retry`.
-- With `accept_multishot` (QA.md Q48) the connections of a `TcpListener` come from one multishot entry. It belongs to a `Feed`, which has a
+- With `accept_multishot` (QA.md Q48) the connections of a `TcpListener` or `UnixListener` come from one multishot entry. It belongs to a `Feed`, which has a
   descriptor of its own and keeps what came until a task takes it. The descriptors of one listener share it (`Accepts`), and the last of them
   cancels it. Tasks stand in line, a connection wakes the first, and whoever leaves the line wakes the next if there is something to do. With
   `accept_ahead` connections waiting the entry is cancelled, and the next `accept` that finds none starts it again. If it cannot start, for want
@@ -300,6 +302,13 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - Multishot accept (Q48), 2026-12-29, one pinned core, TCP on loopback, only the time to take connections that were there: 64 at once with `incoming`
   2.45 µs each for 3.44, with `accept`, which asks for the address, 3.09 for 3.58; one at a time 3.87 for 4.14 and 4.18 for 3.96, where the ranges
   overlap (medians of three runs of 7 rounds).
+- The same for a `UnixListener`, 2026-12-29, medians of 7 rounds, three runs: 64 at once with `incoming` 2.31 µs each for 3.09, with `accept` 2.66 for 3.09.
+  If the server waits before each connection comes, all of its time but the connect: 14.8 for 15.7, and over TCP 12.4 for 16.8. A single one that
+  is there before the server asks costs more, 6.3 for 3.3: the kernel tries again after each connection, unless the socket says that none is
+  left (`is_empty` in `io_accept`, Linux 7.0). TCP does, a Unix socket does not.
+- Messages of UDP (Q49), 2026-12-29, one pinned core, 64 bytes on loopback, without the time of the sends, medians of 7 rounds, three runs: 32 at once with
+  `Pool::recv_from` 677 to 707 ns each, with `UdpSocket::recv_from` 1302 to 1394; of 1400 bytes 737 to 1210 for 1346 to 1872. One at a time 1531 to
+  1551 for 1447 to 1473. To copy each message out of the pool made no difference that could be seen.
 - How late a timer is, in microseconds, median and most, with ticks of 1 ms and the next sleep begun right after the last, 1 ms to 6 s: 996 to 1257 and
   up to 1340 for a `GlobalTimer`, 770 to 999 and up to 1930 for a ring. A tick of that is the rounding.
 - What did not help, in the same measurements: handing a waker to the `WorkQueue` in registers instead of as a `Work`. Cloning and

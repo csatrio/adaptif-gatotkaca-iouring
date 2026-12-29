@@ -4,9 +4,35 @@
 //! |---|---|---|
 //! | a file with an end, such as one on a disk | [`read_file`] | one read after another, the next under way while a chunk is worked on |
 //! | a socket | [`Pool::recv`] | multishot: one entry for all that comes |
+//! | a socket for messages, each with its sender | [`Pool::recv_from`] | the same, and an empty message is no end |
 //! | a pipe, a terminal | [`Pool::read`] | the same |
 //!
 //! The sockets themselves, as the standard library has them: [`net`].
+//!
+//! A UDP server, with one entry for all messages:
+//!
+//! ```
+//! # #[path = "../../gk-ring-core/tests/common/mod.rs"] mod common;
+//! use gk_ring_core::ring::Handle;
+//! use gk_ring_streams::{Pool, net::UdpSocket};
+//!
+//! /// Sends every message back to whom it is from.
+//! async fn echo(ring: &Handle, server: UdpSocket) -> std::io::Result<()> {
+//!     let pool = Pool::new(ring, 0)?;
+//!     pool.recv_from(&server)?.for_each(async |message, from| server.send_to(message.split(), from).await.0.map(drop)).await
+//! }
+//! # let ring = gk_ring_scheduler::Scheduler::new(8)?;
+//! # let (server, client) = (UdpSocket::bind(&ring, "127.0.0.1:0")?, std::net::UdpSocket::bind("127.0.0.1:0")?);
+//! # client.send_to(b"hello", server.local_addr()?)?;
+//! # let mut echo = std::pin::pin!(echo(&ring, server));
+//! # for _ in 0..5 {
+//! #     assert!(common::poll_once(&mut echo).is_pending());
+//! #     ring.park_timeout(std::time::Duration::from_millis(5))?;
+//! # }
+//! # client.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+//! # assert_eq!(client.recv(&mut [0; 9])?, 5);
+//! # Ok::<(), std::io::Error>(())
+//! ```
 //!
 //! The kernel has no multishot read for files with an end: it refuses one with `EBADFD`.
 //!
@@ -51,7 +77,7 @@ pub use bytes::{self, BytesMut};
 
 pub use self::{
     file::{FileReader, read_file},
-    pool::{Pool, Receiver},
+    pool::{MESSAGE_HEAD, Messages, Pool, Receiver},
 };
 
 /// Memory with room for one chunk and no more: a `BytesMut` can have more than it was asked for.

@@ -441,6 +441,22 @@ fn a_listener_accepts_ahead_only_if_it_is_told_and_only_so_many() -> Test {
     assert_eq!(accepted(new().accept_multishot(true))?, 12);
     let few = accepted(new().accept_multishot(true).accept_ahead(4))?;
     assert!((4..=6).contains(&few), "{few}");
+    // A Unix listener too.
+    let place = <std::os::unix::net::SocketAddr as std::os::linux::net::SocketAddrExt>::from_abstract_name(format!(
+        "gk-settings-{}",
+        std::process::id()
+    ))?;
+    for (settings, left) in [(new(), 2), (new().accept_multishot(true), 0)] {
+        let ring = build(settings)?;
+        let listener = gk_ring_streams::net::UnixListener::bind_addr(&ring, &place)?;
+        let connect = || std::os::unix::net::UnixStream::connect_addr(&place);
+        let _clients = [connect()?, connect()?, connect()?];
+        block_on(&ring, listener.accept())?;
+        ring.park_timeout(Duration::from_millis(5))?;
+        let other = std::os::unix::net::UnixListener::from(std::os::fd::AsFd::as_fd(&listener).try_clone_to_owned()?);
+        other.set_nonblocking(true)?;
+        assert_eq!(std::iter::from_fn(|| other.accept().ok()).count(), left);
+    }
     Ok(())
 }
 

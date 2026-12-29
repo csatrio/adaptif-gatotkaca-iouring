@@ -16,7 +16,11 @@ use gk_ring_core::{
     ring::Handle,
 };
 
-use super::{Socket, as_std, limited, open, plain, socket, stream};
+use super::{
+    MessageSocket, Socket,
+    accept::{Listener, Listening, Peer},
+    as_std, limited, listener, open, plain, socket, stream,
+};
 
 /// The address as the standard library has it: a peer without a name has an address too.
 fn unix(address: Address) -> io::Result<SocketAddr> {
@@ -60,37 +64,53 @@ impl UnixStream {
 }
 
 /// A Unix socket that waits for connections: [`std::os::unix::net::UnixListener`] on a ring.
-pub struct UnixListener(Socket<std_net::UnixListener>);
+///
+/// With the setting [`accept_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_multishot) one entry of the ring accepts
+/// all of them: see the [module](super#one-entry-for-all-connections).
+pub struct UnixListener(Socket<Listening<std_net::UnixListener>>);
 
 socket!(UnixListener, std::os::unix::net::UnixListener, SocketAddr);
-plain!(UnixListener, std::os::unix::net::UnixListener);
+listener!(UnixListener, std::os::unix::net::UnixListener);
 
 impl UnixListener {
     /// Listen at `path`, where the socket is created. If something is there, it is the error `AddrInUse`, and nobody removes the path
     /// afterwards, both as in the standard library.
     pub fn bind(ring: &Handle, path: impl AsRef<Path>) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, std_net::UnixListener::bind(path)?)))
+        Ok(Self(Socket::new(ring, Listening::new(ring, std_net::UnixListener::bind(path)?))))
     }
 
     /// Listen at `address`, such as an abstract one.
     pub fn bind_addr(ring: &Handle, address: &SocketAddr) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, std_net::UnixListener::bind_addr(address)?)))
+        Ok(Self(Socket::new(ring, Listening::new(ring, std_net::UnixListener::bind_addr(address)?))))
     }
 
     /// Wait for a connection, and return it with the address of the peer, which mostly has no name.
     pub async fn accept(&self) -> io::Result<(UnixStream, SocketAddr)> {
-        if self.0.non_blocking() {
-            // The kernel would wait all the same. This cannot.
-            let (stream, peer) = self.0.0.std.accept()?;
-            return Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), peer));
-        }
-        let (stream, peer) = self.0.accept(self.0.accept_end()).await?;
-        Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), unix(peer)?))
+        let (stream, peer) = self.0.next(self.0.accept_end()).await?;
+        let peer = match peer {
+            Peer::Known(peer) => peer,
+            // Also of one that is gone already: unlike with TCP it keeps its address.
+            Peer::Unasked => stream.peer_addr()?,
+        };
+        Ok((UnixStream(Socket::new(&self.0.0.ring, stream)), peer))
     }
 
     /// The connections that come, one after the other and without an end.
     pub fn incoming(&self) -> UnixIncoming<'_> {
         UnixIncoming { listener: self }
+    }
+}
+
+impl Listener for std_net::UnixListener {
+    type Stream = std_net::UnixStream;
+    type Peer = SocketAddr;
+
+    fn accept_std(&self) -> io::Result<(Self::Stream, SocketAddr)> {
+        self.accept()
+    }
+
+    fn peer(address: Address) -> io::Result<SocketAddr> {
+        unix(address)
     }
 }
 
@@ -103,7 +123,9 @@ pub struct UnixIncoming<'a> {
 impl UnixIncoming<'_> {
     /// The next connection. Never `None`, as in the standard library; after an error the next call tries again.
     pub async fn next(&mut self) -> Option<io::Result<UnixStream>> {
-        Some(self.listener.accept().await.map(|(stream, _)| stream))
+        let listener = &self.listener.0;
+        let stream = listener.next(listener.accept_end()).await;
+        Some(stream.map(|(stream, _)| UnixStream(Socket::new(&listener.0.ring, stream))))
     }
 }
 
@@ -180,4 +202,12 @@ impl UnixDatagram {
     }
 
     as_std! { std::os::unix::net::UnixDatagram: shutdown(how: Shutdown) -> (); }
+}
+
+impl MessageSocket for UnixDatagram {
+    type Address = SocketAddr;
+
+    fn address(from: Address) -> io::Result<SocketAddr> {
+        unix(from)
+    }
 }

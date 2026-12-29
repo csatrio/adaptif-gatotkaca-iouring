@@ -137,6 +137,18 @@ pub enum Address {
     Other(u16),
 }
 
+impl Address {
+    /// The address that the kernel wrote as `bytes`, a `sockaddr` as long as it said. Of none at all it is `Other(0)`.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let mut raw = RawAddress::room();
+        let len = bytes.len().min(size_of::<libc::sockaddr_storage>());
+        // SAFETY: both are that long, and any bytes are a value of the storage, which is made of integers only.
+        unsafe { (&raw mut raw.storage).cast::<u8>().copy_from_nonoverlapping(bytes.as_ptr(), len) };
+        raw.len = len as libc::socklen_t;
+        raw.read()
+    }
+}
+
 impl From<std::net::SocketAddr> for Address {
     fn from(address: std::net::SocketAddr) -> Self {
         Self::Ip(address)
@@ -567,6 +579,14 @@ mod tests {
     }
 
     #[test]
+    fn bytes_that_are_no_address_are_told_as_such() {
+        assert!(matches!(Address::from_bytes(&[]), Address::Other(0)));
+        assert!(matches!(Address::from_bytes(&[0xff; 500]), Address::Other(0xffff)));
+        // The kernel never cuts one so short.
+        assert!(matches!(Address::from_bytes(&(libc::AF_INET as u16).to_ne_bytes()), Address::Ip(address) if address.port() == 0));
+    }
+
+    #[test]
     fn addresses_survive_the_way_to_the_kernel_and_back() -> Result<(), Box<dyn std::error::Error>> {
         let unix = |path| UnixAddress::from_pathname(path).map(Address::Unix);
         let long = "x".repeat(107);
@@ -581,6 +601,11 @@ mod tests {
         ];
         for (address, len) in addresses {
             let mut raw = RawAddress::new(&address)?;
+            // SAFETY: that much of the storage is written.
+            let bytes = unsafe { std::slice::from_raw_parts((&raw const raw.storage).cast::<u8>(), len as usize) };
+            // Anywhere in a buffer.
+            let moved = [&[0], bytes].concat();
+            assert_eq!(format!("{:?}", Address::from_bytes(&moved[1..])), format!("{address:?}"));
             assert_eq!(raw.len, len, "{address:?}");
             assert_eq!(format!("{:?}", raw.read()), format!("{address:?}"));
         }

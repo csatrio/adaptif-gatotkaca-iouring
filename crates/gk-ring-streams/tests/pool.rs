@@ -7,7 +7,12 @@ mod common;
 use std::{
     collections::HashSet,
     io::{self, ErrorKind, PipeWriter, Read, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    net::UdpSocket as Std,
+    os::{
+        fd::OwnedFd,
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr as UnixAddress, UnixDatagram as StdUnix, UnixStream},
+    },
     pin::pin,
     task::Poll,
     time::{Duration, Instant},
@@ -16,7 +21,10 @@ use std::{
 use common::*;
 use gk_ring_core::ring::SharedFd;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
-use gk_ring_streams::{Pool, Receiver};
+use gk_ring_streams::{
+    MESSAGE_HEAD, Pool, Receiver,
+    net::{UdpSocket, UnixDatagram},
+};
 
 fn settings(buffers: u16, size: u32) -> GkRingBuilder {
     GkRingBuilder::new().entries(16).pool_buffers(buffers).pool_buffer_size(size)
@@ -396,5 +404,212 @@ fn the_end_right_behind_much_data_is_seen() -> Test {
             }
         }
     }
+    Ok(())
+}
+
+const HEAD: u32 = MESSAGE_HEAD as u32;
+
+#[test]
+fn each_message_comes_with_its_sender_and_an_empty_one_is_no_end() -> Test {
+    for settings in [
+        settings(64, HEAD + 10),
+        // Too few buffers, or no multishot at all: ordinary receives do the same.
+        settings(1, HEAD + 10),
+        settings(64, HEAD + 10).sq_poll(SqPoll::On { idle: Duration::from_millis(1) }),
+        settings(64, HEAD + 10).completions(16),
+        settings(64, HEAD + 10).task_run(TaskRun::Immediate),
+    ] {
+        for local in ["127.0.0.1:0", "[::1]:0"] {
+            let ring = build(&settings)?;
+            let pool = Pool::new(&ring, 0)?;
+            let server = UdpSocket::bind(&ring, local)?;
+            let senders = [Std::bind(local)?, Std::bind(local)?];
+            let mut messages = pool.recv_from(&server)?;
+            block_on(&ring, async {
+                // At once, and then one after the other.
+                for alone in [false, true] {
+                    // More than the kernel receives in a row.
+                    let sent: Vec<_> = (0..100usize).map(|n| (n % 3 % 2, format!("{n}").repeat(n % 9))).collect();
+                    if !alone {
+                        for (who, text) in &sent {
+                            senders[*who].send_to(text.as_bytes(), server.local_addr()?)?;
+                        }
+                    }
+                    for (who, text) in &sent {
+                        if alone {
+                            senders[*who].send_to(text.as_bytes(), server.local_addr()?)?;
+                        }
+                        let (message, from) = messages.next().await?;
+                        // Cut to the room that is left.
+                        assert_eq!(message, &text.as_bytes()[..text.len().min(10)], "{settings:?}");
+                        assert_eq!(from, senders[*who].local_addr()?);
+                    }
+                }
+                Test::Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_server_answers_whom_a_message_is_from() -> Test {
+    on_ring(|ring| {
+        let pool = Pool::new(ring, 1)?;
+        let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0")?, UdpSocket::bind(ring, "127.0.0.1:0")?);
+        client.connect(server.local_addr()?)?;
+        let answers = server.clone();
+        let serve = pool.recv_from(&server)?.for_each(async |message, from| {
+            if message.is_empty() {
+                return Err(io::Error::from(ErrorKind::Interrupted));
+            }
+            answers.send_to(message.split(), from).await.0.map(drop)
+        });
+        let mut serve = pin!(serve);
+        assert!(poll_once(&mut serve).is_pending());
+        block_on(ring, async {
+            for text in ["one", "two", "three"] {
+                client.send(text).await.0?;
+                let mut answer = pin!(client.recv(Vec::with_capacity(10)));
+                let (result, bytes) = std::future::poll_fn(|cx| {
+                    assert!(serve.as_mut().poll(cx).is_pending());
+                    answer.as_mut().poll(cx)
+                })
+                .await;
+                assert_eq!((result?, &bytes[..]), (text.len(), text.as_bytes()));
+            }
+            client.send("").await.0?;
+            assert_eq!(kind(serve.await), Some(ErrorKind::Interrupted), "an error of the handler ends it");
+            Test::Ok(())
+        })
+    })
+}
+
+#[test]
+fn unix_messages_come_with_the_name_of_their_sender() -> Test {
+    on_ring(|ring| {
+        let name = |what: &str| UnixAddress::from_abstract_name(format!("gk-pool-{}-{what}", std::process::id()));
+        // The longest there is, and a shorter one.
+        let long = name(&"x".repeat(107 - format!("gk-pool-{}-", std::process::id()).len()))?;
+        let server = UnixDatagram::bind_addr(ring, &name("server")?)?;
+        let short = name("client")?;
+        let (named, other, unnamed) = (StdUnix::bind_addr(&long)?, StdUnix::bind_addr(&short)?, StdUnix::unbound()?);
+        let mut messages = Pool::new(ring, 1)?.recv_from(&server)?;
+        block_on(ring, async {
+            for round in 0..40u8 {
+                let (named, address) = if round % 2 == 0 { (&named, &long) } else { (&other, &short) };
+                named.send_to_addr(&[round], &name("server")?)?;
+                unnamed.send_to_addr(&[], &name("server")?)?;
+                let (message, from) = messages.next().await?;
+                assert_eq!((&message[..], from.as_abstract_name()), (&[round][..], address.as_abstract_name()));
+                let (message, from) = messages.next().await?;
+                assert!(message.is_empty() && from.is_unnamed());
+            }
+            Test::Ok(())
+        })
+    })
+}
+
+#[test]
+fn messages_use_the_same_memory_again_unless_it_is_kept() -> Test {
+    let ring = build(&settings(4, HEAD + 100))?;
+    let server = UdpSocket::bind(&ring, "127.0.0.1:0")?;
+    let client = Std::bind("127.0.0.1:0")?;
+    let mut messages = Pool::new(&ring, 0)?.recv_from(&server)?;
+    let (mut places, mut kept) = (HashSet::new(), Vec::new());
+    block_on(&ring, async {
+        for round in 0..200u8 {
+            client.send_to(&[round; 100], server.local_addr()?)?;
+            let message = messages.next().await?.0;
+            assert_eq!(message, &[round; 100][..]);
+            if round < 100 {
+                places.insert(message.as_ptr());
+            } else if round % 9 == 0 {
+                kept.push((round, message.split()));
+            }
+        }
+        Test::Ok(())
+    })?;
+    assert!(places.len() <= 4, "{}", places.len());
+    assert!(kept.iter().all(|(round, message)| message == &[*round; 100][..]));
+    Ok(())
+}
+
+#[test]
+fn a_call_for_a_message_that_is_dropped_loses_none() -> Test {
+    for buffers in [1, 8] {
+        let ring = build(&settings(buffers, HEAD + 10))?;
+        let server = UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let client = Std::bind("127.0.0.1:0")?;
+        let mut messages = Pool::new(&ring, 0)?.recv_from(&server)?;
+        let mut got = Vec::new();
+        for round in 0..60u8 {
+            client.send_to(&[round], server.local_addr()?)?;
+            for _ in 0..round % 4 {
+                if let Poll::Ready(message) = poll_once(&mut pin!(messages.next())) {
+                    got.extend_from_slice(message?.0);
+                }
+                ring.submit()?;
+            }
+        }
+        while got.len() < 60 {
+            block_on(&ring, async { messages.next().await.map(|(message, _)| got.extend_from_slice(message)) })?;
+        }
+        assert_eq!(got, (0..60).collect::<Vec<u8>>());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_error_of_a_socket_for_messages_is_told_and_it_goes_on() -> Test {
+    on_ring(|ring| {
+        let pool = Pool::new(ring, 1)?;
+        let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0")?, Std::bind("127.0.0.1:0")?);
+        let gone = Std::bind("127.0.0.1:0")?.local_addr()?;
+        let mut messages = pool.recv_from(&server)?;
+        server.connect(gone)?;
+        assert!(poll_once(&mut pin!(messages.next())).is_pending());
+        block_on(ring, server.send("x")).0?;
+        assert_eq!(kind(block_on(ring, messages.next()).map(drop)), Some(ErrorKind::ConnectionRefused));
+        server.connect(client.local_addr()?)?;
+        client.send_to(b"word", server.local_addr()?)?;
+        assert_eq!(block_on(ring, messages.next())?.0, &b"word"[..]);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_buffer_without_room_for_a_message_is_refused() -> Test {
+    for (size, refused) in [(HEAD - 1, true), (HEAD, true), (HEAD + 1, false)] {
+        let ring = build(&settings(2, size))?;
+        let server = UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let messages = Pool::new(&ring, 0)?.recv_from(&server);
+        assert_eq!(kind(messages.map(drop)), refused.then_some(ErrorKind::InvalidInput), "{size}");
+    }
+    Ok(())
+}
+
+#[test]
+fn dropped_messages_give_everything_back() -> Test {
+    let ring = build(&settings(2, HEAD + 4))?;
+    let pool = Pool::new(&ring, 0)?;
+    let (here, there) = StdUnix::pair()?;
+    let server = UnixDatagram::from_std(&ring, here)?;
+    for _ in 0..5 {
+        let mut messages = pool.recv_from(&server)?;
+        assert!(poll_once(&mut pin!(messages.next())).is_pending());
+        for text in [&b"a"[..], b"", b"b"] {
+            there.send(text)?;
+        }
+        settle(&ring)?;
+        assert_eq!(block_on(&ring, messages.next())?.0, &b"a"[..]);
+        drop(messages);
+        settle(&ring)?;
+        // Some can be left in the socket.
+        server.set_nonblocking(true)?;
+        while block_on(&ring, server.recv(Vec::with_capacity(4))).0.is_ok() {}
+        server.set_nonblocking(false)?;
+    }
+    let Ok(_) = server.into_std() else { panic!("nothing is in flight") };
     Ok(())
 }

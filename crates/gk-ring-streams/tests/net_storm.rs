@@ -31,7 +31,7 @@ use gk_ring_contracts::buf::IoBufMut;
 use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{
-    Pool,
+    MESSAGE_HEAD, Pool,
     net::{TcpListener, TcpStream, UnixDatagram, UnixListener, UnixStream},
 };
 
@@ -93,6 +93,8 @@ struct Plan {
     always_limited: bool,
     /// The kernel refuses at times, so that an operation can be refused too.
     faults: bool,
+    /// The buffers of the pool have room for the messages.
+    messages: bool,
 }
 
 impl Plan {
@@ -203,23 +205,29 @@ macro_rules! direction {
 direction!(write_tcp, read_tcp, TcpStream);
 direction!(write_unix, read_unix, UnixStream);
 
-/// Numbered messages, more than the queue of the receiver holds.
+/// Whether an empty message follows this one.
+fn empty_follows(id: usize, number: usize) -> bool {
+    (id + number).is_multiple_of(5)
+}
+
+/// Numbered messages, some with an empty one behind, more than the queue of the receiver holds.
 async fn send_messages(plan: Plan, socket: UnixDatagram, to: UnixAddress, id: usize, count: usize) -> Test {
     let connected = plan.dice.roll(2) == 0;
     if connected {
         socket.connect_addr(&to)?;
     }
-    let mut next = 0;
+    let (mut next, mut empty) = (0, false);
     while next < count {
         socket.set_write_timeout(plan.limit())?;
-        let text = format!("{id} {next}").into_bytes();
+        let text = if empty { Vec::new() } else { format!("{id} {next}").into_bytes() };
         let len = text.len();
         let (result, back) = if connected { socket.send(text).await } else { socket.send_to_addr(text, &to).await };
         assert_eq!(back.len(), len);
         match result {
             Ok(n) => {
                 assert_eq!(n, len);
-                next += 1;
+                empty = !empty && empty_follows(id, next);
+                next += usize::from(!empty);
             }
             Err(error) if nothing_done(&error) => pause().await,
             Err(error) => return Err(error.into()),
@@ -228,19 +236,45 @@ async fn send_messages(plan: Plan, socket: UnixDatagram, to: UnixAddress, id: us
     Ok(())
 }
 
-async fn receive_messages(plan: Plan, socket: UnixDatagram, senders: usize, count: usize) -> Test {
+async fn receive_messages(plan: Plan, socket: UnixDatagram, pool: Pool, senders: usize, count: usize) -> Test {
     let mut next = vec![0; senders];
-    while next.iter().any(|next| *next < count) {
+    let mut empty = (0..senders).map(|id| (0..count).filter(|number| empty_follows(id, *number)).count()).sum::<usize>();
+    let mut check = |came: &[u8]| {
+        if came.is_empty() {
+            assert!(empty > 0, "an empty message that nobody sent");
+            empty -= 1;
+        } else {
+            let text = std::str::from_utf8(came)?;
+            let (id, number) = text.split_once(' ').ok_or_else(|| Failure::missing("the number of a message"))?;
+            let id: usize = id.parse()?;
+            assert_eq!(number.parse::<usize>()?, next[id], "of sender {id}");
+            next[id] += 1;
+        }
+        Test::Ok(empty > 0 || next.iter().any(|next| *next < count))
+    };
+    let mut more = true;
+    // From one entry to the end, as with a stream. Not if its buffers have no room for the messages.
+    if !plan.always_limited && plan.dice.roll(2) == 0 && plan.messages {
+        let mut messages = pool.recv_from(&socket)?;
+        while more {
+            match messages.next().await {
+                Ok((message, from)) => {
+                    assert!(from.is_unnamed());
+                    more = check(message)?;
+                }
+                Err(error) if nothing_done(&error) => pause().await,
+                Err(error) => return Err(error.into()),
+            }
+            if plan.dice.roll(20) == 0 {
+                pause().await;
+            }
+        }
+    }
+    while more {
         socket.set_read_timeout(plan.limit())?;
         let (result, came) = socket.recv(Vec::with_capacity(64)).await;
         match result {
-            Ok(_) => {
-                let text = std::str::from_utf8(&came)?;
-                let (id, number) = text.split_once(' ').ok_or_else(|| Failure::missing("the number of a message"))?;
-                let id: usize = id.parse()?;
-                assert_eq!(number.parse::<usize>()?, next[id], "of sender {id}");
-                next[id] += 1;
-            }
+            Ok(_) => more = check(&came)?,
             Err(error) if nothing_done(&error) => pause().await,
             Err(error) => return Err(error.into()),
         }
@@ -295,7 +329,11 @@ async fn change_ones_mind(plan: Plan, ring: Handle, pool: Pool, rounds: usize) -
         here.set_read_timeout(plan.limit())?;
         one.set_read_timeout(plan.limit())?;
         one.set_write_timeout(plan.limit())?;
-        let failed = match dice.roll(8) {
+        let failed = match dice.roll(9) {
+            7 if plan.messages => {
+                let mut messages = pool.recv_from(&one)?;
+                give_up(messages.next(), polls).await.and_then(|result| result.map(drop).err())
+            }
             0 => {
                 let client = std::os::unix::net::UnixStream::connect_addr(&place)?;
                 let accepted = give_up(unix.accept(), polls).await;
@@ -396,7 +434,8 @@ fn storm(seed: u64) -> Test {
     let ring: Scheduler = Scheduler::build(&settings, ())?;
     let slots = free_slots(&ring);
     let faults = dice.roll(3) == 0;
-    let plan = Plan { dice: dice.clone(), always_limited, faults };
+    let messages = settings.pool_buffer_size as usize >= MESSAGE_HEAD + 16;
+    let plan = Plan { dice: dice.clone(), always_limited, faults, messages };
     let pool = Pool::new(&ring, 3)?;
     let mut tasks: Vec<Task> = Vec::new();
     let mut spawn = |name: String, future: Pin<Box<dyn Future<Output = Test>>>| {
@@ -428,7 +467,7 @@ fn storm(seed: u64) -> Test {
     if senders > 0 {
         let to = UnixAddress::from_abstract_name(format!("gk-net-storm-{}-{seed}", std::process::id()))?;
         let receiver = UnixDatagram::bind_addr(&ring, &to)?;
-        spawn("receive messages".into(), Box::pin(receive_messages(plan.clone(), receiver, senders, count)));
+        spawn("receive messages".into(), Box::pin(receive_messages(plan.clone(), receiver, pool.clone(), senders, count)));
         for id in 0..senders {
             let sender = UnixDatagram::unbound(&ring)?;
             spawn(format!("send messages {id}"), Box::pin(send_messages(plan.clone(), sender, to.clone(), id, count)));

@@ -1,4 +1,4 @@
-//! A `TcpListener` with one entry for all its connections (`accept_multishot`). That it does what the listener of the standard library does:
+//! A `TcpListener` or `UnixListener` with one entry for all its connections (`accept_multishot`). That it does what the listener of the standard library does:
 //! `as_std.rs`.
 //!
 //! The setting `ACCEPT_SEEDS` in the environment runs the random test longer, as `AGENTS.md` of this crate says how, and `ACCEPT_FIRST=<seed>`
@@ -14,11 +14,21 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, ErrorKind, Read, Write},
     net::{Shutdown, TcpStream as Client},
-    os::fd::AsRawFd,
+    os::{
+        fd::AsRawFd,
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr as UnixAddress, UnixStream as UnixClient},
+    },
     pin::Pin,
     process::Command,
     rc::Rc,
-    sync::{Arc, atomic::Ordering::SeqCst},
+    sync::{
+        Arc,
+        atomic::{
+            AtomicU32,
+            Ordering::{Relaxed, SeqCst},
+        },
+    },
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -26,7 +36,7 @@ use std::{
 use common::*;
 use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
-use gk_ring_streams::net::{TcpListener, TcpStream};
+use gk_ring_streams::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use gk_ring_timers::timeout;
 
 const LONG: Duration = Duration::from_secs(5);
@@ -316,6 +326,118 @@ fn it_does_not_begin_while_others_wait_for_their_own() -> Test {
     Ok(())
 }
 
+/// A name that nobody else has.
+fn name() -> io::Result<UnixAddress> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    UnixAddress::from_abstract_name(format!("gk-accept-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)))
+}
+
+fn unix_client(listener: &UnixListener, number: u8) -> io::Result<UnixClient> {
+    let mut client = UnixClient::connect_addr(&listener.local_addr()?)?;
+    client.write_all(&[number])?;
+    Ok(client)
+}
+
+async fn unix_number(server: &UnixStream) -> Test<u8> {
+    let (result, bytes) = server.read(Vec::with_capacity(1)).await;
+    result?;
+    bytes.first().copied().ok_or_else(|| Failure::missing("a number"))
+}
+
+#[test]
+fn a_unix_listener_does_the_same() -> Test {
+    for multishot in [false, true] {
+        let ring = Scheduler::build(&settings().accept_multishot(multishot), Count::default())?;
+        let listener = UnixListener::bind_addr(&ring, &name()?)?;
+        let clients: Vec<_> = (0..6).map(|n| unix_client(&listener, n)).collect::<Result<_, _>>()?;
+        block_on(&ring, async {
+            assert_eq!(unix_number(&listener.accept().await?.0).await?, 0);
+            settle(&ring)?;
+            // One more for the read.
+            assert_eq!(ring.extension().0.get(), if multishot { 7 } else { 2 });
+            if !multishot {
+                return Ok(());
+            }
+            // One that took a connection and is dropped, and one that had none yet.
+            drop(Task::new(async {
+                listener.accept().await?;
+                std::future::pending::<io::Result<()>>().await
+            }));
+            let next = listener.incoming().next().await.ok_or_else(|| Failure::missing("a connection"))??;
+            assert_eq!(unix_number(&next).await?, 2);
+            for number in 3..6 {
+                assert_eq!(unix_number(&listener.accept().await?.0).await?, number);
+            }
+            drop(Task::new(listener.accept()));
+            let _late = unix_client(&listener, 6)?;
+            assert_eq!(unix_number(&listener.accept().await?.0).await?, 6);
+            Test::Ok(())
+        })?;
+        drop(clients);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_unix_peer_keeps_its_name_when_it_is_gone() -> Test {
+    let ring = Scheduler::build(&settings(), ())?;
+    let listener = UnixListener::bind_addr(&ring, &name()?)?;
+    drop(Task::new(listener.accept()));
+    // The standard library cannot name a client: so a socket for it.
+    let (own, mut raw) = (name()?, unix_client(&listener, 1)?);
+    // SAFETY: plain calls on a new socket, with an address of that length.
+    let named = unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        assert!(fd >= 0);
+        std::os::fd::FromRawFd::from_raw_fd(fd)
+    };
+    let named: std::os::fd::OwnedFd = named;
+    let bind = |address: &UnixAddress, call: unsafe extern "C" fn(i32, *const libc::sockaddr, u32) -> i32| {
+        // UNWRAP: does not panic. All addresses here are abstract, and an empty name would fail the call.
+        let text = address.as_abstract_name().unwrap_or_default();
+        // SAFETY: integers only.
+        let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        to.sun_family = libc::AF_UNIX as u16;
+        for (to, from) in to.sun_path[1..].iter_mut().zip(text) {
+            *to = *from as libc::c_char;
+        }
+        // SAFETY: an open socket and an address of that length.
+        unsafe { call(named.as_raw_fd(), (&raw const to).cast(), (3 + text.len()) as u32) }
+    };
+    assert_eq!((bind(&own, libc::bind), bind(&listener.local_addr()?, libc::connect)), (0, 0));
+    drop(named);
+    settle(&ring)?;
+    raw.write_all(b"x")?;
+    block_on(&ring, async {
+        assert!(listener.accept().await?.1.is_unnamed());
+        let (server, peer) = listener.accept().await?;
+        assert_eq!(peer.as_abstract_name(), own.as_abstract_name());
+        assert_eq!(server.read(Vec::with_capacity(1)).await.0?, 0);
+        Test::Ok(())
+    })
+}
+
+#[test]
+fn a_unix_listener_goes_back_and_closes_what_nobody_took() -> Test {
+    let ring = Scheduler::build(&settings(), ())?;
+    let listener = UnixListener::bind_addr(&ring, &name()?)?;
+    let mut clients = [unix_client(&listener, 0)?, unix_client(&listener, 1)?, unix_client(&listener, 2)?];
+    block_on(&ring, listener.accept())?;
+    settle(&ring)?;
+    let Err(listener) = listener.into_std() else { panic!("connections wait") };
+    settle(&ring)?;
+    let other = listener.try_clone()?;
+    drop(listener);
+    other.set_nonblocking(true)?;
+    assert_eq!(block_on(&ring, async { unix_number(&other.accept().await?.0).await })?, 1);
+    drop(other);
+    settle(&ring)?;
+    // Its byte was never read.
+    clients[2].set_read_timeout(Some(LONG))?;
+    assert_eq!(kind(clients[2].read(&mut [0])), Some(ErrorKind::ConnectionReset));
+    Ok(())
+}
+
 thread_local! {
     static RING: RefCell<Option<Rc<Scheduler>>> = const { RefCell::new(None) };
 }
@@ -456,9 +578,76 @@ fn open_files() -> io::Result<usize> {
     Ok(std::fs::read_dir("/proc/self/fd")?.count())
 }
 
+/// A kind of listener, for the random test.
+trait Kind: Clone + 'static {
+    type Stream;
+    type Client: AsRawFd;
+
+    fn listen(ring: &Handle) -> io::Result<Self>;
+    fn again(&self) -> io::Result<Self>;
+    fn client(&self, number: u32) -> io::Result<Self::Client>;
+    fn take(self) -> impl Future<Output = io::Result<Self::Stream>>;
+    /// The number that its client sent, whose address it has to have.
+    fn number(stream: &Self::Stream, clients: &[Self::Client]) -> impl Future<Output = Test<u32>>;
+}
+
+impl Kind for TcpListener {
+    type Stream = (TcpStream, std::net::SocketAddr);
+    type Client = Client;
+
+    fn listen(ring: &Handle) -> io::Result<Self> {
+        Self::bind(ring, "127.0.0.1:0")
+    }
+
+    fn again(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+
+    fn client(&self, number: u32) -> io::Result<Client> {
+        client(self, number)
+    }
+
+    async fn take(self) -> io::Result<Self::Stream> {
+        self.accept().await
+    }
+
+    async fn number((server, peer): &Self::Stream, clients: &[Client]) -> Test<u32> {
+        let number = number(server).await?;
+        assert_eq!((*peer, server.peer_addr()?), (clients[number as usize].local_addr()?, *peer));
+        Ok(number)
+    }
+}
+
+impl Kind for UnixListener {
+    type Stream = UnixStream;
+    type Client = UnixClient;
+
+    fn listen(ring: &Handle) -> io::Result<Self> {
+        Self::bind_addr(ring, &name()?)
+    }
+
+    fn again(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+
+    fn client(&self, number: u32) -> io::Result<UnixClient> {
+        unix_client(self, number as u8)
+    }
+
+    async fn take(self) -> io::Result<UnixStream> {
+        let (stream, peer) = self.accept().await?;
+        assert!(peer.is_unnamed());
+        Ok(stream)
+    }
+
+    async fn number(server: &UnixStream, _clients: &[UnixClient]) -> Test<u32> {
+        unix_number(server).await.map(u32::from)
+    }
+}
+
 /// Tasks that accept, give up and come again, with handles of their own, while connections come and the kernel refuses at times. Each connection
 /// is taken once.
-fn storm(seed: u64) -> Test {
+fn storm<L: Kind>(seed: u64) -> Test {
     const CONNECTIONS: u32 = 40;
     let dice = Dice(Rc::new(Cell::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)));
     let entries = 4 << dice.roll(3);
@@ -476,24 +665,25 @@ fn storm(seed: u64) -> Test {
         2 => settings.task_run(TaskRun::Cooperative),
         _ => settings,
     };
-    let (ring, listener) = listen(&settings)?;
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let listener = L::listen(&ring)?;
     // Without a free slot an accept can lose a connection as it is dropped, like every ordinary one.
     let (scarce, free) = (dice.roll(4) == 0, (settings.completions as usize).saturating_sub(2));
     let mut hours: Vec<_> = (0..if scarce { free + 1 } else { 0 }).map(|_| ring.start(Hour::new())).collect();
     faults::plant([0, 0, 3, 8][dice.roll(4)], seed);
-    let handles = [listener.clone(), listener.try_clone()?, listener];
+    let handles = [listener.clone(), listener.again()?, listener];
     let (mut tasks, mut clients, mut got) = (Vec::new(), Vec::new(), Vec::new());
     let start = Instant::now();
     while got.len() < CONNECTIONS as usize {
         assert!(start.elapsed() < LONG, "seed {seed}: {} of {}, {} wait, {settings:?}", got.len(), clients.len(), tasks.len());
         if clients.len() < CONNECTIONS as usize && dice.roll(2) == 0 {
             for _ in 0..=dice.roll(6).min(CONNECTIONS as usize - clients.len() - 1) {
-                clients.push(client(&handles[0], clients.len() as u32)?);
+                clients.push(handles[0].client(clients.len() as u32)?);
             }
         }
         if tasks.len() < 1 + dice.roll(4) {
             let handle = &handles[dice.roll(handles.len())];
-            tasks.push(Task { future: Box::pin(handle.accept()), flag: Arc::new(Flag(true.into())) });
+            tasks.push(Task { future: Box::pin(handle.clone().take()), flag: Arc::new(Flag(true.into())) });
         }
         if !scarce && dice.roll(4) == 0 {
             // Also one that was just woken.
@@ -507,8 +697,8 @@ fn storm(seed: u64) -> Test {
             // Now and then nobody runs for a while.
             if tasks[index].is_woken() && dice.roll(8) > 0 {
                 match tasks[index].poll() {
-                    Poll::Ready(Ok((server, peer))) => {
-                        got.push((server, peer));
+                    Poll::Ready(Ok(server)) => {
+                        got.push(server);
                         drop(tasks.swap_remove(index));
                         continue;
                     }
@@ -532,17 +722,15 @@ fn storm(seed: u64) -> Test {
     faults::plant(0, 0);
     // Their slots are for the reads.
     drop(hours);
-    let mut ports: Vec<_> = got.iter().map(|(_, peer)| peer.port()).collect();
-    let mut expected = clients.iter().map(|client| client.local_addr().map(|address| address.port())).collect::<Result<Vec<_>, _>>()?;
-    ports.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(ports, expected, "seed {seed}");
-    for (server, _) in &got {
-        assert_eq!(
-            server.peer_addr()?.port(),
-            block_on(&ring, async { number(server).await.map(|n| clients[n as usize].local_addr()) })??.port()
-        );
-    }
+    let mut numbers = block_on(&ring, async {
+        let mut numbers = Vec::new();
+        for server in &got {
+            numbers.push(L::number(server, &clients).await?);
+        }
+        Test::Ok(numbers)
+    })?;
+    numbers.sort_unstable();
+    assert_eq!(numbers, (0..CONNECTIONS).collect::<Vec<_>>(), "seed {seed}");
     drop(tasks);
     // Closed at once, without a port that is kept for a minute.
     for client in &clients {
@@ -570,7 +758,7 @@ fn every_connection_is_taken_once() -> Test {
     let (first, count) = (asked("ACCEPT_FIRST", 1), asked("ACCEPT_SEEDS", 60));
     let before = open_files()?;
     for seed in first..first + count {
-        storm(seed)?;
+        if seed % 2 == 0 { storm::<UnixListener>(seed) } else { storm::<TcpListener>(seed) }?;
     }
     assert_eq!(open_files()?, before, "files that were not closed");
     Ok(())

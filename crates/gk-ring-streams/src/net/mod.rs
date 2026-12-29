@@ -48,21 +48,23 @@
 //!
 //! # As a stream of chunks
 //!
-//! [`Pool::recv`](crate::Pool::recv) takes each of these sockets, and then receives into buffers it shares: the way for many connections.
-//! It does not look at the time limit or the non-blocking mode.
+//! [`Pool::recv`](crate::Pool::recv) takes each of these sockets, and then receives into buffers it shares, with one entry for all that comes:
+//! the way for many connections. [`Pool::recv_from`](crate::Pool::recv_from) does the same for the messages of a [`UdpSocket`] or a
+//! [`UnixDatagram`] and tells who sent each: the way for a server. The receives of the sockets themselves take one entry each, as the buffer
+//! comes with the call. A pool does not look at the time limit or the non-blocking mode.
 //!
 //! # One entry for all connections
 //!
-//! With the setting [`accept_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_multishot) a [`TcpListener`] accepts with
-//! one entry of the ring for all its connections. Its methods are the same. What is different:
+//! With the setting [`accept_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_multishot) a [`TcpListener`] or
+//! [`UnixListener`] accepts with one entry of the ring for all its connections. Its methods are the same. What is different:
 //!
 //! - It begins with the first `accept` and goes on by itself: up to
 //!   [`accept_ahead`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_ahead) connections wait here for a task that takes them. So
 //!   take them all with this listener. One that shares its port with other threads or processes keeps what it has accepted from them.
 //! - Nothing is lost by dropping a future of `accept`, or by its time limit: the connection waits for the next one. Those that nobody took are
 //!   closed with the listener.
-//! - The kernel does not tell the address of the peer, so [`accept`](TcpListener::accept) asks for it with a system call, and passes over a
-//!   connection that its peer has already reset, which has none any more. [`incoming`](TcpListener::incoming) spares that.
+//! - The kernel does not tell the address of the peer, so [`accept`](TcpListener::accept) asks for it with a system call, which
+//!   [`incoming`](TcpListener::incoming) spares. A TCP connection that its peer has already reset has none any more, and is passed over.
 
 mod accept;
 mod tcp;
@@ -75,6 +77,7 @@ use std::{
     future::poll_fn,
     io,
     mem::{self, ManuallyDrop},
+    net::SocketAddr,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     pin::Pin,
     rc::Rc,
@@ -358,7 +361,7 @@ impl<S: AsRawFd + 'static> Socket<S> {
 
 /// For no address at all.
 fn no_address() -> io::Error {
-    match std::net::TcpStream::connect(&[][..] as &[std::net::SocketAddr]) {
+    match std::net::TcpStream::connect(&[][..] as &[SocketAddr]) {
         Err(error) => error,
         Ok(_) => RingError::InvalidArgument.into(),
     }
@@ -409,6 +412,23 @@ unsafe impl<S: AsRawFd + 'static> Operation for Room<S> {
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
         result.map(drop)
     }
+}
+
+/// The address of a peer over IP.
+fn ip(address: Address) -> io::Result<SocketAddr> {
+    match address {
+        Address::Ip(address) => Ok(address),
+        _ => Err(RingError::InvalidArgument.into()),
+    }
+}
+
+/// A socket for messages, each from an address of its own: [`UdpSocket`] and [`UnixDatagram`]. For [`Pool::recv_from`](crate::Pool::recv_from).
+pub trait MessageSocket: AsTarget + Clone {
+    /// Where a message comes from, as the methods of the socket tell it.
+    type Address;
+
+    /// The address that the kernel told. An error if it is none of this kind of socket.
+    fn address(from: Address) -> io::Result<Self::Address>;
 }
 
 /// Whether an operation was stopped, and why.
@@ -550,6 +570,33 @@ macro_rules! socket {
     };
 }
 
+/// As `plain`, for a listener.
+macro_rules! listener {
+    ($name:ident, $std:ty) => {
+        impl $name {
+            /// Take over a socket of the standard library.
+            pub fn from_std(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<Self> {
+                $crate::net::Socket::adopt(ring, $crate::net::accept::Listening::new(ring, socket)).map(Self)
+            }
+
+            /// The socket of the standard library, or this handle again if it is not the only one: another holder, or an operation in
+            /// flight, still needs it.
+            ///
+            /// With `accept_multishot` it also comes back while that entry runs, which this stops, and while connections wait that it
+            /// accepted. So drive the ring, take those with [`accept`](Self::accept) in non-blocking mode, and try again.
+            pub fn into_std(self) -> Result<$std, Self> {
+                self.0.into_listener().map_err(Self)
+            }
+
+            /// Another file descriptor for the same socket, as in the standard library. They share its time limits and modes, and what
+            /// `accept_multishot` accepted. For another handle [`Clone`] is enough, and costs no system call.
+            pub fn try_clone(&self) -> std::io::Result<Self> {
+                self.0.try_clone().map(Self)
+            }
+        }
+    };
+}
+
 /// What all but the listeners have: limits of time.
 macro_rules! limited {
     ($name:ident, $std:ty, $address:ty) => {
@@ -628,7 +675,7 @@ macro_rules! stream {
     };
 }
 
-use {as_std, limited, plain, socket, stream};
+use {as_std, limited, listener, plain, socket, stream};
 
 #[cfg(test)]
 mod tests {
