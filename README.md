@@ -55,12 +55,15 @@ gk-ring-contracts = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-contra
 # For sockets, BytesMut and streams:
 gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
 gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
-bytes = "1"
+bytes = ">=1.9"
 # For sleep and timeout:
 gk-ring-timers = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-timers" }
 # For operations of your own, whose entries are of this crate:
-io-uring = "0.7.17"
+io-uring = ">=0.7.17"
 ```
+
+These versions are minimums, and `cargo update` takes the newest. Ask for `bytes` and `io-uring` as here: their types go from your code to these crates, so
+both have to use the same version. `cargo tree -d` lists a crate that is there twice. `libc` stays with its stable versions (0.2.160 or newer).
 
 `gk-ring-core` has the features `fs` and `net`, both on by default.
 

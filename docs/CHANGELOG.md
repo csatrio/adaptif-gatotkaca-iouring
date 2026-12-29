@@ -68,6 +68,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `Op::set_aside` with `WhileAside`: an operation that nobody waits for at the moment gives its slot back once the kernel is done (Q55).
 - `Missed`, which `WorkQueue::cancel_later` and `Reaped::Cancel` carry now: whether a cancel missed its target before.
 - `connect` is limited by the `send_timeout` of its options (Q56).
+- Dependencies have a minimum and no upper limit: `bytes` 1.9, `io-uring` 0.7.17. `libc` is any stable version from 0.2.160 on (Q57).
 
 ### Fixed
 - Found by a bug hunt on the scheduler and the sockets, each in `GOTCHAS.md`: streams that give up waiting, and files that are read ahead, could take every

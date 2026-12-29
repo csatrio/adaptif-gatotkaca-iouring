@@ -18,6 +18,7 @@ check: check-shell
     cargo fmt --all -- --check -l
     @[[ "$(cargo tree -q -p gk-ring-contracts -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-ring-contracts has a dependency (docs/QA.md Q20)"; exit 1; }
     @[[ "$(cargo tree -q -p gk-timer-wheel -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-timer-wheel has a dependency (docs/QA.md Q45)"; exit 1; }
+    @! cargo tree -q --workspace -e all --target all --prefix none | grep -E '^libc v[^ ]*-' || { echo "libc is not a stable version (docs/QA.md Q57)"; exit 1; }
     scripts/check_unwrap.sh
     scripts/check_option.sh
     @! grep -rnE '^[^/"]*\b(loop|while)\b' crates/gk-ring-core/src --include='*.rs' || { echo "gk-ring-core does each step once: trying again is for gk-ring-scheduler (docs/QA.md Q26)"; exit 1; }

@@ -19,10 +19,11 @@ gk-ring-streams = { path = "crates/gk-ring-streams" }
 gk-ring-timers = { path = "crates/gk-ring-timers" }
 gk-ring-utils = { path = "crates/gk-ring-utils" }
 gk-timer-wheel = { path = "crates/gk-timer-wheel" }
-# Any 1.x, so that it is the same crate as that of the callers: its types are what `gk-ring-bytes` is about.
-bytes = "1"
-io-uring = "0.7.17"
-libc = "0.2"
+# A minimum each, the oldest with which everything builds and the tests pass, and nothing newer is shut out (docs/QA.md Q57).
+bytes = ">=1.9"
+io-uring = ">=0.7.17"
+# Stable versions only, which are those of 0.2: 1.0 is an alpha, with which this does not build.
+libc = "0.2.160"
 
 # Lint levels live here; the gate denies warnings. Each crate takes them with `lints.workspace = true`.
 [workspace.lints.rust]

@@ -188,6 +188,8 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
 - No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be
   another is a field of `GkRingBuilder`, with its default there only and a test in `gk-ring-scheduler/tests/settings.rs`.
   A constant stays in the code if another value would be wrong, and its comment says why.
+- A dependency has a minimum version and no upper limit, `>=` (Q57, the user's rule), and `libc` is always a stable one: `just check` refuses another. Code that needs a
+  newer version raises the minimum. Whether an older one does: `cargo update -p <crate> --precise <version>` in a copy, and the tests.
 - An error that the crates make themselves is a variant of `RingError` in `gk-ring-contracts/src/errors/`, for all crates (Q29,
   the user's rule). It becomes an `io::Error` without the heap, and only where it is handed to the caller: inside, a function
   returns `RingError`. What is only known when it happens stays as it comes: the errno of the kernel, `last_os_error`. `just

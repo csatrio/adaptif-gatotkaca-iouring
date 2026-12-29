@@ -13,4 +13,6 @@
   user: the parameter `nvme.poll_queues` of the kernel and a restart. `just test-watch asks_the_device` then checks the real read.
 - A shutdown while an entry with `IO_DRAIN` waits (GOTCHAS.md): `IORING_REGISTER_SYNC_CANCEL` cancels without an entry and would get
   through. Waits on a caller that needs the flag.
+- `libc` 1.0 (Q57): `epoll_event` in `gk-ring-timers` has other fields there, and what fails behind that was not seen. Waits on its stable release, and on
+  `io-uring` using it.
 - Compare speed with the source on real traffic, then decide on its tuning (PARITY.md P23): waits on the user.

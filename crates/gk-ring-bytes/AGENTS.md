@@ -1,14 +1,14 @@
 # AGENTS.md: `gk-ring-bytes`
 
 Scope: `crates/gk-ring-bytes/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decision: `docs/QA.md` Q13.
+Decisions: `docs/QA.md` Q13 and Q57.
 
 ## What the crate is
 The buffer traits of `gk-ring-contracts`, implemented for `bytes::Bytes` and `bytes::BytesMut`: the one shared adapter, so that
 no two crates of a program implement them and the compiler has to ask which. It has nothing to call: all is in `src/lib.rs`.
 
 ## Dependencies
-`gk-ring-contracts` and `bytes = "1"`, without a narrower version: it must be the same crate as that of the callers. The
+`gk-ring-contracts` and `bytes`, with a minimum and no upper limit (Q57): it must be the same crate as that of the callers. The
 core and the scheduler are only for the tests.
 
 ## Rules
