@@ -7,7 +7,7 @@ mod steps;
 mod wait;
 
 pub use self::{
-    item::{Abandoned, Reaped, Work},
+    item::{Abandoned, Missed, Reaped, Work},
     line::{Idle, Place},
     queue::WorkQueue,
     steps::{Backlog, Steps},

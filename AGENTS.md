@@ -147,7 +147,10 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: a sleep for several completions | Does one timer, one time limit or one cancel end a sleep that waits for more (`Wait`)? |
 | Found: a multishot entry between two results | Is it found there by a cancel? Does the test ask only once, or does it hide a miss by asking again? |
 | Found: what an entry took ahead | Who else would the kernel have told: `take_error`, `into_std`, a task that is gone? Does a call that begins after the ring was closed end? |
-| Found: a slot kept without a need | Who holds a slot while no task waits for it? With as many of them as slots, does everybody else go on? |
+| Found: a slot kept without a need | Who holds a slot while no task waits for it? With as many of them as slots, does everybody else go on? Also what is done, but not polled: after a future was given up, and what is started ahead. |
+| Found: one state for several | Does one clock, flag or list stand for many (`cancel_retry`)? Does the second have to wait for the first? |
+| Found: a panic in a hook between two steps | What was taken off a list, and not done yet? What was only to be noted after the call? |
+| Found: a call with nothing in it | No room, no bytes, no address: does it end as the standard library does, or wait? |
 | Found: the kernel tries again | What is left of a request that had to wait: its data, its place in the buffer? Compare the contents, not only the count. |
 
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.

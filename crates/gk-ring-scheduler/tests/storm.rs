@@ -42,7 +42,7 @@ use gk_ring_contracts::{
 };
 use gk_ring_core::{
     advanced::{chain, poll_multi, quiet_chain},
-    ring::{Close, Handle, Op, Operation, SharedFd, Token},
+    ring::{Close, Handle, Op, Operation, SharedFd, Token, WhileAside},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
 use gk_ring_timers::{Deadline, Sleep, sleep};
@@ -185,6 +185,18 @@ impl Completions for Owner {
     }
 }
 
+/// An owner whose entries were not started, for an error or a panic: it never hears of anything, and was dropped.
+struct Unheard<'a>(&'a World, bool);
+
+impl Drop for Unheard<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            let (ended, dropped) = self.0.owners.get();
+            self.0.owners.set((ended - 1, dropped));
+        }
+    }
+}
+
 /// Uses the ring wherever the scheduler calls it, except where that is not allowed.
 struct Meddler;
 
@@ -202,6 +214,13 @@ impl Meddler {
 impl Extension for Meddler {
     fn before_enter(&self, _ring: &Handle) {
         self.meddle();
+    }
+
+    /// Nothing may be started here.
+    fn publish(&self) {
+        if let Some(world) = WORLD.with_borrow(Clone::clone) {
+            world.panic();
+        }
     }
 
     fn before_sleep(&self, _ring: &Handle) -> bool {
@@ -270,8 +289,12 @@ impl World {
     fn meddle(self: &Rc<Self>) {
         if self.depth.get() < 2 && self.dice.roll(3) == 0 {
             self.depth.set(self.depth.get() + 1);
-            self.step();
+            // It can panic, as making room calls the extension, and is as deep as before then too.
+            let ended = catch_unwind(AssertUnwindSafe(|| self.step()));
             self.depth.set(self.depth.get() - 1);
+            if let Err(panic) = ended {
+                resume_unwind(panic);
+            }
         }
     }
 
@@ -301,7 +324,8 @@ impl World {
     }
 
     fn step(self: &Rc<Self>) {
-        match self.dice.roll(15) {
+        match self.dice.roll(17) {
+            15 | 16 => self.leave_one(),
             13 => self.sleep(),
             14 => self.move_one(),
             0..=2 => self.start(),
@@ -367,6 +391,7 @@ impl World {
         let (ended, dropped) = self.owners.get();
         self.owners.set((ended + 1, dropped + 1));
         let owner = Rc::new(Owner { world: self.clone(), ended: Cell::new(false) });
+        let mut unheard = Unheard(self, true);
         let readable = Target::Fd(self.pipes[0].0.as_raw_fd());
         // SAFETY: the time is static, and the files are open as long as the world.
         let started = unsafe {
@@ -381,10 +406,9 @@ impl World {
                 _ => self.ring.start_entries([hour()], Ends::Each, owner),
             }
         };
-        match started {
-            Ok(token) => self.tokens.borrow_mut().push(token),
-            // It never hears of anything, and was dropped.
-            Err(_) => self.owners.set((self.owners.get().0 - 1, self.owners.get().1)),
+        if let Ok(token) = started {
+            unheard.1 = false;
+            self.tokens.borrow_mut().push(token);
         }
     }
 
@@ -402,6 +426,28 @@ impl World {
         if let Some(task) = self.take_task() {
             self.poll(task);
         }
+    }
+
+    /// Set an operation aside, or stop it. Its task is to look at it once more, some time.
+    fn leave_one(&self) {
+        let Some(mut task) = self.take_task() else { return };
+        let meanwhile = [WhileAside::GoesOn, WhileAside::MayStop][self.dice.roll(2)];
+        let stop = self.dice.roll(4) == 0;
+        macro_rules! leave {
+            ($op:expr) => {
+                if stop { $op.cancel() } else { $op.set_aside(meanwhile) }
+            };
+        }
+        match &mut task.op {
+            Any::Sleep(_) => {}
+            Any::Accept(op) => leave!(op),
+            Any::Close(op) => op.set_aside(meanwhile),
+            Any::Read(op, _) => leave!(op),
+            Any::Hour(op) => leave!(op),
+            Any::Nop(op) => leave!(op),
+        }
+        task.flag.0.store(true, SeqCst);
+        self.tasks.borrow_mut().push(task);
     }
 
     /// Poll a task that can have been woken or not. It goes back if it waits.
@@ -532,7 +578,7 @@ fn storm(seed: u64) -> Test {
             // A full queue is no error here: it is what some of the settings ask for.
             0 => planned(|| drop(ring.submit())),
             1 => planned(|| drop(ring.park_timeout(Duration::from_micros(world.dice.roll(200) as u64)))),
-            _ => world.step(),
+            _ => planned(|| world.step()),
         }
     }
     world.check_the_freed();

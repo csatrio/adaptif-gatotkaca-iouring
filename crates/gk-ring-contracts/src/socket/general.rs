@@ -32,7 +32,7 @@ options! {
     /// How long a receive waits. `Duration::MAX` is no limit, and zero is refused, as in the standard library. Not used by io_uring: see the
     /// [module](super#with-a-ring).
     recv_timeout(time: Duration) => SOL_SOCKET, SO_RCVTIMEO_NEW = 66, limit(time);
-    /// How long a send waits, like [`recv_timeout`](Self::recv_timeout).
+    /// How long a send waits, like [`recv_timeout`](Self::recv_timeout), and a connect if it is set before.
     send_timeout(time: Duration) => SOL_SOCKET, SO_SNDTIMEO_NEW = 67, limit(time);
     /// What closing does with bytes that are still to be sent.
     linger(linger: Linger) => SOL_SOCKET, SO_LINGER = 13, match linger {

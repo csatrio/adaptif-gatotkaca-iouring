@@ -27,7 +27,7 @@ Nothing of them is re-exported (Q52): `just check` refuses it. A crate that name
 `io-uring` itself; `with_target!` names both by their crate.
 
 ## Layout
-- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `slots.rs`, `uring.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
+- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `aside.rs`, `slots.rs`, `uring.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
 - `src/advanced/`: the hooks for advanced features. `build.rs`: which of them exist.
 - A new operation goes in `fs` or `net` if it is basic (Q3, Q4); an advanced feature gets a crate of its own on the hooks.
 - A new hook in `advanced` has `#[cfg(kernel = "<version>")]` (Q33), with a version of the list in `build.rs`, a line in the table of its

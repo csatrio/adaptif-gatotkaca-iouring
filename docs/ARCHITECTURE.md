@@ -28,6 +28,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-contracts/src/socket/` | `SocketOptions`: options of sockets and the call that sets them. `options.rs` the list, `general.rs`, `ip.rs`, `tcp.rs`, `udp.rs` and `unix.rs` a table each, `value.rs` how values are written, `sys.rs` the call |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
+| `gk-ring-core/src/ring/aside.rs` | an operation whose result nobody waits for at the moment (`Op::set_aside`) |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
 | `gk-ring-core/src/ring/uring.rs` | the ring of `io-uring` with its one `Submitter`, which knows the registered descriptor |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
@@ -78,9 +79,10 @@ the result and flags, whether there is a result yet, and what a cancel needs to 
 | State | Means | Next |
 |---|---|---|
 | `Free` | not in use; names the next free slot | `Started`, `Owned`, `Inbox` |
-| `Started` | an operation in flight whose future was not polled yet | `Waiting`, `Done`, `Dropped` |
-| `Waiting` | the same, with the waker of its task | `Done`, `Dropped` |
+| `Started` | an operation in flight whose future was not polled yet | `Waiting`, `Done`, `Aside`, `Dropped` |
+| `Waiting` | the same, with the waker of its task | `Done`, `Aside`, `Dropped` |
 | `Done` | the last completion came; the future has not looked yet | `Free` |
+| `Aside` | in flight, and nobody waits for it at the moment; holds the owner that has the operation | `Started`, `Free` |
 | `Dropped` | in flight, but the future is gone; holds its data | `Free` |
 | `Owned` | entries of `start_entries`, with their owner | `Free` |
 | `Inbox` | an address for messages, with its owner | `Free` |
@@ -114,6 +116,10 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 - An entry is not started while operations wait in line (`Handle::has_waiting`): the call goes on as an ordinary operation, behind them.
 - A slot is in use until the future returned its result. A task that starts more operations than there are slots and waits for one of
   the last before it polls the first waits for ever.
+- What goes on while its task does something else is set aside (`Op::set_aside`, `aside.rs`, QA.md Q55): the operation moves to an owner that the slot and
+  the future share, and the last completion frees the slot, whether anybody asks or not. The result waits there. Polled again before that, it goes
+  back to the future. With `WhileAside::MayStop` it also offers its slot as an idle multishot entry does. The streams of a `Pool` set an ordinary
+  receive aside when their `next` is given up, and `read_file` the read ahead.
 
 ## Cancelling
 
@@ -123,7 +129,9 @@ until then its slot keeps what the kernel uses.
 A cancel can miss: between two entries of a chain the kernel has nothing under the id, nor while a multishot timeout goes off. So each cancel
 has the id in its `user_data`, with bit 63, and `Slots::complete` looks at the answer. `ENOENT` for something still in flight is handed to the scheduler, as is
 a cancel for a dropped operation that found no room (QA.md Q39). `cancels.rs` keeps these ids. The scheduler asks again at the next `submit`
-or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. `tests/storm.rs` does all of this at random.
+or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. The core tells whether that target was missed before (`Missed`), so that
+the pause is only for that one: another, and one that the kernel was not asked for at all, does not wait for it. An id stays with the scheduler until the
+kernel is asked, also if a hook panics while room is made. `tests/storm.rs` does all of this at random.
 
 ## Timers
 

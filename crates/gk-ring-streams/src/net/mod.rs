@@ -269,7 +269,7 @@ impl<S: AsRawFd + 'static> Socket<S> {
         mut buf: B,
         start: impl Fn(&Handle, B, i32) -> Op<O>,
     ) -> BufResult<usize, B> {
-        let (ring, end) = (&self.0.ring, Deadline::after(self.0.modes.write_limit.get()));
+        let (ring, end) = (&self.0.ring, self.write_end());
         let mut looked = false;
         loop {
             let (result, back) = start(ring, buf, libc::MSG_DONTWAIT).await;
@@ -308,7 +308,13 @@ impl<S: AsRawFd + 'static> Socket<S> {
         self.run_until(end, flags, |ring, flags| net::recv_from(ring, self, buf, flags)).await
     }
 
-    async fn recv_vectored<B: IoBufMut<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
+    /// Without any room it is over at once, as `readv(2)` is, whatever the socket has to tell. The kernel would wait for something to come.
+    async fn recv_vectored<B: IoBufMut<By>, By: 'static>(&self, mut bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
+        if bufs.iter_mut().take(MOST_PIECES).all(|buf| buf.bytes_total() == 0) {
+            // SAFETY: that no byte is initialized is true of any memory.
+            bufs.iter_mut().for_each(|buf| unsafe { buf.set_init(0) });
+            return (Ok(0), bufs);
+        }
         self.run(&self.0.modes.read_limit, 0, |ring, flags| net::recv_vectored(ring, self, bufs, flags)).await
     }
 
@@ -324,13 +330,28 @@ impl<S: AsRawFd + 'static> Socket<S> {
         self.send_message(buf, |ring, buf, flags| net::send_to(ring, self, buf, address.clone(), flags)).await
     }
 
+    /// Without any bytes it is over at once, as `writev(2)` is, also if nothing can be sent any more.
     async fn send_vectored<B: IoBuf<By>, By: 'static>(&self, bufs: Vec<B>, flags: i32) -> BufResult<usize, Vec<B>> {
+        if bufs.iter().take(MOST_PIECES).all(|buf| buf.bytes_init() == 0) {
+            return (Ok(0), bufs);
+        }
         self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
     }
 
     /// Until when a receive or an accept that begins now waits.
     fn read_end(&self) -> Deadline {
         Deadline::after(self.0.modes.read_limit.get())
+    }
+
+    /// Until when a send or a connect that begins now waits.
+    fn write_end(&self) -> Deadline {
+        Deadline::after(self.0.modes.write_limit.get())
+    }
+
+    /// Connect, and wait for it until `end`: the kernel limits `connect(2)` as it does a send.
+    async fn connect(&self, end: Deadline, address: impl Into<Address>) -> io::Result<()> {
+        let (result, stopped) = within(&self.0.ring, end, RingError::WouldBlock, |ring| net::connect(ring, self, address)).await;
+        stopped.tell(result)
     }
 
     /// Accept a connection, as the type `T` of the standard library, and wait for it until `end`.
@@ -349,6 +370,9 @@ impl<S: AsRawFd + 'static> Socket<S> {
         }
     }
 }
+
+/// How many buffers the kernel looks at.
+const MOST_PIECES: usize = libc::UIO_MAXIOV as usize;
 
 /// The flag that makes a write what it is with `write(2)`, which waits until all is taken: io_uring would tell at once what fitted.
 const WHOLE: i32 = libc::MSG_WAITALL;

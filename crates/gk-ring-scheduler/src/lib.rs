@@ -62,7 +62,7 @@ pub use gk_ring_contracts::builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun};
 use gk_ring_contracts::{
     errors::RingError,
     timer::Timers,
-    work::{Idle, Place, Reaped, Steps, Wait, Work, WorkQueue},
+    work::{Idle, Missed, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Handle, Ring};
 use idle::Offers;
@@ -101,8 +101,8 @@ impl<X: Extension> WorkQueue for Pending<X> {
         self.early.set(true);
     }
 
-    fn cancel_later(&self, id: u64) {
-        self.cancels.add(id);
+    fn cancel_later(&self, id: u64, missed: Missed) {
+        self.cancels.add(id, missed);
     }
 
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
@@ -373,7 +373,7 @@ impl<X: Extension> Scheduler<X> {
             match self.ring.reap_one() {
                 Reaped::Work(work) => self.run(work),
                 Reaped::Nothing => {}
-                Reaped::Cancel(id) => self.pending.cancels.add(id),
+                Reaped::Cancel(id, missed) => self.pending.cancels.add(id, missed),
                 Reaped::Empty => break,
             }
             done += 1;
@@ -408,18 +408,21 @@ impl<X: Extension> Scheduler<X> {
 
     #[cold]
     fn cancel_what_is_left(&self) -> Duration {
-        let (cancels, every) = (&self.pending.cancels, self.ring.settings().cancel_retry);
-        let left = cancels.due_in(every);
+        let (cancels, settings) = (&self.pending.cancels, self.ring.settings());
+        let left = cancels.due_in(settings.cancel_retry);
         if !left.is_zero() {
             return left;
         }
-        for id in cancels.take() {
+        let mut due = cancels.take(settings.cancel_retry);
+        while let Some(id) = due.next() {
             if self.ring.cancel_again(id).is_err() {
-                // There is still no room.
-                cancels.add(id);
+                // There is still no room. The next enter makes some, unless the kernel refuses that.
+                return settings.shutdown_poll.min(settings.cancel_retry);
             }
+            due.done();
         }
-        if cancels.any() { every } else { Duration::MAX }
+        drop(due);
+        cancels.due_in(settings.cancel_retry)
     }
 
     /// Wake as many operations that wait for a slot as there are free slots, and have idle entries stopped for the others. Whether there was one

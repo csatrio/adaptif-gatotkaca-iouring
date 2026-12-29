@@ -24,7 +24,7 @@ use gk_ring_core::{
     advanced::{BufRingMemory, BufRingUse, read_multi, recv_msg_multi, recv_multi, register_buf_ring, unregister_buf_ring},
     fs,
     net::{self, Address},
-    ring::{Handle, Op, Token},
+    ring::{Handle, Op, Token, WhileAside},
 };
 use io_uring::{cqueue, squeue::Entry, types::RecvMsgOut};
 
@@ -338,6 +338,12 @@ struct Waits<'a, F: AsTarget + Clone>(&'a mut Receiver<F>);
 
 impl<F: AsTarget + Clone> Drop for Waits<'_, F> {
     fn drop(&mut self) {
+        match &mut self.0.once {
+            Once::None => {}
+            Once::Read(op) => op.set_aside(WhileAside::MayStop),
+            Once::Recv(op) => op.set_aside(WhileAside::MayStop),
+            Once::RecvFrom(op) => op.set_aside(WhileAside::MayStop),
+        }
         let feed = &self.0.feed;
         {
             let mut state = feed.state.borrow_mut();
@@ -431,6 +437,11 @@ impl<F: AsTarget + Clone> Receiver<F> {
                 }
             };
             self.once = Once::None;
+            if matches!(&result, Err(error) if [Some(libc::ECANCELED), Some(libc::EINTR)].contains(&error.raw_os_error())) {
+                // It was stopped while nobody waited for it, for another that waits for a slot. Or by the end of the ring, which the next start tells.
+                self.spare = buf.into_inner();
+                continue;
+            }
             let came = result? > 0 || messages;
             if came {
                 self.chunk = buf.into_inner();

@@ -28,6 +28,7 @@ use gk_ring_streams::{
     BytesMut, Pool,
     net::{TcpListener, TcpStream, UdpSocket, UnixDatagram, UnixListener, UnixStream},
 };
+use gk_ring_timers::timeout;
 
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -481,5 +482,22 @@ fn the_limits_of_a_listener_hold_for_it_and_its_connections() -> Test {
             }
             Test::Ok(())
         })?
+    })
+}
+
+/// As with the standard library: there is nothing to wait for, whatever comes or not.
+#[test]
+fn vectored_calls_without_room_or_bytes_are_over_at_once() -> Test {
+    on_ring(|ring| {
+        let (one, _other) = UnixStream::pair(ring)?;
+        one.shutdown(Shutdown::Write)?;
+        // The kernel looks at 1024 buffers. Those behind them are emptied too, as after every read.
+        let mut bufs = vec![Vec::new(); 1024];
+        bufs.push(b"old".to_vec());
+        let (result, bufs) = block_on(ring, timeout(&**ring, ms(2000), one.read_vectored(bufs)))?;
+        assert_eq!((result?, bufs.len(), bufs.concat().len()), (0, 1025, 0));
+        let (result, _) = block_on(ring, timeout(&**ring, ms(2000), one.write_vectored(vec![Vec::new(); 3])))?;
+        assert_eq!(result?, 0);
+        Ok(())
     })
 }

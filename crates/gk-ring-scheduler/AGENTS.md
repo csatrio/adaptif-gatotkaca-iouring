@@ -27,7 +27,8 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - An entry that was asked to stop counts in `Offers` until its owner withdraws it, which it does at its last completion: so no more are stopped than
   slots are missing. The owner is asked while nothing is borrowed.
 - `park` does not sleep while there is work, nor when it woke one that waits or asked an entry to stop. Every hook that can start or drop something is called before that is looked at.
-- What is in `Cancels` limits every sleep, in `park` and in the shutdown, and is asked for in every path that submits.
+- What is in `Cancels` limits every sleep, in `park` and in the shutdown, and is asked for in every path that submits. An id leaves it only once the kernel
+  was asked, also after a panic (`Due`). Only one that was missed again and again waits for `cancel_retry`.
 - The next timer ends every sleep of `park`: the kernel was told of it (`Told::At`), or the sleep is limited, as it always is with a `Wait` for several completions. Told is what the kernel took, not what is queued: `entered` comes directly behind every enter of `park` and `submit`. `before_sleep` comes behind every
   hook that can register one. Whatever goes wrong with the kernel's timer (refused, ended, changed as it went off) leads to `Told::Nothing` or
   `Told::WentOff`, never to a time that does not hold.
@@ -54,7 +55,7 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 ## Tests
 `tests/driving.rs`: submit, park, shutdown (rows P4 to P7, P13, P15 to P17). `tests/extension.rs`: what an extension can do.
 `tests/runtime.rs`: the same for what the driver of a runtime needs.
-`tests/line.rs`: more operations than slots. `tests/cancel.rs`: cancels that miss, and memory after a shutdown that gave up.
+`tests/line.rs`: more operations than slots. `tests/aside.rs`: operations that nobody waits for at the moment. `tests/cancel.rs`: cancels that miss, and memory after a shutdown that gave up.
 `tests/timers.rs`: timers, on every kind of ring.
 `tests/faults.rs`: what happens when the kernel refuses at one moment (`common/faults.rs` of the core takes the place of `syscall`).
 `tests/storm.rs`: random work on random settings, with timers, completions that drive the ring, hooks that panic and a kernel that refuses, checked for lost wakes, leaks and use after free; run it longer after a change to starting,

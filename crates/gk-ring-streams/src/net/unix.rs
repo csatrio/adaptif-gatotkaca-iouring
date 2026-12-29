@@ -12,10 +12,7 @@ use gk_ring_contracts::{
     errors::RingError,
     socket::SocketOptions,
 };
-use gk_ring_core::{
-    net::{self, Address},
-    ring::Handle,
-};
+use gk_ring_core::{net::Address, ring::Handle};
 
 use super::{
     MessageSocket, Socket,
@@ -46,7 +43,8 @@ stream!(UnixStream);
 
 impl UnixStream {
     /// Connect to the socket at `path`. It waits if the listener has as many connections waiting as it takes. The
-    /// `options` are set before.
+    /// `options` are set before. With a [`send_timeout`](SocketOptions::send_timeout) among them it waits no longer than that, and ends with
+    /// `WouldBlock` then.
     pub async fn connect(ring: &Handle, path: impl AsRef<Path>, options: &SocketOptions) -> io::Result<Self> {
         Self::connect_addr(ring, &SocketAddr::from_pathname(path)?, options).await
     }
@@ -54,7 +52,7 @@ impl UnixStream {
     /// Connect to `address`, such as an abstract one.
     pub async fn connect_addr(ring: &Handle, address: &SocketAddr, options: &SocketOptions) -> io::Result<Self> {
         let stream = Self(Socket::made(ring, open(libc::AF_UNIX, libc::SOCK_STREAM, options)?.into(), options)?);
-        net::connect(ring, &stream.0, address.clone()).await?;
+        stream.0.connect(stream.0.write_end(), address.clone()).await?;
         Ok(stream)
     }
 

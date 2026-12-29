@@ -474,8 +474,8 @@ it runs. If more operations are started than there are slots, the rest wait in l
 **Idle ones make room.** Such an entry runs on between your calls, and so keeps its slot while nobody waits for it. When an operation waits in line
 and no slot is free, the scheduler stops idle entries, only as many as slots are missing:
 
-- **Idle** is a listener without a pending `accept`, a `UdpSocket` without a pending receive, and a stream of a pool between two calls of `next`. One
-  that a task waits for is never stopped.
+- **Idle** is a listener without a pending `accept`, a `UdpSocket` without a pending receive, and a stream of a pool between two calls of `next`, also
+  if you gave up the last one, for example with `timeout`. One that a task waits for is never stopped.
 - **Nothing is lost.** What came already waits for you, and what comes later waits in the kernel, as far as its own queue for the socket reaches.
 - **It goes on by itself.** The next call starts the entry again. While others still wait for a slot, that call is an ordinary operation, which waits
   in the same line. Limit such a call with `set_read_timeout` and not by dropping it: an ordinary `accept` or receive that is dropped can lose what
@@ -498,7 +498,9 @@ fn idle_sockets_keep_their_slot() -> io::Result<Scheduler> {
 Then a multishot socket keeps its slot until it is dropped. With as many of them as slots every other operation waits for good, so `completions` has to
 be larger than their number.
 
-Entries that you start yourself with `start_entries` are never stopped, unless you offer them: implement `Idle` and call `Handle::offer_slot`.
+Entries that you start yourself with `start_entries` are never stopped, unless you offer them: implement `Idle` and call `Handle::offer_slot`. For an
+operation of your own that goes on while its task does something else, call `Op::set_aside`: it gives its slot back as soon as the kernel is done, and with
+`WhileAside::MayStop` also when another operation needs it.
 
 ### A ring for one short job
 
@@ -695,7 +697,7 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
 
 - **One thread for each ring.** Handles, files and futures stay on it. Run one ring on each core, and send messages between them.
 - **Do not wait for the last before you poll the first.** An operation keeps its slot until its result was taken. A task that starts more
-  operations than there are slots and waits for one of the last hangs.
+  operations than there are slots and waits for one of the last hangs. `Op::set_aside` is for those whose result can wait.
 - **Multishot receives can miss the end of a Unix stream**, if the peer sends much and closes right behind it (a bug of Linux 7.0,
   [GOTCHAS](docs/GOTCHAS.md)). `Pool` avoids it: it starts a new entry in time, and uses ordinary receives with `SqPoll`. With `recv_multi` of
   `advanced` do what its documentation says.

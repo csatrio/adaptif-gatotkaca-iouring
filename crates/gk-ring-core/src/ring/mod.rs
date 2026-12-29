@@ -10,6 +10,7 @@
 //! | the same with ready-made entries, there only if the kernel has the feature | [`advanced`](crate::advanced) |
 //! | a scheduler: when to enter, try again, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
 
+mod aside;
 mod fd;
 mod op;
 mod slots;
@@ -17,7 +18,7 @@ mod uring;
 
 use std::{
     cell::{Cell, RefCell},
-    fmt, io,
+    fmt, io, mem,
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
     rc::{Rc, Weak},
@@ -30,7 +31,7 @@ use gk_ring_contracts::{
     completion::{Completions, Ends},
     errors::{self, RingError},
     timer::{Deadline, Timer, Timers},
-    work::{Backlog, Idle, Place, Reaped, Steps, Wait, WorkQueue},
+    work::{Backlog, Idle, Missed, Place, Reaped, Steps, Wait, WorkQueue},
 };
 use io_uring::{
     EnterFlags, IoUring, Submitter, opcode,
@@ -41,6 +42,7 @@ use io_uring::{
 #[cfg(any(feature = "fs", feature = "net"))]
 pub(crate) use self::fd::opened;
 pub use self::{
+    aside::WhileAside,
     fd::{Close, SharedFd},
     op::{Op, Operation},
     slots::Token,
@@ -102,7 +104,7 @@ impl Core {
             count += 1;
             match self.slots.complete(cqe.user_data(), cqe.result(), cqe.flags()) {
                 Reaped::Work(work) => queue.push(work),
-                Reaped::Cancel(id) => queue.cancel_later(id),
+                Reaped::Cancel(id, missed) => queue.cancel_later(id, missed),
                 Reaped::Nothing | Reaped::Empty => {}
             }
         }
@@ -277,9 +279,19 @@ impl Shared {
 
     /// Cancel `token`, or have the scheduler do it later if there is no room for it.
     fn cancel_or_later(&self, token: Token) {
-        if self.cancel(token).is_err() {
-            self.queue.cancel_later(token.0);
+        let later = Later(&*self.queue, token);
+        if self.cancel(token).is_ok() {
+            mem::forget(later);
         }
+    }
+}
+
+/// Has the scheduler cancel something later when it is dropped: also if making room for the cancel panics, which runs code of others.
+struct Later<'a>(&'a dyn WorkQueue, Token);
+
+impl Drop for Later<'_> {
+    fn drop(&mut self) {
+        self.0.cancel_later(self.1.0, Missed::First);
     }
 }
 

@@ -65,8 +65,13 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - `RingError` in `gk-ring-contracts`: the errors the crates make themselves are constants and allocate nothing while a ring runs
   (Q29). A closed ring is the kind `NotConnected`.
 - Repository set-up: the check recipes and the documents. `just verify` includes `miri-fast` and every feature set.
+- `Op::set_aside` with `WhileAside`: an operation that nobody waits for at the moment gives its slot back once the kernel is done (Q55).
+- `Missed`, which `WorkQueue::cancel_later` and `Reaped::Cancel` carry now: whether a cancel missed its target before.
+- `connect` is limited by the `send_timeout` of its options (Q56).
 
 ### Fixed
+- Found by a bug hunt on the scheduler and the sockets, each in `GOTCHAS.md`: streams that give up waiting, and files that are read ahead, could take every
+  slot from what their own tasks do next; cancels that waited for others, or were lost in a panic; vectored calls without room or bytes.
 - Timers of a ring: late or lost when the kernel refused the entry that tells it of them, late with a `Wait` for several completions, never woken if
   a panic came as the ring was dropped, and a waker kept by a closed ring. `Wait::at_most` no longer makes a `park_timeout` longer
   (GOTCHAS.md).

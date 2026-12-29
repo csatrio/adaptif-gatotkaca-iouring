@@ -6,7 +6,7 @@ mod common;
 
 use std::{
     cell::{Cell, RefCell},
-    io,
+    io::{self, Write as _},
     os::fd::{AsRawFd, OwnedFd},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
@@ -191,6 +191,105 @@ fn an_operation_dropped_while_the_queue_is_full_is_cancelled_later() -> Test {
             ring.park_timeout(Duration::from_millis(20))?;
         }
         assert!(freed.get(), "{sq_poll:?}: it still holds its buffer, its file and its slot");
+        drop(nops);
+    }
+    Ok(())
+}
+
+/// The pause is for one that was not found again and again, and not for others that come meanwhile.
+#[test]
+fn each_cancel_that_missed_is_asked_again_at_once_the_first_time() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().cancel_retry(Duration::MAX), ())?;
+    for round in 0..3 {
+        let log = Log::new(());
+        ring.cancel(start(&ring, chain([nop(), hour()]), Ends::Each, &log)?)?;
+        assert!(ends(&ring, &log)?, "round {round}, {:?}", log.seen());
+    }
+    Ok(())
+}
+
+/// Without room the kernel was not asked at all.
+#[test]
+fn a_cancel_that_found_no_room_does_not_count_as_asked() -> Test {
+    let ring = Scheduler::build(&GkRingBuilder::new().entries(4).full_queue_submits(0).cancel_retry(Duration::MAX), ())?;
+    for _ in 0..2 {
+        let (read, freed, _writer) = idle_read(&ring)?;
+        ring.submit()?;
+        // Nothing that ends, and so nothing that wakes the ring.
+        let hours: Vec<_> = (0..4).map(|_| ring.start(Hour::new())).collect();
+        drop(read);
+        let start = Instant::now();
+        while !freed.get() {
+            ring.park_timeout(Duration::from_secs(2))?;
+            assert!(start.elapsed() < Duration::from_secs(1), "it slept with a cancel that the kernel was not asked for");
+        }
+        drop(hours);
+        ring.submit()?;
+    }
+    Ok(())
+}
+
+/// One that is not found for long, and another that ended before it was asked for.
+#[test]
+fn a_cancel_that_misses_for_long_limits_each_sleep() -> Test {
+    let retry = Duration::from_millis(100);
+    let settings = GkRingBuilder::new().entries(4).full_queue_submits(0).cancel_retry(retry).shutdown_wait(Duration::ZERO);
+    let ring = Scheduler::build(&settings, ())?;
+    let (read, freed, mut writer) = idle_read(&ring)?;
+    // Not true: it says nothing at its end, so that the ring takes it for one in flight for good. It has no memory that this would harm.
+    let endless = start(&ring, [nop().flags(Flags::SKIP_SUCCESS)], Ends::Each, &Log::new(()))?;
+    ring.submit()?;
+    ring.cancel(endless)?;
+    // It is told, asked for at once, and told again.
+    for _ in 0..3 {
+        ring.park_timeout(Duration::from_millis(5))?;
+    }
+    let _hours: Vec<_> = (0..4).map(|_| ring.start(Hour::new())).collect();
+    drop(read);
+    writer.write_all(b"x")?;
+    ring.submit()?;
+    assert!(freed.get());
+    let start = Instant::now();
+    ring.park_timeout(Duration::from_secs(2))?;
+    assert!(start.elapsed() < 5 * retry, "{:?}", start.elapsed());
+    Ok(())
+}
+
+/// Panics when it is told to.
+struct PanicsAt(Rc<Cell<bool>>);
+
+impl Extension for PanicsAt {
+    fn publish(&self) {
+        if self.0.take() {
+            std::panic::resume_unwind(Box::new(()));
+        }
+    }
+}
+
+#[test]
+fn a_cancel_is_not_lost_when_making_room_for_it_panics() -> Test {
+    for again in [false, true] {
+        let now = Rc::new(Cell::new(false));
+        let ring = Scheduler::build(&GkRingBuilder::new().entries(4), PanicsAt(now.clone()))?;
+        let reads = [idle_read(&ring)?, idle_read(&ring)?, idle_read(&ring)?];
+        ring.submit()?;
+        let mut nops: Vec<_> = (0..4).map(|_| ring.start(Nop)).collect();
+        let mut freed = Vec::new();
+        for (read, was_freed, writer) in reads {
+            // The first is to be cancelled at once, and the others too, or only when the scheduler asks for them again.
+            now.set(true);
+            assert!(catch_unwind(AssertUnwindSafe(|| drop(read))).is_err());
+            freed.push((was_freed, writer));
+        }
+        if again {
+            now.set(true);
+            assert!(catch_unwind(AssertUnwindSafe(|| ring.submit())).is_err());
+            nops.extend((0..4).map(|_| ring.start(Nop)));
+        }
+        for _ in 0..10 {
+            ring.park_timeout(Duration::from_millis(20))?;
+        }
+        assert!(freed.iter().all(|(freed, _)| freed.get()), "{:?}", freed.iter().map(|(freed, _)| freed.get()).collect::<Vec<_>>());
         drop(nops);
     }
     Ok(())

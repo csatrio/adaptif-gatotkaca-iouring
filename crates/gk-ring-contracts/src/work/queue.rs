@@ -2,7 +2,7 @@
 
 use std::{io, rc::Weak, task::Waker};
 
-use super::{Idle, Place, Steps, Work};
+use super::{Idle, Missed, Place, Steps, Work};
 use crate::{
     errors::RingError,
     timer::{NoTimers, Timers},
@@ -16,12 +16,12 @@ pub trait WorkQueue {
     fn push(&self, work: Work);
 
     /// Ask the kernel again to cancel what `id` names, with `Ring::cancel_again` of `gk-ring-core`: it is in flight, but the cancel found
-    /// nothing or had no room in the queue. That can last, so not at once each time. What ended meanwhile is left alone. If this does
-    /// nothing, as it does unless implemented, what was to be cancelled runs to its own end, if it has one.
+    /// nothing or had no room in the queue. `missed` says whether that can last: then not at once. What ended meanwhile is left alone. If this
+    /// does nothing, as it does unless implemented, what was to be cancelled runs to its own end, if it has one.
     ///
     /// Called like [`push`](Self::push), and with the same rules.
-    fn cancel_later(&self, id: u64) {
-        let _ = id;
+    fn cancel_later(&self, id: u64, missed: Missed) {
+        let _ = (id, missed);
     }
 
     /// `entries` more are to be queued, for something that is started or cancelled, and the submission queue has not that much

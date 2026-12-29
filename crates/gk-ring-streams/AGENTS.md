@@ -21,6 +21,8 @@ both is the task. There is no executor.
 - No multishot on a ring with `SqPoll`: the kernel can lose the end of a stream (`docs/GOTCHAS.md`). On any ring it can after 33 receives in a
   row, so an entry is renewed before (`RENEW_AFTER`). Only the shutdown cancels one otherwise, and the
   scheduler one that is idle (`Idle`).
+- An operation that goes on while no call waits for it is set aside (`Op::set_aside`): the ordinary receive of a stream whose `next` was given up, and the
+  read ahead of `read_file`. Otherwise it keeps a slot that its own task can need.
 - A dropped stream cancels with `Handle::cancel_or_later`: nobody else knows of its entry.
 - Nothing is borrowed while code of the executor runs (cloning, waking and dropping a waker). After a waker was stored, the state is looked
   at again.
@@ -34,6 +36,7 @@ both is the task. There is no executor.
 - The standard library is the measure: a method has its name, result and error. What differs is in the list at the top of `src/net/mod.rs`.
 - What cannot wait is the method of the standard library, not one of our own. The exception is `bind` (`make.rs`, Q54): the same steps as there, with the
   options in between. `made_as` in `tests/as_std.rs` compares what they leave. A socket with options is made with `Socket::made`, which reads its limits of time.
+- A connect has the limit of a send, as `connect(2)`: `Socket::connect`.
 - A time limit is a `Deadline` from the start of the call, never a time that is left. Its timer is one of the ring's own and takes no slot, so it
   also ends what waits for one.
 - A time limit cancels with `Op::cancel` and takes the result; dropping the operation would lose what just came.
@@ -47,7 +50,8 @@ both is the task. There is no executor.
 
 ## Tests
 A method of `net` gets a step in `tests/as_std/scenarios.rs`, which runs on the standard library and on ours (`SHOW=1` with `--nocapture` prints
-what each step saw). What only the ring can do wrong is in `tests/net.rs`, and for `accept_multishot` in
+what each step saw). `tests/as_std_random.rs` does the same with random calls: `AS_STD_SEEDS=1200 cargo test --release -p gk-ring-streams --test
+as_std_random` (about 1 min). What only the ring can do wrong is in `tests/net.rs`, and for `accept_multishot` in
 `tests/accept.rs`, with a random test. Run it longer in a network of its own: its many TCP connections fill the table in which the kernel tracks them, and
 then new ones of the whole machine are dropped. `unshare -rn sh -c 'ip link set lo up; ACCEPT_SEEDS=1500 cargo test --offline --release -p
 gk-ring-streams --test accept every_connection'` (about 5 s).

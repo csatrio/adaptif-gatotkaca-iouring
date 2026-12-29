@@ -1,8 +1,11 @@
 //! Files with an end: one read after another, the next one under way while a chunk is worked on.
 
 use std::{
-    fmt, io, mem,
+    fmt,
+    future::poll_fn,
+    io, mem,
     ops::{Bound, RangeBounds},
+    pin::Pin,
 };
 
 use bytes::BytesMut;
@@ -10,7 +13,7 @@ use gk_ring_bytes::ForBytes;
 use gk_ring_contracts::{buf::IoBufMut, target::AsTarget};
 use gk_ring_core::{
     fs,
-    ring::{Handle, Op},
+    ring::{Handle, Op, WhileAside},
 };
 
 use crate::Room;
@@ -40,6 +43,15 @@ pub fn read_file<F: AsTarget + Clone>(ring: &Handle, file: &F, range: impl Range
 
 type Reading<F> = Op<fs::Read<F, Room, ForBytes>>;
 
+/// A call that waits for a read. If it is given up, the read goes on without it.
+struct Waits<'a, F: AsTarget + Clone>(&'a mut Reading<F>);
+
+impl<F: AsTarget + Clone> Drop for Waits<'_, F> {
+    fn drop(&mut self) {
+        self.0.set_aside(WhileAside::GoesOn);
+    }
+}
+
 /// The chunks of a file: see [`read_file`]. Dropping it cancels the read that is in flight.
 pub struct FileReader<F: AsTarget + Clone> {
     ring: Handle,
@@ -68,7 +80,10 @@ impl<F: AsTarget + Clone> FileReader<F> {
         }
         self.start()?;
         let Some(reading) = &mut self.reading else { return Ok(None) };
-        let (result, buf) = reading.await;
+        let (result, buf) = {
+            let waits = Waits(reading);
+            poll_fn(|cx| Pin::new(&mut *waits.0).poll(cx)).await
+        };
         self.reading = None;
         match result? {
             0 => {
@@ -80,6 +95,10 @@ impl<F: AsTarget + Clone> FileReader<F> {
                 self.chunk = buf.into_inner();
                 // An error is not lost: the following call tries again, and tells.
                 let _ = self.start();
+                if let Some(reading) = &mut self.reading {
+                    // The task can wait for a slot of the ring with what it does now, and this would keep one from it.
+                    reading.set_aside(WhileAside::GoesOn);
+                }
                 Ok(Some(&mut self.chunk))
             }
         }

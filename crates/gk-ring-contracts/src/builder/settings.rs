@@ -83,7 +83,8 @@ pub struct GkRingBuilder {
     /// before it has stopped. At least one. Default: 128.
     pub udp_recv_from_ahead: u32,
     /// Whether a multishot entry of `gk_ring_streams` for which no task waits is stopped when an operation waits for a slot and none is free: that of
-    /// a listener that nobody accepts from, of a `UdpSocket` that nobody receives from, or of a stream of a `Pool` between two chunks. Only as many
+    /// a listener that nobody accepts from, of a `UdpSocket` that nobody receives from, or of a stream of a `Pool` between two chunks. So is an operation
+    /// that was set aside for that (`Op::set_aside` of `gk-ring-core`), such as the ordinary receive of a stream whose call was given up. Only as many
     /// are stopped as slots are missing. Nothing is lost by it: what came waits as before, and the next call starts the entry again, or does an
     /// ordinary operation while others still wait for a slot. Each time costs a cancel and a new entry, so a ring that often does this wants more
     /// [`completions`](Self::completions).
@@ -96,7 +97,7 @@ pub struct GkRingBuilder {
     /// signal for io_uring either way (Linux 7.0): the setting then only says what it is asked.
     pub send_no_signal: bool,
     /// How long a scheduler waits before it asks the kernel again to cancel what it did not find, although it is in flight: the next entry
-    /// of a chain can be about to begin. The first time it asks again at once. Until such a thing ends, no sleep is longer than this.
+    /// of a chain can be about to begin. The first time for each it asks again at once. Until such a thing ends, no sleep is longer than this.
     /// `Duration::MAX`: only that once. Default: 10 ms.
     pub cancel_retry: Duration,
     /// How many bytes one read of `gk_ring_streams::read_file` asks for, and so how large its chunks are at most. At least one is used.

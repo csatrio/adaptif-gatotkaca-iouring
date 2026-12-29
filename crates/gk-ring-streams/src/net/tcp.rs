@@ -39,7 +39,8 @@ stream!(TcpStream);
 
 impl TcpStream {
     /// Connect to the first of the addresses that takes the connection, as in the standard library. The error is that of the last one;
-    /// without an address it is `InvalidInput`. The `options` are set before it connects.
+    /// without an address it is `InvalidInput`. The `options` are set before it connects. With a [`send_timeout`](SocketOptions::send_timeout) among
+    /// them it tries each address for no longer than that, and ends with `WouldBlock` then.
     pub async fn connect(ring: &Handle, address: impl ToSocketAddrs, options: &SocketOptions) -> io::Result<Self> {
         let mut failed = no_address();
         for address in address.to_socket_addrs()? {
@@ -53,8 +54,9 @@ impl TcpStream {
 
     async fn connect_to(ring: &Handle, address: SocketAddr, options: &SocketOptions) -> io::Result<Self> {
         let stream = Self::unconnected(ring, &address, options)?;
+        let end = stream.0.write_end();
         loop {
-            match net::connect(ring, &stream.0, address).await {
+            match stream.0.connect(end, address).await {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.raw_os_error() != Some(libc::EISCONN) => return Err(error),
                 _ => return Ok(stream),
@@ -62,7 +64,8 @@ impl TcpStream {
         }
     }
 
-    /// Connect within `limit`, or end with `TimedOut`, as in the standard library. A limit of zero is `InvalidInput`.
+    /// Connect within `limit`, or end with `TimedOut`, as in the standard library. A limit of zero is `InvalidInput`. A `send_timeout` among the
+    /// `options` is only for the sends then.
     pub async fn connect_timeout(ring: &Handle, address: &SocketAddr, limit: Duration, options: &SocketOptions) -> io::Result<Self> {
         let stream = Self::unconnected(ring, address, options)?;
         if limit.is_zero() {

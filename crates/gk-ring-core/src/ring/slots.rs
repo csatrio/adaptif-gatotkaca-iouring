@@ -11,7 +11,7 @@ use std::{mem::ManuallyDrop, ptr, ptr::NonNull, rc::Rc, task::Waker};
 use gk_ring_contracts::{
     completion::{Completion, Completions, Ends, F_MORE, more},
     errors::RingError,
-    work::{Abandoned, Reaped, Work},
+    work::{Abandoned, Missed, Reaped, Work},
 };
 
 // An id is the number of the slot in its lowest bits, as many as the table needs, and the generation of the slot in the rest of
@@ -66,6 +66,8 @@ enum State {
     Done,
     /// The future was dropped before the kernel was done: its `data`.
     Dropped,
+    /// An operation whose result nobody waits for at the moment: `owner`, who has the operation.
+    Aside,
     /// Entries with an owner: `owner`.
     Owned,
     /// An address for messages: `owner`.
@@ -96,6 +98,8 @@ struct Slot {
     cancellable: bool,
     /// The shutdown asked the kernel to cancel it.
     cancelled: bool,
+    /// A cancel did not find it.
+    missed: bool,
     /// Of [`State::Owned`]: how many entries there are, and how many last completions are still to come.
     entries: u8,
     left: u8,
@@ -126,6 +130,16 @@ pub(super) enum Found {
     /// The kernel is not done with it: its data goes to [`Slots::keep`].
     InFlight,
     /// The ring closed while the kernel may still have used it: its data must never be freed.
+    Lost,
+}
+
+/// What became of an operation that was handed over ([`Slots::hand_over`]).
+pub(super) enum HandedOver {
+    /// The owner is in the slot now. The waker that was there is to be dropped once the table is not borrowed.
+    InFlight(LetGo),
+    /// The kernel was done already, and the slot is free again.
+    Done(i32, u32),
+    /// The ring closed while the kernel may still have used the operation: it must never be freed.
     Lost,
 }
 
@@ -165,6 +179,7 @@ impl Slots {
             has_result: false,
             cancellable: false,
             cancelled: false,
+            missed: false,
             entries: 0,
             left: 0,
         };
@@ -284,6 +299,16 @@ impl Slots {
                 self.release(id);
                 Reaped::Work(Work::Discard(data, res, flags))
             }
+            State::Aside => {
+                let (res, flags) = slot.first_result(res, flags);
+                if more {
+                    return Reaped::Nothing;
+                }
+                // SAFETY: by the state the owner is there, and the slot is freed next.
+                let owner = unsafe { slot.take_owner() };
+                self.release(id);
+                Reaped::Work(Work::Deliver(owner, Completion { res, flags, entry: 0, last: true }))
+            }
             State::Owned => {
                 slot.left -= u8::from(!more);
                 let last = slot.left == 0;
@@ -316,7 +341,10 @@ impl Slots {
         }
         let id = user_data & !ANSWER;
         match self.get(id) {
-            Some(slot) if slot.can_be_cancelled() => Reaped::Cancel(id),
+            Some(slot) if slot.can_be_cancelled() => {
+                let again = std::mem::replace(&mut slot.missed, true);
+                Reaped::Cancel(id, if again { Missed::Again } else { Missed::First })
+            }
             _ => Reaped::Nothing,
         }
     }
@@ -385,6 +413,38 @@ impl Slots {
         }
     }
 
+    /// Nobody waits for the result of an operation at the moment. From now on `owner` is told once the kernel is done, and the slot is free then.
+    pub(super) fn hand_over(&mut self, token: Token, owner: Rc<dyn Completions>) -> HandedOver {
+        match self.get(token.0) {
+            Some(slot) if matches!(slot.state, State::Started | State::Waiting) => {
+                let was = slot.take_waker();
+                slot.held.owner = ManuallyDrop::new(owner);
+                slot.state = State::Aside;
+                HandedOver::InFlight(was)
+            }
+            Some(slot) if slot.state == State::Done => {
+                let (res, flags) = (slot.res, slot.flags);
+                self.release(token.0);
+                HandedOver::Done(res, flags)
+            }
+            _ => HandedOver::Lost,
+        }
+    }
+
+    /// Somebody waits again for an operation that was handed over. Returns the owner, to be dropped once the table is not borrowed, or nothing if
+    /// the kernel is done: then the owner was told, or will be.
+    pub(super) fn take_back(&mut self, token: Token) -> LetGo {
+        match self.get(token.0) {
+            Some(slot) if slot.state == State::Aside => {
+                // SAFETY: by the state the owner is there, and that changes next.
+                let owner = unsafe { slot.take_owner() };
+                slot.state = State::Started;
+                LetGo::Owner(owner)
+            }
+            _ => LetGo::Nothing,
+        }
+    }
+
     /// How many entries of `token` a cancel has to name; 0 if there is nothing to cancel.
     pub(super) fn cancel_count(&mut self, token: Token) -> u8 {
         match self.get(token.0) {
@@ -424,7 +484,7 @@ impl Slots {
                 // SAFETY: an inbox holds its owner, and the state changes below.
                 State::Inbox => let_go.push(LetGo::Owner(unsafe { slot.take_owner() })),
                 // The kernel may still use what these hold: it stays there and is never dropped.
-                State::Started | State::Dropped | State::Owned => {}
+                State::Started | State::Dropped | State::Aside | State::Owned => {}
             }
             // Without an id nothing reaches the slot, and outside the list of free ones it is never used again.
             slot.id |= UNUSED;
@@ -467,7 +527,7 @@ impl Slot {
     /// Take the owner out.
     ///
     /// # Safety
-    /// The state is `Owned` or `Inbox`, and the caller changes it before anything else looks at it.
+    /// The state is `Aside`, `Owned` or `Inbox`, and the caller changes it before anything else looks at it.
     #[inline]
     unsafe fn take_owner(&mut self) -> Rc<dyn Completions> {
         // SAFETY: the caller's promise.
@@ -493,7 +553,7 @@ impl Slot {
     /// How many entries the kernel may still be busy with.
     fn in_kernel(&self) -> u8 {
         match self.state {
-            State::Started | State::Waiting | State::Dropped => 1,
+            State::Started | State::Waiting | State::Dropped | State::Aside => 1,
             State::Owned => self.entries,
             State::Free | State::Done | State::Inbox => 0,
         }
@@ -541,7 +601,7 @@ impl Vacant<'_> {
         self.slots.free = unsafe { slot.held.next };
         slot.id = token.0;
         slot.held = held;
-        (slot.state, slot.has_result, slot.cancellable, slot.cancelled) = (state, false, cancellable, false);
+        (slot.state, slot.has_result, slot.cancellable, slot.cancelled, slot.missed) = (state, false, cancellable, false, false);
         token
     }
 }
@@ -601,7 +661,7 @@ mod tests {
         match slots.complete(user_data, res, flags) {
             Reaped::Work(work) => vec![work],
             Reaped::Nothing | Reaped::Empty => vec![],
-            Reaped::Cancel(id) => panic!("{id} is to be cancelled"),
+            Reaped::Cancel(id, _) => panic!("{id} is to be cancelled"),
         }
     }
 
@@ -690,10 +750,67 @@ mod tests {
     }
 
     #[test]
+    fn an_operation_that_nobody_waits_for_gives_its_slot_back_and_its_owner_hears_the_first_result() -> Result<(), RingError> {
+        let mut slots = Slots::new(2);
+        let (count, log) = (Arc::new(Count::default()), Rc::new(Log::default()));
+        let first = slots.vacant()?.operation(true);
+        assert!(matches!(slots.set_waker(first, Waker::from(count.clone())), Stored::First));
+        assert!(matches!(slots.hand_over(first, log.clone()), HandedOver::InFlight(LetGo::Waker(_))));
+        assert_eq!((slots.cancel_count(first), slots.in_flight().0, Arc::strong_count(&count)), (1, 1, 1));
+        // As with a zero-copy send: the memory is still in use after the result.
+        assert!(complete(&mut slots, first.0, 7, MORE).is_empty());
+        assert_eq!(slots.free(2), 1);
+        let work = complete(&mut slots, first.0, 0, 0);
+        assert_eq!(slots.free(2), 2, "before anybody asks for the result");
+        run(work);
+        assert_eq!(*log.0.borrow(), [Completion { res: 7, flags: 0, entry: 0, last: true }]);
+        assert!(matches!(slots.take_back(first), LetGo::Nothing), "it is over");
+
+        // Taken back it is as before, also with a result that came meanwhile.
+        let second = slots.vacant()?.operation(true);
+        assert!(matches!(slots.hand_over(second, log.clone()), HandedOver::InFlight(LetGo::Nothing)));
+        assert!(complete(&mut slots, second.0, 5, MORE).is_empty());
+        assert!(matches!(slots.take_back(second), LetGo::Owner(_)));
+        assert!(matches!(slots.take_back(second), LetGo::Nothing));
+        assert!(complete(&mut slots, second.0, 0, 0).is_empty());
+        assert!(matches!(slots.poll(second, Waker::noop()), Polled::Ready(5, 0)));
+
+        let done = slots.vacant()?.operation(true);
+        assert!(complete(&mut slots, done.0, 3, 0).is_empty());
+        assert!(matches!(slots.hand_over(done, log.clone()), HandedOver::Done(3, 0)));
+        assert_eq!((slots.free(2), log.0.borrow().len(), Rc::strong_count(&log)), (2, 1, 1));
+
+        // The kernel may still use what the owner has when the ring closes: never freed.
+        let lost = slots.vacant()?.operation(true);
+        assert!(matches!(slots.hand_over(lost, log.clone()), HandedOver::InFlight(_)));
+        assert!(slots.close().is_empty());
+        assert_eq!(Rc::strong_count(&log), 2);
+        assert!(matches!(slots.hand_over(lost, log.clone()), HandedOver::Lost));
+        assert!(matches!(slots.take_back(lost), LetGo::Nothing));
+        // SAFETY: the count of the one that was leaked, which nobody uses.
+        unsafe { Rc::decrement_strong_count(Rc::as_ptr(&log)) };
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_that_missed_tells_whether_it_did_before() -> Result<(), RingError> {
+        let mut slots = Slots::new(2);
+        for _ in 0..2 {
+            let token = slots.vacant()?.owned(Rc::new(Log::default()), 1, Ends::Each);
+            for expected in [Missed::First, Missed::Again, Missed::Again] {
+                let reaped = slots.complete(cancel_user_data(token), -libc::ENOENT, 0);
+                assert!(matches!(reaped, Reaped::Cancel(id, missed) if (id, missed) == (token.0, expected)));
+            }
+            run(complete(&mut slots, token.0, 0, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_cancel_that_found_nothing_is_to_be_asked_again_while_its_target_runs() -> Result<(), RingError> {
         let mut slots = Slots::new(8);
         let again = |slots: &mut Slots, token: Token, res| match slots.complete(cancel_user_data(token), res, 0) {
-            Reaped::Cancel(id) => id == token.0,
+            Reaped::Cancel(id, _) => id == token.0,
             Reaped::Nothing => false,
             Reaped::Work(_) | Reaped::Empty => panic!("something else"),
         };

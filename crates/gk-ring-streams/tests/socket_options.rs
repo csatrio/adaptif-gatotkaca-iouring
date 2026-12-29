@@ -13,13 +13,14 @@ use std::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::net::UnixDatagram,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::*;
 use gk_ring_contracts::socket::{Interface, Linger, SocketOptions};
 use gk_ring_core::ring::SharedFd;
 use gk_ring_streams::net;
+use gk_ring_timers::timeout;
 use libc::{IPPROTO_IP as IP, IPPROTO_IPV6 as V6, IPPROTO_TCP as TCP, IPPROTO_UDP as UDP, SOL_SOCKET as ANY};
 
 fn options() -> SocketOptions {
@@ -403,6 +404,42 @@ fn whatever_binds_or_connects_takes_them() -> Test {
             std::fs::remove_file(&at_datagram)?;
             Test::Ok(())
         })
+    })
+}
+
+/// As the kernel does with `connect(2)`. Both listeners have as many connections as may wait there, and take none.
+#[test]
+fn a_connect_waits_no_longer_than_a_send_may() -> Test {
+    on_ring(|ring| {
+        const LIMIT: Duration = Duration::from_millis(60);
+        let limited = options().send_timeout(LIMIT);
+        let place = std::env::temp_dir().join(format!("gk-options-{}-full", std::process::id()));
+        let _ = std::fs::remove_file(&place);
+        let (tcp, unix) = (TcpListener::bind("127.0.0.1:0")?, std::os::unix::net::UnixListener::bind(&place)?);
+        for fd in [tcp.as_raw_fd(), unix.as_raw_fd()] {
+            // SAFETY: a plain call on an open socket.
+            assert_eq!(unsafe { libc::listen(fd, 0) }, 0);
+        }
+        let address = tcp.local_addr()?;
+        let _first = (TcpStream::connect(address)?, std::os::unix::net::UnixStream::connect(&place)?);
+        let timed = |result: Result<io::Result<()>, _>, start: Instant| {
+            let waited = start.elapsed();
+            assert!(matches!(&result, Ok(Err(error)) if error.kind() == io::ErrorKind::WouldBlock), "{result:?}");
+            assert!(waited >= LIMIT && waited < 10 * LIMIT, "{waited:?}");
+        };
+        let long = Duration::from_secs(2);
+        let start = Instant::now();
+        let connect = net::TcpStream::connect(ring, address, &limited);
+        timed(block_on(ring, timeout(&**ring, long, connect)).map(|result| result.map(drop)), start);
+        let start = Instant::now();
+        let connect = net::UnixStream::connect(ring, &place, &limited);
+        timed(block_on(ring, timeout(&**ring, long, connect)).map(|result| result.map(drop)), start);
+        std::fs::remove_file(&place)?;
+        // Its own limit counts.
+        let options = options().send_timeout(Duration::from_millis(1));
+        let result = block_on(ring, net::TcpStream::connect_timeout(ring, &address, LIMIT, &options));
+        assert_eq!(result.map(drop).map_err(|error| error.kind()), Err(io::ErrorKind::TimedOut));
+        Ok(())
     })
 }
 

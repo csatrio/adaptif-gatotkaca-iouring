@@ -16,6 +16,7 @@ use io_uring::squeue::Entry;
 
 use super::{
     Shared,
+    aside::{Aside, Taken, WhileAside},
     slots::{Found, Polled, Stored, Token},
 };
 
@@ -79,7 +80,8 @@ impl<O: Operation> Abandoned for Unawaited<O> {
 ///
 /// If every slot of the ring is in use, the operation starts later: its future waits for a slot from when it is first polled. A
 /// slot is in use until the future it belongs to returned or was dropped. So a task that starts more operations than there are
-/// slots must not wait for one of the last before it polls the first.
+/// slots must not wait for one of the last before it polls the first. One whose result is not needed yet can be
+/// [set aside](Self::set_aside), and then keeps its slot only while the kernel works on it.
 ///
 /// Dropping it early asks the kernel to cancel the operation, the next time the ring is driven. What the operation owns is
 /// kept until the kernel is done.
@@ -98,6 +100,8 @@ enum Stage<O> {
     Started(Token, O),
     /// No slot was free: it has not started, and waits for one.
     Held(O, Box<Held>),
+    /// Nobody waits for it at the moment.
+    Aside(Rc<Aside<O>>),
     /// The entry could not be queued, which was not reported yet.
     Refused(O, io::Error),
     /// The future ended, and the operation is gone.
@@ -156,6 +160,7 @@ impl<O: Operation> Op<O> {
     fn poll_not_started(&mut self, waker: &Waker) -> Poll<O::Output> {
         let turn = match &mut self.stage {
             Stage::Held(_, held) => self.shared.poll_held(held, O::CANCEL_ON_DROP, waker),
+            Stage::Aside(_) => return self.poll_aside(waker),
             _ => Turn::Waits,
         };
         match (self.end(), turn) {
@@ -176,6 +181,43 @@ impl<O: Operation> Op<O> {
         }
     }
 
+    /// Poll an operation that was set aside: from now on a task waits for it again.
+    fn poll_aside(&mut self, waker: &Waker) -> Poll<O::Output> {
+        let Stage::Aside(aside) = &self.stage else { return Poll::Pending };
+        match aside.take(waker) {
+            Taken::Back(token, operation) => {
+                self.stage = Stage::Started(token, operation);
+                self.poll_started(token, waker)
+            }
+            Taken::Over(operation, res, flags) => {
+                self.stage = Stage::Ended;
+                Poll::Ready(operation.complete(to_result(res), flags))
+            }
+            Taken::Not => Poll::Pending,
+        }
+    }
+
+    /// Nobody waits for the result at the moment, but somebody may later: then poll this again, as if nothing had happened. Until then the task
+    /// that polled it last is not woken, and the operation keeps its slot of the ring no longer than the kernel works on it.
+    ///
+    /// Without this an operation that is done keeps its slot until it is polled. If the tasks that would poll it all wait for a slot themselves,
+    /// with something else, that is never. So call it for what goes on while its task does something else.
+    ///
+    /// With [`WhileAside::MayStop`] the scheduler may also have it cancelled if an operation waits for a slot and none is free (the setting
+    /// [`stop_idle_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.stop_idle_multishot)): it then ends as after
+    /// [`cancel`](Self::cancel), and can be started anew. One that waits for a slot itself keeps none, and is left as it is.
+    pub fn set_aside(&mut self, meanwhile: WhileAside) {
+        match self.end() {
+            Stage::Started(token, operation) => self.stage = Stage::Aside(Aside::new(self.shared.clone(), token, operation)),
+            stage => self.stage = stage,
+        }
+        if let Stage::Aside(aside) = &self.stage
+            && meanwhile == WhileAside::MayStop
+        {
+            aside.offer();
+        }
+    }
+
     /// Ask the kernel to stop the operation, and keep the future: it still ends with what became of the operation, and hands back the
     /// buffer. That is how to give up without losing anything, as a receive can be done just before it is stopped.
     ///
@@ -191,6 +233,11 @@ impl<O: Operation> Op<O> {
             Stage::Held(operation, held) => {
                 self.stage = Stage::Refused(operation, RingError::Cancelled.into());
                 self.shared.queue.leave_line(held.place);
+            }
+            Stage::Aside(aside) => {
+                let token = aside.token();
+                self.stage = Stage::Aside(aside);
+                self.shared.cancel_or_later(token);
             }
             stage => self.stage = stage,
         }
@@ -314,6 +361,7 @@ impl<O: Operation> Op<O> {
                 self.shared.queue.leave_line(held.place);
                 return drop(operation.rejected(RingError::TooManyInFlight.into()));
             }
+            Stage::Aside(aside) => return aside.give_up(),
             Stage::Ended => return,
         };
         let found = self.shared.core.borrow_mut().slots.abandon(token);

@@ -13,7 +13,7 @@ use std::{
     cell::Cell,
     io::{self, ErrorKind, Read as _, Write as _},
     net::{TcpStream as TcpClient, UdpSocket as Std},
-    os::fd::{AsFd, AsRawFd},
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     pin::Pin,
     sync::{Arc, atomic::Ordering::SeqCst},
     task::{Context, Poll, Waker},
@@ -30,8 +30,9 @@ use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{
     Pool, Receiver,
     net::{TcpListener, UdpSocket},
+    read_file,
 };
-use gk_ring_timers::timeout;
+use gk_ring_timers::{sleep, timeout};
 
 const LONG: Duration = Duration::from_secs(5);
 const SLOTS: u32 = 8;
@@ -98,6 +99,122 @@ fn an_answer_does_not_wait_for_the_slots_of_streams_that_wait_for_it() -> Test {
             client.read_exact(&mut answer)?;
             assert_eq!(&answer, b"pong");
         }
+    }
+    Ok(())
+}
+
+/// Whether the tasks all end. Each is polled only when one of them was woken.
+fn all_end(ring: &Scheduler, mut tasks: Vec<Pin<Box<dyn Future<Output = Test> + '_>>>) -> Test<bool> {
+    let all = std::future::poll_fn(|cx| {
+        let mut index = 0;
+        while let Some(task) = tasks.get_mut(index) {
+            match task.as_mut().poll(cx) {
+                Poll::Ready(result) => {
+                    drop(tasks.swap_remove(index));
+                    result?;
+                }
+                Poll::Pending => index += 1,
+            }
+        }
+        if tasks.is_empty() { Poll::Ready(Test::Ok(())) } else { Poll::Pending }
+    });
+    match block_on(ring, timeout(&**ring, LONG, all)) {
+        Ok(result) => result.map(|()| true),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Without multishot, as here with `SqPoll`, and whenever others wait for a slot, `next` is an ordinary receive.
+#[test]
+fn a_stream_whose_call_was_given_up_keeps_no_slot_from_what_its_task_does_next() -> Test {
+    for sq_poll in [SqPoll::Off, SqPoll::On { idle: Duration::from_millis(1) }] {
+        let ring = Scheduler::build(&settings().sq_poll(sq_poll), ())?;
+        let pool = Pool::new(&ring, 0)?;
+        let mut servers = Vec::new();
+        for _ in 0..3 * SLOTS {
+            let (server, mut client) = tcp_pair()?;
+            servers.push(SharedFd::new(server));
+            std::thread::spawn(move || {
+                let mut ping = [0];
+                while client.read_exact(&mut ping).is_ok() && client.write_all(b"pong").is_ok() {}
+            });
+        }
+        let task = |server| {
+            let (ring, pool) = (&ring, &pool);
+            Box::pin(async move {
+                let (mut stream, mut left) = (pool.recv(server), 3 * 4);
+                while left > 0 {
+                    match timeout(&**ring, Duration::from_millis(5), stream.next()).await {
+                        Ok(chunk) => left -= chunk?.map_or(left, |chunk| chunk.len().min(left)),
+                        // Nothing came for a while: ask for it.
+                        Err(_) => _ = net::send(ring, server, b"!", 0).await.0?,
+                    }
+                }
+                Test::Ok(())
+            }) as Pin<Box<dyn Future<Output = Test>>>
+        };
+        assert!(all_end(&ring, servers.iter().map(task).collect())?, "{sq_poll:?}: they wait for each other");
+    }
+    Ok(())
+}
+
+/// Each kind of stream, with the only slot of the ring. `next` is given up, something else gets the slot, and nothing is lost.
+#[test]
+fn whatever_reads_gives_the_only_slot_back() -> Test {
+    let settings = GkRingBuilder::new().entries(1).completions(1).timer_slot(false).sq_poll(SqPoll::On { idle: Duration::from_millis(1) });
+    let ring = Scheduler::build(&settings.file_chunk(20), ())?;
+    let pool = Pool::new(&ring, 0)?;
+    macro_rules! check {
+        ($next:expr, $send:expr) => {
+            for _ in 0..3 {
+                assert!(poll_once(&mut Box::pin($next)).is_pending());
+                // It has the slot by now, and not only a place in the queue.
+                ring.submit()?;
+                assert!(all_end(&ring, vec![Box::pin(async { Ok(ring.start(Nop).await.map(drop)?) })])?, "the slot is taken");
+                $send;
+                assert!(block_on(&ring, $next)?.is_some());
+            }
+        };
+    }
+    let (reader, mut writer) = pipe()?;
+    let mut chunks = pool.read(&SharedFd::new(OwnedFd::from(reader)));
+    check!(chunks.next(), writer.write_all(b"x")?);
+    let (server, mut client) = tcp_pair()?;
+    let mut chunks = pool.recv(&SharedFd::new(server));
+    check!(chunks.next(), client.write_all(b"x")?);
+    let (server, client) = udp(&ring)?;
+    let mut messages = pool.recv_from(&server)?;
+    check!(async { messages.next().await.map(|_| Some(())) }, client.send(b"x")?);
+
+    let file = SharedFd::new(std::fs::File::open("Cargo.toml")?);
+    let mut chunks = read_file(&ring, &file, ..);
+    check!(chunks.next(), {});
+    Ok(())
+}
+
+#[test]
+fn a_file_that_is_read_ahead_keeps_no_slot_from_what_is_done_with_a_chunk() -> Test {
+    let path = std::env::temp_dir().join(format!("gk-idle-{}", std::process::id()));
+    std::fs::write(&path, vec![7; 10_000])?;
+    let file = SharedFd::new(std::fs::File::open(&path)?);
+    std::fs::remove_file(&path)?;
+    for count in [1, SLOTS - 1, SLOTS, 3 * SLOTS] {
+        let ring = Scheduler::build(&settings().file_chunk(1000), ())?;
+        let task = |_| {
+            let (ring, file) = (&ring, &file);
+            Box::pin(async move {
+                let (mut chunks, mut got) = (read_file(ring, file, ..), 0);
+                while let Some(chunk) = chunks.next().await? {
+                    got += chunk.len();
+                    // Long enough for all to have the next read done.
+                    sleep(&**ring, Duration::from_millis(3)).await?;
+                    ring.start(Nop).await?;
+                }
+                assert_eq!(got, 10_000);
+                Test::Ok(())
+            }) as Pin<Box<dyn Future<Output = Test>>>
+        };
+        assert!(all_end(&ring, (0..count).map(task).collect())?, "{count} files: they wait for each other");
     }
     Ok(())
 }
@@ -302,6 +419,8 @@ enum Socket {
     Listener(TcpListener),
     /// It is with the task while that runs.
     Stream(Vec<Receiver<SharedFd>>, SharedFd, TcpClient),
+    /// Nobody sends anything for it.
+    File(SharedFd),
 }
 
 /// What a task gives back at its end.
@@ -328,16 +447,19 @@ impl Socket {
                 Self::Udp(server, client)
             }
             1 => Self::Listener(TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?),
+            2 => Self::File(SharedFd::new(std::fs::File::open("Cargo.toml")?)),
             _ => {
                 let (server, client) = tcp_pair()?;
+                // Several small pieces in a row: without this each waits 40 ms for the answer to the one before.
+                client.set_nodelay(true)?;
                 let server = SharedFd::new(server);
                 Self::Stream(vec![pool.recv(&server)], server, client)
             }
         })
     }
 
-    /// Take one thing that comes. A stream answers it.
-    fn work(&mut self, ring: &Handle) -> Work {
+    /// Take one thing that comes. A stream answers it, and gives up waiting for it as often as `gives_up`, to do something else.
+    fn work(&mut self, ring: &Handle, gives_up: usize) -> Work {
         match self {
             Self::Udp(server, _) => {
                 let server = server.clone();
@@ -351,6 +473,14 @@ impl Socket {
                 let (mut taken, server, ring) = (std::mem::take(stream), server.clone(), ring.clone());
                 Box::pin(async move {
                     let Some(mut stream) = taken.pop() else { return Err(ErrorKind::NotFound.into()) };
+                    for _ in 0..gives_up {
+                        match timeout(&ring, Duration::from_micros(100), stream.next()).await {
+                            // It came early: it is taken for what is waited for below.
+                            Ok(Ok(_)) => return Ok(Done::Stream(Box::new(stream))),
+                            Ok(Err(error)) => refused(&error)?,
+                            Err(_) => _ = net::send(&ring, &server, b"?", 0).await,
+                        }
+                    }
                     // The kernel can refuse to take any: tried again, as the stream would be lost.
                     while let Err(error) = stream.next().await {
                         refused(&error)?;
@@ -359,6 +489,25 @@ impl Socket {
                         refused(&error)?;
                     }
                     Ok(Done::Stream(Box::new(stream)))
+                })
+            }
+            Self::File(file) => {
+                let (file, ring) = (file.clone(), ring.clone());
+                Box::pin(async move {
+                    let mut chunks = read_file(&ring, &file, ..500);
+                    loop {
+                        match chunks.next().await {
+                            Ok(Some(_)) => {}
+                            Ok(None) => return Ok(Done::Nothing),
+                            Err(error) => refused(&error)?,
+                        }
+                        if gives_up > 0 {
+                            sleep(&ring, Duration::from_micros(100)).await?;
+                        }
+                        if let Err(error) = ring.start(Nop).await {
+                            refused(&error)?;
+                        }
+                    }
                 })
             }
         }
@@ -372,6 +521,7 @@ impl Socket {
                 Ok(())
             }
             Self::Stream(_, _, client) => client.write_all(b"x"),
+            Self::File(_) => Ok(()),
         }
     }
 }
@@ -394,8 +544,10 @@ fn storm(seed: u64) -> Test {
         .accept_ahead([1, 128][dice.roll(2)])
         .pool_buffers(1 << dice.roll(8))
         .pool_buffer_size(64)
+        .file_chunk(100 + dice.roll(400) as u32)
         .full_queue_submits([1, 8][dice.roll(2)])
         .cancel_retry(Duration::from_millis(1))
+        .timer_tick(Duration::from_micros(50))
         .timer_slot(dice.roll(2) == 0);
     let settings = match dice.roll(6) {
         0 => settings.sq_poll(SqPoll::On { idle: Duration::from_millis(1) }),
@@ -405,7 +557,7 @@ fn storm(seed: u64) -> Test {
     };
     let ring = Scheduler::build(&settings, ())?;
     let pool = Pool::new(&ring, 0)?;
-    let mut sockets = (0..slots + dice.roll(2 * slots)).map(|_| Socket::new(&ring, &pool, dice.roll(3))).collect::<Test<Vec<_>>>()?;
+    let mut sockets = (0..slots + dice.roll(2 * slots)).map(|_| Socket::new(&ring, &pool, dice.roll(4))).collect::<Test<Vec<_>>>()?;
     faults::plant([0, 0, 3, 8][dice.roll(4)], seed);
     // How many calls on each were given up. An ordinary one can still take what is sent next, before its cancel is there: so one more is sent for each,
     // and some can be left over.
@@ -424,7 +576,7 @@ fn storm(seed: u64) -> Test {
         while running.len() < most && dice.roll(3) > 0 {
             let socket = dice.roll(sockets.len());
             if running.iter().all(|other| other.socket != socket) {
-                let work = sockets[socket].work(&ring);
+                let work = sockets[socket].work(&ring, [0, 0, 1, 3][dice.roll(4)]);
                 running.push(Running { socket, work, flag: Arc::new(Flag(true.into())), sent: false });
             }
         }
@@ -448,7 +600,8 @@ fn storm(seed: u64) -> Test {
                 if let Poll::Ready(result) = task.work.as_mut().poll(&mut Context::from_waker(&Waker::from(task.flag.clone()))) {
                     match result {
                         Ok(end) => {
-                            assert!(task.sent || left_over[task.socket], "seed {seed}: something came that nobody sent");
+                            let nobody = matches!(sockets[task.socket], Socket::File(_));
+                            assert!(task.sent || nobody || left_over[task.socket], "seed {seed}: something came that nobody sent");
                             if let (Done::Stream(stream), Socket::Stream(place, ..)) = (end, &mut sockets[task.socket]) {
                                 place.push(*stream);
                             }
@@ -458,7 +611,7 @@ fn storm(seed: u64) -> Test {
                         Err(error) => {
                             assert!(refused(&error).is_ok(), "seed {seed}: {error}");
                             // What was sent still comes.
-                            task.work = sockets[task.socket].work(&ring);
+                            task.work = sockets[task.socket].work(&ring, 0);
                             task.flag.0.store(true, SeqCst);
                         }
                     }
@@ -469,7 +622,9 @@ fn storm(seed: u64) -> Test {
         }
         let waits = !running.is_empty() && running.iter().all(|task| task.sent && !task.flag.0.load(SeqCst));
         // Everything was sent, and has to wake somebody: to sleep for longer than the whole time is to sleep over it.
+        let asleep = Instant::now();
         let _ = ring.park_timeout(if waits { LONG * 2 } else { Duration::ZERO });
+        assert!(asleep.elapsed() < LONG / 2, "seed {seed}: it slept over something, {settings:?}");
     }
     faults::plant(0, 0);
     // Closed at once, without a port that is kept for a minute.

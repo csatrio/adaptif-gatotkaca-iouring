@@ -39,8 +39,17 @@ pub enum Reaped {
     /// One that leaves this to do.
     Work(Work),
     /// The answer to a cancel that did not find its target, which is in flight all the same. What it leaves to do is said at
-    /// [`WorkQueue::cancel_later`](super::WorkQueue::cancel_later), which is called with this id where the completions are not taken one at a time.
-    Cancel(u64),
+    /// [`WorkQueue::cancel_later`](super::WorkQueue::cancel_later), which is called with these where the completions are not taken one at a time.
+    Cancel(u64, Missed),
+}
+
+/// Whether a cancel is to be asked for again without a pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missed {
+    /// Nothing speaks against it: the kernel was not asked for want of room, or it did not find this target for the first time.
+    First,
+    /// It did not find this target before either. That can last.
+    Again,
 }
 
 /// The data of an operation whose future was dropped, kept until the kernel is done with it.

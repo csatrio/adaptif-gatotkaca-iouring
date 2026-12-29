@@ -19,7 +19,7 @@ use gk_ring_contracts::{
     completion::Ends,
     errors::RingError,
     timer::{Deadline, Timer, Timers},
-    work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
+    work::{Missed, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Ring, SharedFd};
 use io_uring::{opcode, squeue::Flags, types::Timespec};
@@ -29,7 +29,7 @@ use io_uring::{opcode, squeue::Flags, types::Timespec};
 struct List(RefCell<Vec<Work>>, RefCell<Vec<u64>>);
 
 impl WorkQueue for List {
-    fn cancel_later(&self, id: u64) {
+    fn cancel_later(&self, id: u64, _missed: Missed) {
         self.1.borrow_mut().push(id);
     }
 
