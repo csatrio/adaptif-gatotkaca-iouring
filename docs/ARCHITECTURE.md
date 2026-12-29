@@ -111,8 +111,8 @@ The ring keeps no queue: what does not fit is for the scheduler (QA.md Q31).
 Dropping an `Op`, `Handle::cancel` and the shutdown queue one cancel for each entry. The entry itself still has its last completion, and
 until then its slot keeps what the kernel uses.
 
-A cancel can miss: between two entries of a chain the kernel has nothing under the id. So the last cancel of each group has the id in its
-`user_data`, with bit 63, and `Slots::complete` looks at the answer. `ENOENT` for something still in flight is handed to the scheduler, as is
+A cancel can miss: between two entries of a chain the kernel has nothing under the id, nor while a multishot timeout goes off. So each cancel
+has the id in its `user_data`, with bit 63, and `Slots::complete` looks at the answer. `ENOENT` for something still in flight is handed to the scheduler, as is
 a cancel for a dropped operation that found no room (QA.md Q39). `cancels.rs` keeps these ids. The scheduler asks again at the next `submit`
 or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. `tests/storm.rs` does all of this at random.
 

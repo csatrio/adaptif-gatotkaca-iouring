@@ -517,6 +517,22 @@ fn a_connection_that_was_reset_has_no_address_and_is_passed_over() -> Test {
     })
 }
 
+/// Then nothing tells of the end of the entry. A call would wait for it for ever.
+#[test]
+fn after_a_shutdown_that_did_not_wait_an_accept_says_that_the_ring_is_closed() -> Test {
+    let (ring, listener) = listen(&settings().shutdown_wait(Duration::ZERO))?;
+    let other = TcpListener::bind(&ring, "127.0.0.1:0")?;
+    drop((Task::new(listener.accept()), Task::new(other.accept())));
+    settle(&ring)?;
+    drop(ring);
+    assert!(other.into_std().is_ok(), "nothing runs that would have to be stopped first");
+    for _ in 0..2 {
+        let Poll::Ready(result) = poll_once(&mut Box::pin(listener.accept()).as_mut()) else { panic!("it would wait for ever") };
+        assert_eq!(kind(result.map(drop)), Some(ErrorKind::NotConnected));
+    }
+    Ok(())
+}
+
 #[test]
 fn an_error_goes_to_who_waits_and_the_next_accept_begins_anew() -> Test {
     // A process of its own, as it runs out of files.
@@ -545,6 +561,21 @@ fn an_error_goes_to_who_waits_and_the_next_accept_begins_anew() -> Test {
         let failed = block_on(&ring, listener.accept()).map(drop);
         files(1024);
         assert_eq!(errno(failed), Some(libc::EMFILE), "first {first}");
+        block_on(&ring, async { timeout(&*ring, LONG, listener.accept()).await? })?;
+        settle(&ring)?;
+    }
+    // `take_error` leaves it to who was woken for it. If that one is gone it is for nobody, and the next begins when there are files again.
+    for gone in [false, true] {
+        let mut waits = Task::new(listener.accept());
+        let _client = client(&listener, 0)?;
+        files(3);
+        settle(&ring)?;
+        files(1024);
+        assert!(waits.is_woken() && listener.take_error()?.is_none());
+        if !gone {
+            assert!(matches!(waits.poll(), Poll::Ready(Err(error)) if error.raw_os_error() == Some(libc::EMFILE)));
+        }
+        drop(waits);
         block_on(&ring, async { timeout(&*ring, LONG, listener.accept()).await? })?;
         settle(&ring)?;
     }

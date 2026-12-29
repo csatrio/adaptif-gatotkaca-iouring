@@ -20,7 +20,7 @@ use gk_ring_core::{
     io_uring::{
         opcode,
         squeue::{Entry, Flags},
-        types::{BufRingEntry, Fd, Timespec},
+        types::{BufRingEntry, Fd, TimeoutFlags, Timespec},
     },
     ring::{Ends, Handle, Op, Operation, SharedFd, Target, Token},
 };
@@ -35,6 +35,12 @@ fn nop() -> Entry {
 fn hour() -> Entry {
     static HOUR: Timespec = Timespec::new().sec(3600);
     opcode::Timeout::new(&raw const HOUR).build()
+}
+
+/// An entry that goes off every other millisecond until it is cancelled.
+fn often() -> Entry {
+    static SOON: Timespec = Timespec::new().nsec(2_000_000);
+    opcode::Timeout::new(&raw const SOON).flags(TimeoutFlags::MULTISHOT).build()
 }
 
 fn start<const N: usize>(ring: &Handle, entries: [Entry; N], ends: Ends, owner: &Rc<Log>) -> io::Result<Token> {
@@ -114,6 +120,44 @@ fn a_shutdown_cancels_a_chain_between_two_of_its_entries() -> Test {
     drop(ring);
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
     assert_eq!(Rc::strong_count(&log), 1, "the owner is let go, not leaked");
+    Ok(())
+}
+
+/// After it went off, and until the ring is driven, such a timeout is nowhere to be found. It had a result before, and it need not be the last of
+/// those that were started together.
+#[test]
+fn a_multishot_timeout_is_cancelled_also_while_it_goes_off() -> Test {
+    let goes_off = |ring: &Scheduler, log: &Log| {
+        log.wait(ring, 1)?;
+        std::thread::sleep(Duration::from_millis(5));
+        io::Result::Ok(())
+    };
+    for task_run in [TaskRun::Deferred, TaskRun::Cooperative, TaskRun::Immediate] {
+        let settings = GkRingBuilder::new().entries(8).task_run(task_run);
+        let ring = Scheduler::build(&settings, ())?;
+        let start_one = |which, log: &Rc<Log>| match which {
+            0 => start(&ring, [often()], Ends::Each, log),
+            1 => start(&ring, [often(), hour()], Ends::Each, log),
+            _ => start(&ring, [hour(), often()], Ends::Each, log),
+        };
+        for which in 0..3 {
+            let log = Log::new(());
+            let token = start_one(which, &log)?;
+            goes_off(&ring, &log)?;
+            ring.cancel(token)?;
+            assert!(ends(&ring, &log)?, "{task_run:?}, {which}");
+            assert_eq!(Rc::strong_count(&log), 1);
+        }
+        let log = Log::new(());
+        for which in 0..3 {
+            start_one(which, &log)?;
+        }
+        goes_off(&ring, &log)?;
+        let start = Instant::now();
+        drop(ring);
+        assert!(start.elapsed() < Duration::from_secs(1), "{task_run:?}: the shutdown took {:?}", start.elapsed());
+        assert_eq!(Rc::strong_count(&log), 1, "the owner is let go, not leaked");
+    }
     Ok(())
 }
 

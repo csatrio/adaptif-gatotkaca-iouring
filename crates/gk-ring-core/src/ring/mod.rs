@@ -48,7 +48,7 @@ pub use self::{
     slots::Token,
 };
 use self::{
-    slots::{IGNORED, MAX_ENTRIES, Slots, Vacant, cancel_user_data, entry_user_data},
+    slots::{MAX_ENTRIES, Slots, Vacant, cancel_user_data, entry_user_data},
     uring::Uring,
 };
 
@@ -166,9 +166,8 @@ impl Core {
         }
         let mut queue = Self::room(self.uring()?, entries.into())?;
         for entry in 0..entries {
-            // One answer is enough to know whether to ask again: that for the last entry, which a chain begins last.
-            let answer = if entry + 1 == entries { cancel_user_data(token) } else { IGNORED };
-            let cancel = opcode::AsyncCancel::new(entry_user_data(token, entry.into())).build().user_data(answer);
+            // Each answer counts: the entries need not be a chain, and any of them can be the one that was not found.
+            let cancel = opcode::AsyncCancel::new(entry_user_data(token, entry.into())).build().user_data(cancel_user_data(token));
             // SAFETY: a cancel points to no memory.
             unsafe { queue.push(&cancel) }.map_err(|_| RingError::QueueFull)?;
         }
@@ -362,7 +361,8 @@ impl Handle {
 
     /// Ask the kernel to stop what `token` names. Its last completion still comes, often with `ECANCELED`.
     ///
-    /// Between two entries of a chain the kernel finds nothing to stop, and goes on with the next. A scheduler is told
+    /// Between two entries of a chain the kernel finds nothing to stop, and goes on with the next. So it does with a multishot timeout that is
+    /// just going off. A scheduler is told
     /// ([`WorkQueue::cancel_later`]) and asks again until it worked. An error means that nothing was asked, for want of room in the queue.
     pub fn cancel(&self, token: Token) -> io::Result<()> {
         self.shared.cancel(token)
@@ -412,6 +412,11 @@ impl Handle {
     pub fn close_inbox(&self, token: Token) {
         let closed = self.shared.core.borrow_mut().slots.close_inbox(token);
         drop(closed);
+    }
+
+    /// Whether the ring is closed: what is in flight never ends any more, and nothing can be started.
+    pub fn is_closed(&self) -> bool {
+        self.shared.fd.get() < 0
     }
 
     /// Whether both are of one ring.

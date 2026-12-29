@@ -381,7 +381,8 @@ impl<F: AsTarget + Clone> Receiver<F> {
             return Some(Poll::Ready(Ok(true)));
         }
         match mem::replace(&mut state.stage, Stage::Idle) {
-            Stage::Armed(token) => {
+            // If the ring was closed meanwhile, nothing tells of its end any more: as after that, another start says what is wrong.
+            Stage::Armed(token) if !self.feed.group.ring.is_closed() => {
                 state.stage = Stage::Armed(token);
                 if *registered || state.waker.will_wake(cx.waker()) {
                     return Some(Poll::Pending);

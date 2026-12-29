@@ -63,6 +63,9 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   a panic came as the ring was dropped, and a waker kept by a closed ring. `Wait::at_most` no longer makes a `park_timeout` longer
   (GOTCHAS.md).
 - Only `TaskRun::Deferred` rings keep a slot for the kernel's timer. With the others it filled the completion queue of a busy thread (Q46).
+- Multishot (GOTCHAS.md): a multishot timeout, and one of several entries started together, could outlive its cancel. After a shutdown that
+  did not wait for the kernel, an `accept`, a receive or a `next` waited for good. An error that `udp_recv_from_multishot` brought was not told
+  by `take_error` and lost by `into_std`, and an `accept` could get the error of a call that was given up. New: `Handle::is_closed`.
 
 ### Fixed against the source
 - GOTCHAS.md G1 to G5: an endless submit, lost wakes after a panic, 4 GiB buffers, `MSG_TRUNC`, long abstract names.

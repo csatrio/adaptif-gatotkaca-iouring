@@ -23,12 +23,10 @@ const ID: u64 = !(0x7f << ENTRY_SHIFT);
 /// The bit in the id of a slot that is not in use. It lies outside [`ID`], so no `user_data` names such a slot. It is also where
 /// the last generation of a slot overflows to.
 const UNUSED: u64 = 1 << ENTRY_SHIFT;
-/// The most entries that can be started together: the last number is that of `IGNORED`.
+/// The most entries that can be started together. The last number is left out, so that no `user_data` is `u64::MAX`.
 pub(super) const MAX_ENTRIES: usize = 127;
 /// The bit in the `user_data` of a cancel, next to the id of what it cancels: its answer tells whether the kernel found that.
 const ANSWER: u64 = 1 << 63;
-/// The `user_data` of an entry whose completion nobody looks at.
-pub(super) const IGNORED: u64 = u64::MAX;
 
 /// Names what was started with [`Handle::start_entries`](super::Handle::start_entries) or [`Handle::open_inbox`](super::Handle::open_inbox). A token whose work has ended names
 /// nothing: using it does nothing.
@@ -49,7 +47,7 @@ pub(super) fn entry_user_data(token: Token, entry: usize) -> u64 {
     token.0 | (entry as u64) << ENTRY_SHIFT
 }
 
-/// The `user_data` of the last cancel for `token`.
+/// The `user_data` of every cancel for `token`.
 #[inline]
 pub(super) fn cancel_user_data(token: Token) -> u64 {
     token.0 | ANSWER
@@ -92,7 +90,7 @@ struct Slot {
     res: i32,
     flags: u32,
     state: State,
-    /// The first completion of an operation came, or of a single entry with an owner. More follow, unless it is done.
+    /// The first completion of an operation came. More follow, unless it is done.
     has_result: bool,
     /// Whether dropping the future or the ring asks the kernel to stop it.
     cancellable: bool,
@@ -287,7 +285,6 @@ impl Slots {
                 Reaped::Work(Work::Discard(data, res, flags))
             }
             State::Owned => {
-                slot.has_result = true;
                 slot.left -= u8::from(!more);
                 let last = slot.left == 0;
                 let completion = Completion { res, flags, entry: (user_data >> ENTRY_SHIFT) as u8, last };
@@ -311,7 +308,7 @@ impl Slots {
     }
 
     /// A completion arrived that is for no slot. If it is the answer to a cancel that found nothing (`ENOENT`), although its target is in
-    /// flight, there is something to do: an entry of a chain can only be found once it began.
+    /// flight, there is something to do: an entry of a chain can only be found once it began, and a multishot timeout not while it goes off.
     #[cold]
     fn answered(&mut self, user_data: u64, res: i32) -> Reaped {
         if user_data & ANSWER == 0 || res != -libc::ENOENT {
@@ -487,14 +484,10 @@ impl Slot {
         Rc::clone(unsafe { &self.held.owner })
     }
 
-    /// Whether a cancel can still change something. With one result a single entry has done its work, or is multishot and would have
-    /// been found: what is awaited is the release of its memory.
+    /// Whether a cancel can still change something. An operation with a result has done its work: what is awaited is the release of its
+    /// memory. What has an owner can be multishot, and then goes on after any number of results: none is noted for it.
     fn can_be_cancelled(&self) -> bool {
-        match self.in_kernel() {
-            0 => false,
-            1 => !self.has_result,
-            _ => true,
-        }
+        self.in_kernel() > 0 && !self.has_result
     }
 
     /// How many entries the kernel may still be busy with.
@@ -709,16 +702,22 @@ mod tests {
         for (answer, expected) in [(-libc::ENOENT, true), (0, false), (-libc::EALREADY, false), (-libc::EINVAL, false)] {
             assert_eq!((again(&mut slots, chain, answer), again(&mut slots, running, answer)), (expected, expected), "{answer}");
         }
-        // Of a chain the next entry can still begin. A single entry with a result only holds its memory.
+        // Of a chain the next entry can still begin. An operation with a result only holds its memory.
         run(complete(&mut slots, chain.0, 0, 0));
         assert!(complete(&mut slots, running.0, 1, MORE).is_empty());
         assert_eq!((again(&mut slots, chain, -libc::ENOENT), again(&mut slots, running, -libc::ENOENT)), (true, false));
         run(complete(&mut slots, entry_user_data(chain, 1), 0, 0));
+        // A multishot entry goes on after its first result.
+        let multishot = slots.vacant()?.owned(Rc::new(Log::default()), 1, Ends::Each);
+        run(complete(&mut slots, multishot.0, 1, MORE));
+        assert!(again(&mut slots, multishot, -libc::ENOENT));
+        run(complete(&mut slots, multishot.0, 0, 0));
+        assert!(!again(&mut slots, multishot, -libc::ENOENT));
         let inbox = slots.vacant()?.inbox(Rc::new(Log::default()));
         for ended in [chain, inbox] {
             assert!(!again(&mut slots, ended, -libc::ENOENT), "nothing is in flight");
         }
-        assert!(complete(&mut slots, IGNORED, -libc::ENOENT, 0).is_empty());
+        assert!(complete(&mut slots, u64::MAX, -libc::ENOENT, 0).is_empty());
         assert!(complete(&mut slots, running.0, 0, 0).is_empty());
         Ok(())
     }
@@ -733,7 +732,7 @@ mod tests {
         assert_eq!(new.0 & slots.mask, old.0 & slots.mask, "the slot is used again");
         assert!(complete(&mut slots, old.0, 2, 0).is_empty());
         assert_eq!((slots.cancel_count(old), slots.cancel_count(new)), (0, 1));
-        assert!(complete(&mut slots, IGNORED, 3, 0).is_empty());
+        assert!(complete(&mut slots, u64::MAX, 3, 0).is_empty());
         assert!(matches!(slots.poll(new, Waker::noop()), Polled::NeedsWaker));
         Ok(())
     }
@@ -813,7 +812,7 @@ mod tests {
         assert_eq!((slots.cancel_count(last), slots.cancel_count(next)), (0, 1));
         assert_eq!(slots.in_flight(), (1, vec![next]));
         // Whatever a message from another ring claims to be for, the slot given up hears nothing.
-        for user_data in [last.0, 0, UNUSED, last.0 | UNUSED, IGNORED, 1 << 63] {
+        for user_data in [last.0, 0, UNUSED, last.0 | UNUSED, u64::MAX, 1 << 63] {
             assert!(complete(&mut slots, user_data, 9, 0).is_empty());
         }
         assert_eq!(slots.all()[0].state, State::Free);

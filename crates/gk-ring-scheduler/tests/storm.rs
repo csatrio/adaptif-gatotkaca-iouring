@@ -40,7 +40,7 @@ use gk_ring_core::{
     io_uring::{
         opcode,
         squeue::Entry,
-        types::{Fd, Timespec},
+        types::{Fd, TimeoutFlags, Timespec},
     },
     ring::{Close, Completion, Completions, Ends, Handle, Op, Operation, SharedFd, Target, Token, Wait},
 };
@@ -250,6 +250,12 @@ fn hour() -> Entry {
     opcode::Timeout::new(&raw const HOUR).build()
 }
 
+/// Goes off again and again until it is cancelled.
+fn often() -> Entry {
+    static SOON: Timespec = Timespec::new().nsec(100_000);
+    opcode::Timeout::new(&raw const SOON).flags(TimeoutFlags::MULTISHOT).build()
+}
+
 fn nop() -> Entry {
     opcode::Nop::new().build()
 }
@@ -359,12 +365,14 @@ impl World {
         let readable = Target::Fd(self.pipes[0].0.as_raw_fd());
         // SAFETY: the time is static, and the files are open as long as the world.
         let started = unsafe {
-            match self.dice.roll(6) {
+            match self.dice.roll(9) {
                 0 => self.ring.start_entries(chain([nop(), hour()]), Ends::Each, owner),
                 1 => self.ring.start_entries(quiet_chain([nop(), nop(), hour()]), Ends::Once, owner),
                 2 => self.ring.start_entries([hour(), nop()], Ends::Each, owner),
                 3 => self.ring.start_entries([poll_multi(readable, libc::POLLIN as u32)], Ends::Each, owner),
                 4 => self.ring.start_entries(quiet_chain([nop(), nop()]), Ends::Once, owner),
+                5 => self.ring.start_entries([often()], Ends::Each, owner),
+                6 => self.ring.start_entries([often(), poll_multi(readable, libc::POLLIN as u32), hour()], Ends::Each, owner),
                 _ => self.ring.start_entries([hour()], Ends::Each, owner),
             }
         };
@@ -561,7 +569,9 @@ fn finish(ring: &Scheduler<Meddler>, world: &Rc<World>, slots: usize) -> Test {
     let start = Instant::now();
     loop {
         // One that is refused, as the queue is full and the settings make no room, was not asked for: then nothing has to come.
-        let refused = world.tokens.borrow().iter().filter(|token| ring.cancel(**token).is_err()).count();
+        // One that was accepted is not asked for again: it has to be enough.
+        world.tokens.borrow_mut().retain(|token| ring.cancel(*token).is_err());
+        let refused = world.tokens.borrow().len();
         let (woken, wait): (Vec<_>, Vec<_>) = world.tasks.take().into_iter().partition(|task| task.flag.0.load(SeqCst));
         world.tasks.borrow_mut().extend(wait);
         let idle = woken.is_empty();

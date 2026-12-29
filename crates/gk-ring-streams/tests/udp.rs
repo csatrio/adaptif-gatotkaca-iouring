@@ -347,6 +347,45 @@ fn an_error_waits_for_the_next_receive_whoever_asks() -> Test {
     Ok(())
 }
 
+/// As the kernel would tell it, had the entry not taken it.
+#[test]
+fn an_error_that_waits_is_told_by_take_error_and_not_lost_on_the_way_back() -> Test {
+    let (ring, server, _) = open(&settings())?;
+    let gone = Std::bind("127.0.0.1:0")?.local_addr()?;
+    server.connect(gone)?;
+    let fail = || {
+        drop(Task::new(byte(&server)));
+        block_on(&ring, server.send("x")).0?;
+        settle(&ring)
+    };
+    fail()?;
+    let told = |error: Option<io::Error>| error.map(|error| error.kind());
+    assert_eq!(told(server.clone().take_error()?), Some(ErrorKind::ConnectionRefused));
+    assert_eq!(told(server.take_error()?), None, "once");
+    // Without the entry it comes from the kernel.
+    block_on(&ring, server.send("x")).0?;
+    assert_eq!(told(server.take_error()?), Some(ErrorKind::ConnectionRefused));
+    fail()?;
+    let Err(server) = server.into_std() else { panic!("an error waits") };
+    assert_eq!(told(server.take_error()?), Some(ErrorKind::ConnectionRefused));
+    assert!(server.into_std().is_ok());
+    Ok(())
+}
+
+/// Then nothing tells of the end of the entry. A call would wait for it for ever.
+#[test]
+fn after_a_shutdown_that_did_not_wait_a_receive_says_that_the_ring_is_closed() -> Test {
+    let (ring, server, _client) = open(&settings().shutdown_wait(Duration::ZERO))?;
+    drop(Task::new(byte(&server)));
+    settle(&ring)?;
+    drop(ring);
+    for _ in 0..2 {
+        let Poll::Ready(result) = poll_once(&mut Box::pin(byte(&server)).as_mut()) else { panic!("it would wait for ever") };
+        assert_eq!(kind(result), Some(ErrorKind::NotConnected));
+    }
+    Ok(())
+}
+
 #[test]
 fn it_goes_back_to_the_standard_library_without_losing_one() -> Test {
     let (ring, server, client) = open(&settings())?;

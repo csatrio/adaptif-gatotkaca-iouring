@@ -77,12 +77,13 @@
 //! - A message is copied to the buffer of the caller, and only that one can be too small for it.
 //! - All receives and peeks of the socket, and of its clones, find what waits here. A [`Pool`](crate::Pool) or another process does not: so do
 //!   not receive from one socket in both ways.
-//! - An error of a connected socket is told by the next receive, never by a send.
+//! - An error of a connected socket is told by the next receive that finds no message here, or by `take_error`, never by a send.
 //! - The entry keeps the socket open until the ring is next driven after the last handle is gone.
 //! - The sockets of a ring share a group of buffers, with the highest number that is free: 65535, if no [`Pool`](crate::Pool) has it.
 //! - In non-blocking mode a message can come before an earlier one, if the ring runs with another
 //!   [`TaskRun`](gk_ring_contracts::builder::TaskRun) than `Deferred`.
 //! - Without a free slot or buffer, and always with `SqPoll`, a receive is an ordinary one, and so is one in non-blocking mode that finds nothing here.
+//!   One that is dropped can then lose what it just received, as without the setting. It is the same with an `accept` that finds no free slot.
 
 mod accept;
 mod feed;
@@ -533,6 +534,8 @@ macro_rules! as_std {
 macro_rules! plain {
     ($name:ident, $std:ty) => {
         impl $name {
+            as_std! { $std: take_error() -> Option<std::io::Error>; }
+
             /// Take over a socket of the standard library.
             pub fn from_std(ring: &gk_ring_core::ring::Handle, socket: $std) -> std::io::Result<Self> {
                 $crate::net::Socket::adopt(ring, socket).map(Self)
@@ -566,7 +569,7 @@ macro_rules! socket {
                 Ok(())
             }
 
-            as_std! { $std: local_addr() -> $address; take_error() -> Option<std::io::Error>; }
+            as_std! { $std: local_addr() -> $address; }
         }
 
         /// Another handle of the same socket.
@@ -616,7 +619,8 @@ macro_rules! fed {
             /// flight, still needs it.
             ///
             #[doc = concat!("With `", $setting, "` it also comes back while that entry runs, which this stops, and while ", $brought, " wait that")]
-            #[doc = concat!("it brought. So drive the ring, take those with [`", $take, "`](Self::", $take, ") in non-blocking mode, and try again.")]
+            #[doc = concat!("it brought, or an error that is kept for the next call. So drive the ring, take those with [`", $take, "`](Self::", $take, ") in")]
+            /// non-blocking mode, and try again.
             pub fn into_std(self) -> Result<$std, Self> {
                 self.0.into_unfed().map_err(Self)
             }
@@ -625,6 +629,15 @@ macro_rules! fed {
             #[doc = concat!($brought, " that `", $setting, "` brought. For another handle [`Clone`] is enough, and costs no system call.")]
             pub fn try_clone(&self) -> std::io::Result<Self> {
                 self.0.try_clone().map(Self)
+            }
+
+            #[doc = concat!("The method [`take_error`](", stringify!($std), "::take_error) of the standard library. An error that `", $setting, "` brought and")]
+            /// that waits for the next call is taken first.
+            pub fn take_error(&self) -> std::io::Result<Option<std::io::Error>> {
+                match self.0.0.std.kept_error() {
+                    Some(error) => Ok(Some(error)),
+                    None => self.0.0.std.take_error(),
+                }
             }
         }
     };

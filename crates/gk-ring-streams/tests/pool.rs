@@ -312,6 +312,23 @@ fn a_stream_outlives_its_ring() -> Test {
     Ok(())
 }
 
+/// Then nothing tells of the end of the entry. A call would wait for it for ever.
+#[test]
+fn after_a_shutdown_that_did_not_wait_a_stream_says_that_the_ring_is_closed() -> Test {
+    let ring = build(&settings(2, 4).shutdown_wait(Duration::ZERO))?;
+    let pool = Pool::new(&ring, 0)?;
+    let (file, _writer) = source()?;
+    let mut chunks = pool.read(&file);
+    assert!(poll_once(&mut pin!(chunks.next())).is_pending());
+    settle(&ring)?;
+    drop(ring);
+    for _ in 0..2 {
+        let Poll::Ready(result) = poll_once(&mut pin!(chunks.next())) else { panic!("it would wait for ever") };
+        assert_eq!(kind(result.map(drop)), Some(ErrorKind::NotConnected));
+    }
+    Ok(())
+}
+
 #[test]
 fn with_a_thread_of_the_kernel_each_chunk_is_a_read_of_its_own() -> Test {
     let ring = build(&settings(4, 64).sq_poll(SqPoll::On { idle: Duration::from_millis(1) }))?;

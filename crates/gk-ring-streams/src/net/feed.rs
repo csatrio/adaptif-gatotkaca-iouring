@@ -39,7 +39,7 @@ use super::Socket;
 pub(super) unsafe trait Source: Default + 'static {
     /// One of what comes.
     type Item;
-    /// Whether an error that came while nobody waited is kept for who asks next. If not, that one finds out how it is then.
+    /// Whether an error that nobody waits for is kept for who asks next. If not, that one finds out how it is then.
     const KEEPS_ERRORS: bool;
 
     /// How many may wait before the entry is stopped.
@@ -138,8 +138,15 @@ impl<S: AsFd, K: Source> Fed<S, K> {
         }
         let feed = &self.users.0;
         feed.stop();
-        let state = feed.state.borrow();
-        state.ready.is_empty() && !state.is_running()
+        let mut state = feed.state.borrow_mut();
+        state.end_with(&feed.ring);
+        state.ready.is_empty() && matches!(state.stage, Stage::Idle)
+    }
+
+    // OPTION: the error that waits for the next call, if there is one. It is taken by this.
+    pub(super) fn kept_error(&self) -> Option<io::Error> {
+        // One that is not kept belongs to a task that was woken for it.
+        if K::KEEPS_ERRORS { self.waiting(|_| None::<()>)?.err() } else { None }
     }
 
     // OPTION: what `take` finds in what is there already, if there is something, or an error that waits.
@@ -216,6 +223,13 @@ impl<T> State<T> {
     fn is_running(&self) -> bool {
         matches!(self.stage, Stage::Armed(_) | Stage::Stopping)
     }
+
+    /// If `ring` was closed while the entry was in flight, nothing tells of its end any more.
+    fn end_with(&mut self, ring: &Handle) {
+        if self.is_running() && ring.is_closed() {
+            self.stage = Stage::Idle;
+        }
+    }
 }
 
 impl<K: Source> Feed<K> {
@@ -247,14 +261,19 @@ impl<K: Source> Feed<K> {
         self.ring.cancel_or_later(token);
     }
 
-    /// Wake the first in line, if it has something to do: there is something to take, or the entry has ended.
+    /// Wake the first in line, if it has something to do: there is something to take, or the entry has ended. If nobody is there, that is also
+    /// where an error ends which is not kept.
     fn pass_on(&self) {
         let first = {
             let mut state = self.state.borrow_mut();
             if state.ready.is_empty() && state.is_running() {
                 return;
             }
-            state.line.pop_front()
+            let first = state.line.pop_front();
+            if first.is_none() && !K::KEEPS_ERRORS && matches!(state.stage, Stage::Failed(_)) {
+                state.stage = Stage::Idle;
+            }
+            first
         };
         if let Some((_, waker)) = first {
             waker.wake();
@@ -311,6 +330,7 @@ impl<K: Source> Waiter<'_, K> {
             if let Some(came) = take(&mut state.ready) {
                 return Poll::Ready(Ok(Next::Came(came)));
             }
+            state.end_with(&feed.ring);
             match mem::replace(&mut state.stage, Stage::Idle) {
                 Stage::Failed(error) => return Poll::Ready(Err(error)),
                 Stage::Idle => {
