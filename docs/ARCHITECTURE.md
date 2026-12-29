@@ -25,6 +25,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-contracts/src/timer/` | `Deadline`; `Timers`, who keeps timers; `Timer`, how far one is |
 | `gk-ring-contracts/src/errors/` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gk-ring-contracts/src/builder/` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
+| `gk-ring-contracts/src/socket/` | `SocketOptions`: options of sockets and the call that sets them. `options.rs` the list, `general.rs`, `ip.rs`, `tcp.rs`, `udp.rs` and `unix.rs` a table each, `value.rs` how values are written, `sys.rs` the call |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |

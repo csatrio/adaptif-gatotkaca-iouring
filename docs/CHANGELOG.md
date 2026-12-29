@@ -56,6 +56,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   did. `RingError` has `WouldBlock`, `TimedOut` and `Cancelled`. A Unix path that fills its whole field is cut by a byte, as in the standard
   library, and was `Address::Other` before.
 - Operations beyond the slots of the ring wait in line in `gk-ring-scheduler` (Q31).
+- `gk_ring_contracts::socket::SocketOptions`: the options of TCP, UDP and Unix sockets, without a dependency (Q53).
 - `gk-ring-core` re-exports nothing any more (Q52): import the buffers, settings, completions and the like from `gk_ring_contracts`, and the
   entries from `io_uring`. `with_target!` needs both crates where it is used. `gk_ring_core::buf`, `gk_ring_core::io_uring`,
   `gk_ring_core::ring::GkRingBuilder` and `gk_ring_core::advanced::SqPoll` are gone, for example.

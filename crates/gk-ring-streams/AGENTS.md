@@ -54,7 +54,7 @@ gk-ring-streams --test accept every_connection'` (about 5 s).
 10 s).
 `tests/idle.rs`: more sockets than slots. In a network of its own as well: `unshare -rn sh -c 'ip link set lo up; IDLE_SEEDS=2400 cargo test --offline
 --release -p gk-ring-streams --test idle whoever'` (about 1 min).
-`tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
+`tests/socket_options.rs` is about `SocketOptions` of `gk-ring-contracts`. `tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
 run it longer after a change to `pool.rs` or `buffers.rs`: `STREAM_SEEDS=12000 cargo test --release -p gk-ring-streams --test storm`
 (about 50 s). `tests/net_storm.rs` is the same for `net` and for streams of many full buffers, with tasks that are polled only when they are
 woken and a kernel that refuses at times: `NET_SEEDS=5000 cargo test --release -p gk-ring-streams --test net_storm` (about 40 s). The unit tests of `src/buffers.rs` run under miri.

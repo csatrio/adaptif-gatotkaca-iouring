@@ -201,6 +201,41 @@ async fn sockets(ring: &Handle) -> io::Result<()> {
 
 The documentation of the module lists every difference.
 
+### Options of sockets
+
+`SocketOptions` of `gk-ring-contracts` is a list of options for TCP, UDP and Unix sockets, which you set on as many sockets as you like. It has what
+the crate `socket2` has for them on Linux, such as keepalive, buffer sizes, `SO_REUSEPORT`, congestion control and multicast groups, without that
+dependency.
+
+```rust
+use std::{io, net::TcpListener, time::Duration};
+
+use gk_ring_contracts::socket::SocketOptions;
+use gk_ring_core::ring::Handle;
+use gk_ring_streams::net;
+
+fn listen(ring: &Handle) -> io::Result<net::TcpListener> {
+    let options = SocketOptions::new()
+        .tcp_nodelay(true)
+        .keepalive(true)
+        .tcp_keepalive_time(Duration::from_secs(60))
+        .tcp_user_timeout(Duration::from_secs(30))
+        .recv_buffer_size(256 * 1024);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    // The connections it accepts have them too.
+    options.apply(&listener)?;
+    net::TcpListener::from_std(ring, listener)
+}
+```
+
+- **They are set in the order you name them**, up to the first that is refused. `Refused::option` says which one that was.
+- **It works on anything with a file descriptor:** the sockets of the standard library, those of `gk_ring_streams::net`, and `SharedFd`.
+- **Some matter only before the socket is bound**, such as `reuse_port` and `only_v6`. The standard library binds a socket as it makes it, and so does
+  `bind` of `gk_ring_streams::net`. For these make the socket with `socket(2)`, bind it, and take it over with `from_std`.
+- **Set `recv_timeout` and `send_timeout` before `from_std`**, or use `set_read_timeout` afterwards: the ring keeps these limits, not the kernel.
+- **An option without a method** goes in with `other(level, number, value)`, if its value is an `int`.
+- **It only sets.** There is nothing to read an option back, nor for packet filters (BPF), raw sockets and DCCP.
+
 ### The operations themselves
 
 `gk_ring_core::net` has what these types are made of: `accept`, `connect`, `recv`, `send`, `recv_from`, `send_to`, `recv_vectored` and
