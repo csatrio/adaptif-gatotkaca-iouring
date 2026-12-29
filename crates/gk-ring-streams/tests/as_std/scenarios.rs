@@ -61,6 +61,7 @@ async fn tcp_refusals(ring: Ring<'_>, log: &mut Log) -> Test {
     let address = listener.local_addr()?;
     let nobody = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let unreachable: [SocketAddr; 2] = ["[::1]:1".parse()?, "255.255.255.255:1".parse()?];
+    log.note("made as", made_as(&listener)?);
     log.told("in use", new!(ring, TcpListener::bind(address)));
     log.told("not ours", new!(ring, TcpListener::bind("192.0.2.1:0")));
     log.told("nobody listens", wait!(ring, TcpStream::connect(nobody)));
@@ -233,6 +234,8 @@ async fn udp_options(ring: Ring<'_>, log: &mut Log) -> Test {
     log.told("no group", v6.join_multicast_v6(&Ipv6Addr::LOCALHOST, 0));
     log.told("not joined", v6.leave_multicast_v6(&"ff02::123".parse()?, 1));
     log.told("in use", new!(ring, UdpSocket::bind(v4.local_addr()?)));
+    log.note("made as", (made_as(&v4)?, made_as(&v6)?));
+    log.told("no address to bind", new!(ring, UdpSocket::bind(&[][..] as &[SocketAddr])).map(drop));
     Ok(())
 }
 
@@ -243,6 +246,9 @@ async fn unix_streams(ring: Ring<'_>, log: &mut Log) -> Test {
     let listener = new!(ring, UnixListener::bind(&path))?;
     log.told("in use", new!(ring, UnixListener::bind(&path)));
     log.told("too long", new!(ring, UnixListener::bind("x".repeat(108))));
+    log.told("a NUL within the place", new!(ring, UnixListener::bind("a\0b")));
+    log.told("no place", new!(ring, UnixListener::bind("")).and_then(|any| Ok(any.local_addr()?.is_unnamed())));
+    log.note("made as", made_as(&listener)?);
     log.told("too long to connect to", wait!(ring, UnixStream::connect("x".repeat(108))));
     log.told("a NUL within", wait!(ring, UnixStream::connect("a\0b")));
     log.told("no name", wait!(ring, UnixStream::connect("")));
@@ -307,6 +313,7 @@ async fn unix_datagrams(ring: Ring<'_>, log: &mut Log) -> Test {
     let (a, b) = (new!(ring, UnixDatagram::bind(&at_a))?, new!(ring, UnixDatagram::bind(&at_b))?);
     let nameless = new!(ring, UnixDatagram::unbound())?;
     log.told("in use", new!(ring, UnixDatagram::bind(&at_a)));
+    log.note("made as", made_as(&a)?);
     log.told("send without a peer", put!(nameless.send(b"x")));
     log.told("nobody is there", put!(a.send_to(b"x", place.at("c"))));
     log.told("too long a path", put!(a.send_to(b"x", "x".repeat(108))));

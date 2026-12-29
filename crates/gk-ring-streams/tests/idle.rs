@@ -21,7 +21,7 @@ use std::{
 };
 
 use common::*;
-use gk_ring_contracts::work::Wait;
+use gk_ring_contracts::{socket::SocketOptions, work::Wait};
 use gk_ring_core::{
     net,
     ring::{Handle, SharedFd},
@@ -45,7 +45,7 @@ fn more_udp_sockets_than_slots_all_receive_again_and_again() -> Test {
     let ring = Scheduler::build(&settings(), ())?;
     let sockets = (0..3 * SLOTS)
         .map(|_| {
-            let (server, client) = (UdpSocket::bind(&ring, "127.0.0.1:0")?, Std::bind("127.0.0.1:0")?);
+            let (server, client) = (UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?, Std::bind("127.0.0.1:0")?);
             client.connect(server.local_addr()?)?;
             Test::Ok((server, client))
         })
@@ -63,7 +63,8 @@ fn more_udp_sockets_than_slots_all_receive_again_and_again() -> Test {
 #[test]
 fn more_listeners_than_slots_all_accept_again_and_again() -> Test {
     let ring = Scheduler::build(&settings(), ())?;
-    let listeners = (0..3 * SLOTS).map(|_| TcpListener::bind(&ring, "127.0.0.1:0")).collect::<Result<Vec<_>, _>>()?;
+    let listeners =
+        (0..3 * SLOTS).map(|_| TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())).collect::<Result<Vec<_>, _>>()?;
     for _ in 0..3 {
         for listener in &listeners {
             let client = TcpClient::connect(listener.local_addr()?)?;
@@ -103,7 +104,7 @@ fn an_answer_does_not_wait_for_the_slots_of_streams_that_wait_for_it() -> Test {
 
 /// A socket of `ring`, and one that sends to it.
 fn udp(ring: &Handle) -> io::Result<(UdpSocket, Std)> {
-    let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0")?, Std::bind("127.0.0.1:0")?);
+    let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?, Std::bind("127.0.0.1:0")?);
     client.connect(server.local_addr()?)?;
     Ok((server, client))
 }
@@ -326,7 +327,7 @@ impl Socket {
                 let (server, client) = udp(ring)?;
                 Self::Udp(server, client)
             }
-            1 => Self::Listener(TcpListener::bind(ring, "127.0.0.1:0")?),
+            1 => Self::Listener(TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?),
             _ => {
                 let (server, client) = tcp_pair()?;
                 let server = SharedFd::new(server);

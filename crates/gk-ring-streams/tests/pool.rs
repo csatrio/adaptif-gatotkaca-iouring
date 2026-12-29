@@ -19,6 +19,7 @@ use std::{
 };
 
 use common::*;
+use gk_ring_contracts::socket::SocketOptions;
 use gk_ring_core::ring::SharedFd;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{
@@ -439,7 +440,7 @@ fn each_message_comes_with_its_sender_and_an_empty_one_is_no_end() -> Test {
         for local in ["127.0.0.1:0", "[::1]:0"] {
             let ring = build(&settings)?;
             let pool = Pool::new(&ring, 0)?;
-            let server = UdpSocket::bind(&ring, local)?;
+            let server = UdpSocket::bind(&ring, local, &SocketOptions::new())?;
             let senders = [Std::bind(local)?, Std::bind(local)?];
             let mut messages = pool.recv_from(&server)?;
             block_on(&ring, async {
@@ -473,7 +474,8 @@ fn each_message_comes_with_its_sender_and_an_empty_one_is_no_end() -> Test {
 fn a_server_answers_whom_a_message_is_from() -> Test {
     on_ring(|ring| {
         let pool = Pool::new(ring, 1)?;
-        let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0")?, UdpSocket::bind(ring, "127.0.0.1:0")?);
+        let (server, client) =
+            (UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?, UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?);
         client.connect(server.local_addr()?)?;
         let answers = server.clone();
         let serve = pool.recv_from(&server)?.for_each(async |message, from| {
@@ -508,7 +510,7 @@ fn unix_messages_come_with_the_name_of_their_sender() -> Test {
         let name = |what: &str| UnixAddress::from_abstract_name(format!("gk-pool-{}-{what}", std::process::id()));
         // The longest there is, and a shorter one.
         let long = name(&"x".repeat(107 - format!("gk-pool-{}-", std::process::id()).len()))?;
-        let server = UnixDatagram::bind_addr(ring, &name("server")?)?;
+        let server = UnixDatagram::bind_addr(ring, &name("server")?, &SocketOptions::new())?;
         let short = name("client")?;
         let (named, other, unnamed) = (StdUnix::bind_addr(&long)?, StdUnix::bind_addr(&short)?, StdUnix::unbound()?);
         let mut messages = Pool::new(ring, 1)?.recv_from(&server)?;
@@ -530,7 +532,7 @@ fn unix_messages_come_with_the_name_of_their_sender() -> Test {
 #[test]
 fn messages_use_the_same_memory_again_unless_it_is_kept() -> Test {
     let ring = build(&settings(4, HEAD + 100))?;
-    let server = UdpSocket::bind(&ring, "127.0.0.1:0")?;
+    let server = UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
     let client = Std::bind("127.0.0.1:0")?;
     let mut messages = Pool::new(&ring, 0)?.recv_from(&server)?;
     let (mut places, mut kept) = (HashSet::new(), Vec::new());
@@ -556,7 +558,7 @@ fn messages_use_the_same_memory_again_unless_it_is_kept() -> Test {
 fn a_call_for_a_message_that_is_dropped_loses_none() -> Test {
     for buffers in [1, 8] {
         let ring = build(&settings(buffers, HEAD + 10))?;
-        let server = UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let server = UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
         let client = Std::bind("127.0.0.1:0")?;
         let mut messages = Pool::new(&ring, 0)?.recv_from(&server)?;
         let mut got = Vec::new();
@@ -581,7 +583,7 @@ fn a_call_for_a_message_that_is_dropped_loses_none() -> Test {
 fn an_error_of_a_socket_for_messages_is_told_and_it_goes_on() -> Test {
     on_ring(|ring| {
         let pool = Pool::new(ring, 1)?;
-        let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0")?, Std::bind("127.0.0.1:0")?);
+        let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?, Std::bind("127.0.0.1:0")?);
         let gone = Std::bind("127.0.0.1:0")?.local_addr()?;
         let mut messages = pool.recv_from(&server)?;
         server.connect(gone)?;
@@ -599,7 +601,7 @@ fn an_error_of_a_socket_for_messages_is_told_and_it_goes_on() -> Test {
 fn a_buffer_without_room_for_a_message_is_refused() -> Test {
     for (size, refused) in [(HEAD - 1, true), (HEAD, true), (HEAD + 1, false)] {
         let ring = build(&settings(2, size))?;
-        let server = UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let server = UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
         let messages = Pool::new(&ring, 0)?.recv_from(&server);
         assert_eq!(kind(messages.map(drop)), refused.then_some(ErrorKind::InvalidInput), "{size}");
     }

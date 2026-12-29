@@ -18,6 +18,7 @@ use gk_ring_contracts::{
     builder::GkRingBuilder,
     completion::Completion,
     errors::RingError,
+    socket::SocketOptions,
     target::Target,
 };
 use gk_ring_core::{net::Address, ring::Handle};
@@ -26,7 +27,7 @@ use io_uring::squeue::Entry;
 use super::{
     MessageSocket, Socket, as_std, fed,
     feed::{Came, Fed, Next, Source},
-    ip, limited, socket,
+    ip, limited, make, socket,
 };
 use crate::{
     MESSAGE_HEAD,
@@ -46,9 +47,9 @@ fed!(UdpSocket, std::net::UdpSocket, "udp_recv_from_multishot", "messages", "rec
 limited!(UdpSocket, std::net::UdpSocket, SocketAddr);
 
 impl UdpSocket {
-    /// Bind to the first of the addresses that can be bound, as in the standard library.
-    pub fn bind(ring: &Handle, address: impl ToSocketAddrs) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, Fed::new(ring, std::net::UdpSocket::bind(address)?))))
+    /// Bind to the first of the addresses that can be bound, as in the standard library. The `options` are set before.
+    pub fn bind(ring: &Handle, address: impl ToSocketAddrs, options: &SocketOptions) -> io::Result<Self> {
+        Socket::made(ring, Fed::new(ring, make::udp_socket(address, options)?.into()), options).map(Self)
     }
 
     /// The method [`connect`](std::net::UdpSocket::connect) of the standard library: note the peer for [`send`](Self::send) and

@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::*;
-use gk_ring_contracts::{completion::Ends, work::Wait};
+use gk_ring_contracts::{completion::Ends, socket::SocketOptions, work::Wait};
 use gk_ring_core::{
     advanced::register_ring_fd,
     fs, net,
@@ -423,7 +423,7 @@ fn a_pool_has_the_buffers_that_were_set() -> Test {
 fn a_listener_accepts_ahead_only_if_it_is_told_and_only_so_many() -> Test {
     let accepted = |settings: GkRingBuilder| {
         let ring = build(settings)?;
-        let listener = gk_ring_streams::net::TcpListener::bind(&ring, "127.0.0.1:0")?;
+        let listener = gk_ring_streams::net::TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
         let mut clients = vec![TcpStream::connect(listener.local_addr()?)?];
         block_on(&ring, listener.accept())?;
         for _ in 0..12 {
@@ -447,7 +447,7 @@ fn a_listener_accepts_ahead_only_if_it_is_told_and_only_so_many() -> Test {
     ))?;
     for (settings, left) in [(new(), 2), (new().accept_multishot(true), 0)] {
         let ring = build(settings)?;
-        let listener = gk_ring_streams::net::UnixListener::bind_addr(&ring, &place)?;
+        let listener = gk_ring_streams::net::UnixListener::bind_addr(&ring, &place, &SocketOptions::new())?;
         let connect = || std::os::unix::net::UnixStream::connect_addr(&place);
         let _clients = [connect()?, connect()?, connect()?];
         block_on(&ring, listener.accept())?;
@@ -463,7 +463,7 @@ fn a_listener_accepts_ahead_only_if_it_is_told_and_only_so_many() -> Test {
 fn a_udp_socket_receives_ahead_only_if_it_is_told_and_only_so_many() -> Test {
     let received = |settings: GkRingBuilder| {
         let ring = build(settings)?;
-        let socket = gk_ring_streams::net::UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let socket = gk_ring_streams::net::UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
         let client = std::net::UdpSocket::bind("127.0.0.1:0")?;
         client.connect(socket.local_addr()?)?;
         client.send(b"x")?;
@@ -490,7 +490,7 @@ fn a_udp_socket_receives_ahead_only_if_it_is_told_and_only_so_many() -> Test {
 fn an_idle_multishot_entry_gives_its_slot_to_an_operation_that_waits_unless_told_otherwise() -> Test {
     for (settings, stops) in [(GkRingBuilder::new(), true), (GkRingBuilder::new().stop_idle_multishot(false), false)] {
         let ring = build(settings.entries(1).completions(1).udp_recv_from_multishot(true))?;
-        let socket = gk_ring_streams::net::UdpSocket::bind(&ring, "127.0.0.1:0")?;
+        let socket = gk_ring_streams::net::UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
         std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(b"x", socket.local_addr()?)?;
         block_on(&ring, socket.recv_from(vec![0; 4])).0?;
         // The entry goes on, in the only slot.

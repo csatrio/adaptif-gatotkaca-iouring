@@ -5,17 +5,18 @@
 //! | [`TcpListener`], [`TcpStream`], [`UdpSocket`] | [`std::net`] |
 //! | [`UnixListener`], [`UnixStream`], [`UnixDatagram`] | [`std::os::unix::net`] |
 //!
-//! What can wait is `async` here and goes through the ring. What cannot, such as `bind`, `local_addr`, `shutdown` or an option, is the
-//! method of the standard library itself, called at once. So is `connect` of a socket for messages, which only notes the address.
+//! What can wait is `async` here and goes through the ring. What cannot, such as `local_addr`, `shutdown` or an option, is the
+//! method of the standard library itself, called at once, and `bind` takes the same steps as there. So is `connect` of a socket for messages, which only notes the address.
 //!
 //! ```
 //! # #[path = "../../../gk-ring-core/tests/common/mod.rs"] mod common;
+//! use gk_ring_contracts::socket::SocketOptions;
 //! use gk_ring_core::ring::Handle;
 //! use gk_ring_streams::net::{TcpListener, TcpStream};
 //!
 //! async fn hello(ring: &Handle) -> std::io::Result<Vec<u8>> {
-//!     let listener = TcpListener::bind(ring, "127.0.0.1:0")?;
-//!     let client = TcpStream::connect(ring, listener.local_addr()?).await?;
+//!     let listener = TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?;
+//!     let client = TcpStream::connect(ring, listener.local_addr()?, &SocketOptions::new().tcp_nodelay(true)).await?;
 //!     let (server, _address) = listener.accept().await?;
 //!     client.write_all("hello").await.0?;
 //!     let (count, buf) = server.read(Vec::with_capacity(4096)).await;
@@ -30,6 +31,9 @@
 //! # What is different
 //!
 //! - What makes a socket takes the ring as its first argument, and it belongs to the thread of that ring.
+//! - `bind` and `connect` take [`SocketOptions`] as their last argument, and set them before the socket is bound or connected: `reuse_port` needs that, for
+//!   example. If one is refused, that is the error, and with several addresses the next one is tried. `SocketOptions::new()` changes nothing. What is
+//!   made without an address (`pair`, `unbound`), and `connect` of a socket for messages, takes none: use [`SocketOptions::apply`] there.
 //! - A buffer is handed over and comes back with the result, also after an error. What is received takes the place of what was in it, up to
 //!   its whole room: hand in [`into_spare`](gk_ring_contracts::buf::IoBufMut::into_spare) to append, or
 //!   [`into_slice_mut(..n)`](gk_ring_contracts::buf::IoBufMut::into_slice_mut) for a limit.
@@ -44,7 +48,7 @@
 //! - A read of zero bytes on a TCP stream that finds nothing before the time limit is over ends with `WouldBlock`, not with 0.
 //! - An address given as a name is looked up as there, and that blocks the thread of the ring. Look names up elsewhere.
 //! - A time limit and the non-blocking mode are noted here when they are set, as the kernel does not look at them for io_uring. So set them
-//!   with the methods of these types, not through the file descriptor.
+//!   with the methods of these types or the options of `bind` and `connect`, not through the file descriptor.
 //!
 //! # As a stream of chunks
 //!
@@ -94,6 +98,7 @@
 
 mod accept;
 mod feed;
+mod make;
 mod tcp;
 mod udp;
 mod unix;
@@ -115,6 +120,7 @@ use std::{
 use gk_ring_contracts::{
     buf::{BufResult, IoBuf, IoBufMut},
     errors::RingError,
+    socket::SocketOptions,
     target::{AsTarget, Target},
 };
 use gk_ring_core::{
@@ -186,6 +192,14 @@ impl<S> Socket<S> {
 
     fn with(ring: &Handle, std: S, modes: Rc<Modes>) -> Self {
         Self(Rc::new(Shared { ring: ring.clone(), std, modes }))
+    }
+
+    /// One that was just made with `options`, among which can be limits of time.
+    fn made(ring: &Handle, std: S, options: &SocketOptions) -> io::Result<Self>
+    where
+        S: AsRawFd,
+    {
+        if options.is_empty() { Ok(Self::new(ring, std)) } else { Self::adopt(ring, std) }
     }
 
     /// One that can have been set up elsewhere.
@@ -423,17 +437,6 @@ fn nothing_taken() -> io::Error {
         Err(error) => error,
         Ok(()) => RingError::InvalidArgument.into(),
     }
-}
-
-/// A new socket, closed on `exec` as those of the standard library, which makes none that is not connected or bound yet.
-fn open(family: i32, kind: i32) -> io::Result<OwnedFd> {
-    // SAFETY: a plain call.
-    let fd = unsafe { libc::socket(family, kind | libc::SOCK_CLOEXEC, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: it was just made, and nobody else has it.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 fn is(error: &io::Error, errno: i32) -> bool {

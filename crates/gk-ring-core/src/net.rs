@@ -150,6 +150,14 @@ impl Address {
         raw.len = len as libc::socklen_t;
         raw.read()
     }
+
+    /// The `sockaddr` of the address, for a system call such as `bind(2)`: the way back from [`from_bytes`](Self::from_bytes). Of `Other` it is the
+    /// error [`AddressFamily`](RingError::AddressFamily).
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        let raw = RawAddress::new(self)?;
+        // SAFETY: the storage is initialized, all of it, and no address is longer.
+        Ok(unsafe { std::slice::from_raw_parts((&raw const raw.storage).cast::<u8>(), raw.len as usize) }.to_vec())
+    }
 }
 
 impl From<std::net::SocketAddr> for Address {
@@ -572,6 +580,26 @@ unsafe impl<F: AsTarget> Operation for Connect<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_comes_back_from_its_bytes() -> io::Result<()> {
+        let v6 = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 7, 8, 9);
+        let addresses: [(Address, usize); 6] = [
+            (std::net::SocketAddr::from(([127, 0, 0, 1], 80)).into(), 16),
+            (std::net::SocketAddr::from(v6).into(), 28),
+            (UnixAddress::from_pathname("/tmp/a")?.into(), 2 + 7),
+            (UnixAddress::from_pathname("x".repeat(107))?.into(), 110),
+            (UnixAddress::from_abstract_name("name")?.into(), 2 + 5),
+            (UnixAddress::from_pathname("")?.into(), 2),
+        ];
+        for (address, len) in addresses {
+            let bytes = address.to_bytes()?;
+            assert_eq!(bytes.len(), len, "{address:?}");
+            assert_eq!(format!("{:?}", Address::from_bytes(&bytes)), format!("{address:?}"));
+        }
+        assert_eq!(Address::Other(40).to_bytes().map_err(|error| error.raw_os_error()), Err(Some(libc::EAFNOSUPPORT)));
+        Ok(())
+    }
 
     /// What `send` asks of the kernel. The effect cannot be seen: io_uring raised no signal in any case (docs/QA.md Q22).
     #[test]

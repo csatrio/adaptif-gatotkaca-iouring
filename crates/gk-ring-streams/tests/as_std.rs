@@ -6,7 +6,7 @@ mod common;
 
 use std::{
     fmt, io,
-    os::fd::AsFd,
+    os::fd::{AsFd, AsRawFd},
     path::PathBuf,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
     thread::JoinHandle,
@@ -77,6 +77,23 @@ impl Drop for Place {
     }
 }
 
+/// How the socket was made: whether its address can be used again at once, and is shared, whether it listens and for how many connections, and
+/// whether it is closed on `exec`.
+fn made_as(socket: &impl AsRawFd) -> io::Result<[i32; 5]> {
+    let option = |level, name| {
+        let (mut value, mut len) = ([0i32; 64], 256);
+        // SAFETY: the kernel writes at most `len` bytes, which are there.
+        let got = unsafe { libc::getsockopt(socket.as_raw_fd(), level, name, value.as_mut_ptr().cast(), &raw mut len) };
+        if got < 0 { Err(io::Error::last_os_error()) } else { Ok(value) }
+    };
+    let flag = |name| option(libc::SOL_SOCKET, name).map(|value| value[0]);
+    // A TCP listener has its limit in `tcpi_sacked`, 28 bytes from the start. Others have no such option.
+    let waiting = option(libc::IPPROTO_TCP, libc::TCP_INFO).map_or(0, |info| info[7]);
+    // SAFETY: a plain call on an open file.
+    let on_exec = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFD) };
+    Ok([flag(libc::SO_REUSEADDR)?, flag(libc::SO_REUSEPORT)?, flag(libc::SO_ACCEPTCONN)?, waiting, on_exec])
+}
+
 /// How many bytes a result speaks of.
 trait Count {
     fn count(&self, room: usize) -> usize;
@@ -117,7 +134,6 @@ mod on_std {
         io::{IoSlice, IoSliceMut, Read as _, Write as _},
         net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
         os::{
-            fd::AsRawFd as _,
             linux::net::{SocketAddrExt as _, TcpStreamExt as _},
             unix::net::{UnixDatagram, UnixListener, UnixStream},
         },
@@ -186,9 +202,10 @@ mod on_std {
 mod on_ring {
     use std::{
         net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
-        os::{fd::AsRawFd as _, linux::net::SocketAddrExt as _},
+        os::linux::net::SocketAddrExt as _,
     };
 
+    use gk_ring_contracts::socket::{Linger, SocketOptions};
     use gk_ring_core::ring::Handle;
     use gk_ring_streams::net::{TcpListener, TcpStream, UdpSocket, UnixDatagram, UnixListener, UnixStream};
 
@@ -196,14 +213,27 @@ mod on_ring {
 
     pub type Ring<'a> = &'a Handle;
 
+    /// Options that change nothing: every other time there is one, with which the socket is looked at once it is made.
+    fn options() -> SocketOptions {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        if COUNT.fetch_add(1, Relaxed).is_multiple_of(2) { SocketOptions::new() } else { SocketOptions::new().linger(Linger::Off) }
+    }
+
     macro_rules! new {
+        // What is made without an address takes no options.
+        ($ring:ident, $type:ident::pair()) => {
+            $type::pair($ring)
+        };
+        ($ring:ident, $type:ident::unbound()) => {
+            $type::unbound($ring)
+        };
         ($ring:ident, $type:ident::$make:ident($($argument:expr),*)) => {
-            $type::$make($ring $(, $argument)*)
+            $type::$make($ring $(, $argument)*, &options())
         };
     }
     macro_rules! wait {
         ($ring:ident, $type:ident::$make:ident($($argument:expr),*)) => {
-            $type::$make($ring $(, $argument)*).await
+            $type::$make($ring $(, $argument)*, &options()).await
         };
         ($call:expr) => {
             $call.await

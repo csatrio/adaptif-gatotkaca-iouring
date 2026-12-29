@@ -27,7 +27,7 @@ use std::{
 };
 
 use common::*;
-use gk_ring_contracts::buf::IoBufMut;
+use gk_ring_contracts::{buf::IoBufMut, socket::SocketOptions};
 use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{
@@ -320,7 +320,8 @@ async fn change_ones_mind(plan: Plan, ring: Handle, pool: Pool, rounds: usize) -
     // Most over a Unix socket: closed TCP connections keep their ports for a minute.
     let place = format!("gk-net-storm-{}-listener-{}", std::process::id(), COUNT.fetch_add(1, Relaxed));
     let place = UnixAddress::from_abstract_name(place)?;
-    let (tcp, unix) = (TcpListener::bind(&ring, "127.0.0.1:0")?, UnixListener::bind_addr(&ring, &place)?);
+    let (tcp, unix) =
+        (TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?, UnixListener::bind_addr(&ring, &place, &SocketOptions::new())?);
     let (here, there) = UnixStream::pair(&ring)?;
     let (one, other) = UnixDatagram::pair(&ring)?;
     let may = |error: &io::Error| nothing_done(error) || error.kind() == ErrorKind::TimedOut;
@@ -340,10 +341,12 @@ async fn change_ones_mind(plan: Plan, ring: Handle, pool: Pool, rounds: usize) -
                 drop(client);
                 accepted.and_then(Result::err)
             }
-            1 => give_up(UnixStream::connect_addr(&ring, &place), polls).await.and_then(Result::err),
+            1 => give_up(UnixStream::connect_addr(&ring, &place, &SocketOptions::new()), polls).await.and_then(Result::err),
             2 if dice.roll(20) == 0 => {
                 let limit = Duration::from_micros(1 + dice.roll(300) as u64);
-                give_up(TcpStream::connect_timeout(&ring, &tcp.local_addr()?, limit), polls).await.and_then(Result::err)
+                give_up(TcpStream::connect_timeout(&ring, &tcp.local_addr()?, limit, &SocketOptions::new()), polls)
+                    .await
+                    .and_then(Result::err)
             }
             3 => give_up(here.read(Vec::with_capacity(8)), polls).await.and_then(|(result, _)| result.err()),
             4 => give_up(there.write_all("some"), polls).await.and_then(|(result, _)| result.err()),
@@ -391,9 +394,9 @@ fn small_buffers(socket: &impl AsRawFd, dice: &Dice) {
 }
 
 async fn tcp(ring: Handle, dice: Dice) -> io::Result<(TcpStream, TcpStream)> {
-    let listener = TcpListener::bind(&ring, "127.0.0.1:0")?;
+    let listener = TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
     small_buffers(&listener, &dice);
-    let client = TcpStream::connect(&ring, listener.local_addr()?).await?;
+    let client = TcpStream::connect(&ring, listener.local_addr()?, &SocketOptions::new()).await?;
     Ok((client, listener.accept().await?.0))
 }
 
@@ -467,7 +470,7 @@ fn storm(seed: u64) -> Test {
     let (senders, count) = (dice.roll(4), 1 + dice.roll(300));
     if senders > 0 {
         let to = UnixAddress::from_abstract_name(format!("gk-net-storm-{}-{seed}", std::process::id()))?;
-        let receiver = UnixDatagram::bind_addr(&ring, &to)?;
+        let receiver = UnixDatagram::bind_addr(&ring, &to, &SocketOptions::new())?;
         spawn("receive messages".into(), Box::pin(receive_messages(plan.clone(), receiver, pool.clone(), senders, count)));
         for id in 0..senders {
             let sender = UnixDatagram::unbound(&ring)?;

@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-streams`
 
 Scope: `crates/gk-ring-streams/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51.
+Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51, Q54.
 
 ## What the crate is
 The sockets of the standard library on the ring (`src/net/`), and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gk-ring-core`. `src/file.rs`: `read_file`, for files with an end.
@@ -32,7 +32,8 @@ both is the task. There is no executor.
 
 ### `net`
 - The standard library is the measure: a method has its name, result and error. What differs is in the list at the top of `src/net/mod.rs`.
-- What cannot wait is the method of the standard library, not one of our own.
+- What cannot wait is the method of the standard library, not one of our own. The exception is `bind` (`make.rs`, Q54): the same steps as there, with the
+  options in between. `made_as` in `tests/as_std.rs` compares what they leave. A socket with options is made with `Socket::made`, which reads its limits of time.
 - A time limit is a `Deadline` from the start of the call, never a time that is left. Its timer is one of the ring's own and takes no slot, so it
   also ends what waits for one.
 - A time limit cancels with `Op::cancel` and takes the result; dropping the operation would lose what just came.
@@ -54,7 +55,7 @@ gk-ring-streams --test accept every_connection'` (about 5 s).
 10 s).
 `tests/idle.rs`: more sockets than slots. In a network of its own as well: `unshare -rn sh -c 'ip link set lo up; IDLE_SEEDS=2400 cargo test --offline
 --release -p gk-ring-streams --test idle whoever'` (about 1 min).
-`tests/socket_options.rs` is about `SocketOptions` of `gk-ring-contracts`. `tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
+`tests/socket_options.rs` is about `SocketOptions` of `gk-ring-contracts`, and `bind` and `connect` with them. `tests/file.rs`, `tests/pool.rs`; the settings are in `gk-ring-scheduler/tests/settings.rs`. `tests/storm.rs` is random work on random settings:
 run it longer after a change to `pool.rs` or `buffers.rs`: `STREAM_SEEDS=12000 cargo test --release -p gk-ring-streams --test storm`
 (about 50 s). `tests/net_storm.rs` is the same for `net` and for streams of many full buffers, with tasks that are polled only when they are
 woken and a kernel that refuses at times: `NET_SEEDS=5000 cargo test --release -p gk-ring-streams --test net_storm` (about 40 s). The unit tests of `src/buffers.rs` run under miri.

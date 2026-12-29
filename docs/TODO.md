@@ -6,8 +6,6 @@
   rings: waits on the user to say which comes next. One that uses a hook newer than Linux 6.13 needs the same `cfg(kernel)`, which a build script sets only for its own crate.
 - Left out because nobody listed them: vectored reads and writes of files, control data of messages (`sendmsg`/`recvmsg`), and what the standard
   library has only unstable, but for the options that `SocketOptions` sets (the credentials of a Unix peer): waits on a caller that needs one.
-- `connect` and `bind` of `gk_ring_streams::net` with `SocketOptions`, for those that matter before the socket is bound (`reuse_port`, `only_v6`):
-  today such a socket is made by hand and taken over with `from_std`. Waits on the user.
 - One crate on crates.io from the crates of this workspace (Q52): `with_target!` names `::gk_ring_contracts` and `::io_uring`, which have to be paths
   of that crate then. Waits on the user.
 - Send the report of the empty Unix datagram (KERNEL_BUG.md) to the io_uring developers: waits on the user.

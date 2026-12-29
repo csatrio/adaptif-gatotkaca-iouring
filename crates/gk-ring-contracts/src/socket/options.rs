@@ -41,6 +41,11 @@ impl SocketOptions {
         Self::default()
     }
 
+    /// Whether it changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
     /// An option that has no method here and whose value is an `int`: `level` and `number` as for `setsockopt(2)`. It is called `other` in an error.
     pub fn other(self, level: c_int, number: c_int, value: c_int) -> Self {
         self.with("other", level, number, int(value))

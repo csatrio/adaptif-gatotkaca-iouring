@@ -10,6 +10,7 @@ use std::{
 use gk_ring_contracts::{
     buf::{BufResult, IoBuf, IoBufMut},
     errors::RingError,
+    socket::SocketOptions,
 };
 use gk_ring_core::{
     net::{self, Address},
@@ -21,7 +22,9 @@ use gk_ring_timers::Deadline;
 use super::{
     Modes, Socket,
     accept::{Listener, Listening, Peer},
-    as_std, fed, ip, limited, no_address, open, plain, socket, stream, within,
+    as_std, fed, ip, limited,
+    make::{self, family, open},
+    no_address, plain, socket, stream, within,
 };
 
 /// A TCP connection: [`std::net::TcpStream`] on a ring.
@@ -36,11 +39,11 @@ stream!(TcpStream);
 
 impl TcpStream {
     /// Connect to the first of the addresses that takes the connection, as in the standard library. The error is that of the last one;
-    /// without an address it is `InvalidInput`.
-    pub async fn connect(ring: &Handle, address: impl ToSocketAddrs) -> io::Result<Self> {
+    /// without an address it is `InvalidInput`. The `options` are set before it connects.
+    pub async fn connect(ring: &Handle, address: impl ToSocketAddrs, options: &SocketOptions) -> io::Result<Self> {
         let mut failed = no_address();
         for address in address.to_socket_addrs()? {
-            match Self::connect_to(ring, address).await {
+            match Self::connect_to(ring, address, options).await {
                 Ok(stream) => return Ok(stream),
                 Err(error) => failed = error,
             }
@@ -48,8 +51,8 @@ impl TcpStream {
         Err(failed)
     }
 
-    async fn connect_to(ring: &Handle, address: SocketAddr) -> io::Result<Self> {
-        let stream = Self::unconnected(ring, &address)?;
+    async fn connect_to(ring: &Handle, address: SocketAddr, options: &SocketOptions) -> io::Result<Self> {
+        let stream = Self::unconnected(ring, &address, options)?;
         loop {
             match net::connect(ring, &stream.0, address).await {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -60,8 +63,8 @@ impl TcpStream {
     }
 
     /// Connect within `limit`, or end with `TimedOut`, as in the standard library. A limit of zero is `InvalidInput`.
-    pub async fn connect_timeout(ring: &Handle, address: &SocketAddr, limit: Duration) -> io::Result<Self> {
-        let stream = Self::unconnected(ring, address)?;
+    pub async fn connect_timeout(ring: &Handle, address: &SocketAddr, limit: Duration, options: &SocketOptions) -> io::Result<Self> {
+        let stream = Self::unconnected(ring, address, options)?;
         if limit.is_zero() {
             // The same error as there: an option of the socket refuses it too, before it asks the kernel.
             stream.0.0.std.set_read_timeout(Some(limit))?;
@@ -71,9 +74,8 @@ impl TcpStream {
         stopped.tell(result).map(|()| stream)
     }
 
-    fn unconnected(ring: &Handle, address: &SocketAddr) -> io::Result<Self> {
-        let family = if address.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
-        Ok(Self(Socket::new(ring, open(family, libc::SOCK_STREAM)?.into())))
+    fn unconnected(ring: &Handle, address: &SocketAddr, options: &SocketOptions) -> io::Result<Self> {
+        Socket::made(ring, open(family(address), libc::SOCK_STREAM, options)?.into(), options).map(Self)
     }
 
     /// As [`read`](Self::read), but what came stays for the next read.
@@ -111,9 +113,11 @@ fed!(TcpListener, std::net::TcpListener, "accept_multishot", "connections", "acc
 
 impl TcpListener {
     /// Listen on the first of the addresses that can be bound, as in the standard library: with `SO_REUSEADDR`, and with port 0 for any
-    /// free port.
-    pub fn bind(ring: &Handle, address: impl ToSocketAddrs) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, Listening::new(ring, std::net::TcpListener::bind(address)?))))
+    /// free port. The `options` are set before it is bound, and its connections get most of them too.
+    ///
+    /// With [`reuse_port`](SocketOptions::reuse_port) each thread can have a listener of its own for the same address.
+    pub fn bind(ring: &Handle, address: impl ToSocketAddrs, options: &SocketOptions) -> io::Result<Self> {
+        Socket::made(ring, Listening::new(ring, make::tcp_listener(address, options)?.into()), options).map(Self)
     }
 
     /// Wait for a connection, and return it with the address of the peer.

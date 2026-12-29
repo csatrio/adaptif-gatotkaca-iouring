@@ -21,6 +21,7 @@ use std::{
 };
 
 use common::*;
+use gk_ring_contracts::socket::SocketOptions;
 use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{Pool, net::UdpSocket};
@@ -44,7 +45,7 @@ fn open(settings: &GkRingBuilder) -> Test<(Scheduler, UdpSocket, Std)> {
 }
 
 fn pair(ring: &Handle) -> io::Result<(UdpSocket, Std)> {
-    let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0")?, Std::bind("127.0.0.1:0")?);
+    let (server, client) = (UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?, Std::bind("127.0.0.1:0")?);
     client.connect(server.local_addr()?)?;
     Ok((server, client))
 }

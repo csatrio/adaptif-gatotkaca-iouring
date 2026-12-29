@@ -158,28 +158,28 @@ async fn save(ring: &Handle, path: &str, bytes: Vec<u8>) -> io::Result<u64> {
 ## Sockets
 
 `gk_ring_streams::net` has the sockets of the standard library, with the same names, methods, results and errors: `TcpListener`,
-`TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`. What can wait is `async`, and the ring comes first where a socket
-is made.
+`TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`. What can wait is `async`. Where a socket is made the ring comes first, and
+for `bind` and `connect` its [options](#options-of-sockets) last: `&SocketOptions::new()` for none.
 
 ```rust
 use std::{io, time::Duration};
 
+use gk_ring_contracts::socket::SocketOptions;
 use gk_ring_core::ring::Handle;
 use gk_ring_streams::net::{TcpListener, TcpStream, UdpSocket};
 
 async fn sockets(ring: &Handle) -> io::Result<()> {
-    let listener = TcpListener::bind(ring, "127.0.0.1:0")?;
-    let client = TcpStream::connect(ring, listener.local_addr()?).await?;
+    let listener = TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?;
+    let client = TcpStream::connect(ring, listener.local_addr()?, &SocketOptions::new().tcp_nodelay(true)).await?;
     let (server, peer) = listener.accept().await?;
     println!("{peer} connected");
 
-    client.set_nodelay(true)?;
     client.write_all("ping").await.0?;
     server.set_read_timeout(Some(Duration::from_secs(5)))?;
     let (count, buf) = server.read(Vec::with_capacity(4096)).await;
     assert_eq!((count?, &buf[..]), (4, &b"ping"[..]));
 
-    let udp = UdpSocket::bind(ring, "127.0.0.1:0")?;
+    let udp = UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?;
     udp.send_to("to myself", udp.local_addr()?).await.0?;
     let (result, buf) = udp.recv_from(Vec::with_capacity(1500)).await;
     let (count, from) = result?;
@@ -208,31 +208,32 @@ the crate `socket2` has for them on Linux, such as keepalive, buffer sizes, `SO_
 dependency.
 
 ```rust
-use std::{io, net::TcpListener, time::Duration};
+use std::{io, time::Duration};
 
 use gk_ring_contracts::socket::SocketOptions;
 use gk_ring_core::ring::Handle;
-use gk_ring_streams::net;
+use gk_ring_streams::net::TcpListener;
 
-fn listen(ring: &Handle) -> io::Result<net::TcpListener> {
+/// Each thread calls this with its own ring, and the kernel spreads the connections over them.
+fn listen(ring: &Handle) -> io::Result<TcpListener> {
     let options = SocketOptions::new()
+        .reuse_port(true)
+        // The connections it accepts have these too.
         .tcp_nodelay(true)
         .keepalive(true)
         .tcp_keepalive_time(Duration::from_secs(60))
-        .tcp_user_timeout(Duration::from_secs(30))
-        .recv_buffer_size(256 * 1024);
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    // The connections it accepts have them too.
-    options.apply(&listener)?;
-    net::TcpListener::from_std(ring, listener)
+        .tcp_user_timeout(Duration::from_secs(30));
+    TcpListener::bind(ring, "127.0.0.1:8080", &options)
 }
 ```
 
-- **They are set in the order you name them**, up to the first that is refused. `Refused::option` says which one that was.
-- **It works on anything with a file descriptor:** the sockets of the standard library, those of `gk_ring_streams::net`, and `SharedFd`.
-- **Some matter only before the socket is bound**, such as `reuse_port` and `only_v6`. The standard library binds a socket as it makes it, and so does
-  `bind` of `gk_ring_streams::net`. For these make the socket with `socket(2)`, bind it, and take it over with `from_std`.
-- **Set `recv_timeout` and `send_timeout` before `from_std`**, or use `set_read_timeout` afterwards: the ring keeps these limits, not the kernel.
+- **`bind` and `connect` set them before** the socket is bound or connected, which `reuse_port`, `only_v6` and a few others need. If one is refused, that is the
+  error; with several addresses, the next one is tried.
+- **For any other socket there is `options.apply(&socket)`**: one of the standard library, of `gk_ring_streams::net`, or a `SharedFd`. `Refused::option` says
+  which option was refused.
+- **They are set in the order you name them.**
+- **With `apply`, set `recv_timeout` and `send_timeout` before `from_std`**, or use `set_read_timeout` afterwards: the ring keeps these limits, not the
+  kernel. `bind` and `connect` see to that themselves.
 - **An option without a method** goes in with `other(level, number, value)`, if its value is an `int`.
 - **It only sets.** There is nothing to read an option back, nor for packet filters (BPF), raw sockets and DCCP.
 

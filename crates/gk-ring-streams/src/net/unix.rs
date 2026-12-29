@@ -10,6 +10,7 @@ use std::{
 use gk_ring_contracts::{
     buf::{BufResult, IoBuf, IoBufMut},
     errors::RingError,
+    socket::SocketOptions,
 };
 use gk_ring_core::{
     net::{self, Address},
@@ -19,7 +20,9 @@ use gk_ring_core::{
 use super::{
     MessageSocket, Socket,
     accept::{Listener, Listening, Peer},
-    as_std, fed, limited, open, plain, socket, stream,
+    as_std, fed, limited,
+    make::{self, open},
+    plain, socket, stream,
 };
 
 /// The address as the standard library has it: a peer without a name has an address too.
@@ -42,14 +45,15 @@ limited!(UnixStream, std::os::unix::net::UnixStream, SocketAddr);
 stream!(UnixStream);
 
 impl UnixStream {
-    /// Connect to the socket at `path`. It waits if the listener has as many connections waiting as it takes.
-    pub async fn connect(ring: &Handle, path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::connect_addr(ring, &SocketAddr::from_pathname(path)?).await
+    /// Connect to the socket at `path`. It waits if the listener has as many connections waiting as it takes. The
+    /// `options` are set before.
+    pub async fn connect(ring: &Handle, path: impl AsRef<Path>, options: &SocketOptions) -> io::Result<Self> {
+        Self::connect_addr(ring, &SocketAddr::from_pathname(path)?, options).await
     }
 
     /// Connect to `address`, such as an abstract one.
-    pub async fn connect_addr(ring: &Handle, address: &SocketAddr) -> io::Result<Self> {
-        let stream = Self(Socket::new(ring, open(libc::AF_UNIX, libc::SOCK_STREAM)?.into()));
+    pub async fn connect_addr(ring: &Handle, address: &SocketAddr, options: &SocketOptions) -> io::Result<Self> {
+        let stream = Self(Socket::made(ring, open(libc::AF_UNIX, libc::SOCK_STREAM, options)?.into(), options)?);
         net::connect(ring, &stream.0, address.clone()).await?;
         Ok(stream)
     }
@@ -74,14 +78,14 @@ fed!(UnixListener, std::os::unix::net::UnixListener, "accept_multishot", "connec
 
 impl UnixListener {
     /// Listen at `path`, where the socket is created. If something is there, it is the error `AddrInUse`, and nobody removes the path
-    /// afterwards, both as in the standard library.
-    pub fn bind(ring: &Handle, path: impl AsRef<Path>) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, Listening::new(ring, std_net::UnixListener::bind(path)?))))
+    /// afterwards, both as in the standard library. The `options` are set before.
+    pub fn bind(ring: &Handle, path: impl AsRef<Path>, options: &SocketOptions) -> io::Result<Self> {
+        Self::bind_addr(ring, &SocketAddr::from_pathname(path)?, options)
     }
 
     /// Listen at `address`, such as an abstract one.
-    pub fn bind_addr(ring: &Handle, address: &SocketAddr) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, Listening::new(ring, std_net::UnixListener::bind_addr(address)?))))
+    pub fn bind_addr(ring: &Handle, address: &SocketAddr, options: &SocketOptions) -> io::Result<Self> {
+        Socket::made(ring, Listening::new(ring, make::unix_listener(address, options)?.into()), options).map(Self)
     }
 
     /// Wait for a connection, and return it with the address of the peer, which mostly has no name.
@@ -140,14 +144,14 @@ plain!(UnixDatagram, std::os::unix::net::UnixDatagram);
 limited!(UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr);
 
 impl UnixDatagram {
-    /// A socket at `path`, where it is created.
-    pub fn bind(ring: &Handle, path: impl AsRef<Path>) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, std_net::UnixDatagram::bind(path)?)))
+    /// A socket at `path`, where it is created. The `options` are set before.
+    pub fn bind(ring: &Handle, path: impl AsRef<Path>, options: &SocketOptions) -> io::Result<Self> {
+        Self::bind_addr(ring, &SocketAddr::from_pathname(path)?, options)
     }
 
     /// A socket at `address`, such as an abstract one.
-    pub fn bind_addr(ring: &Handle, address: &SocketAddr) -> io::Result<Self> {
-        Ok(Self(Socket::new(ring, std_net::UnixDatagram::bind_addr(address)?)))
+    pub fn bind_addr(ring: &Handle, address: &SocketAddr, options: &SocketOptions) -> io::Result<Self> {
+        Socket::made(ring, make::unix_datagram(address, options)?.into(), options).map(Self)
     }
 
     /// A socket without a name, which nobody can send to.

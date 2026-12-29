@@ -34,6 +34,7 @@ use std::{
 };
 
 use common::*;
+use gk_ring_contracts::socket::SocketOptions;
 use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::net::{TcpListener, TcpStream, UnixListener, UnixStream};
@@ -51,7 +52,7 @@ fn settings() -> GkRingBuilder {
 
 fn listen(settings: &GkRingBuilder) -> Test<(Scheduler, TcpListener)> {
     let ring = Scheduler::build(settings, ())?;
-    let listener = TcpListener::bind(&ring, "127.0.0.1:0")?;
+    let listener = TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
     Ok((ring, listener))
 }
 
@@ -159,7 +160,7 @@ fn one_entry_brings_all_connections_in_order() -> Test {
 fn it_runs_only_if_it_is_asked_for_and_takes_one_entry() -> Test {
     for multishot in [false, true] {
         let ring = Scheduler::build(&settings().accept_multishot(multishot), Count::default())?;
-        let listener = TcpListener::bind(&ring, "127.0.0.1:0")?;
+        let listener = TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
         let _clients: Vec<_> = (0..5).map(|n| client(&listener, n)).collect::<Result<_, _>>()?;
         settle(&ring)?;
         assert_eq!((ring.extension().0.get(), waiting_in_the_kernel(&listener)?), (0, 5), "not before the first accept");
@@ -348,7 +349,7 @@ async fn unix_number(server: &UnixStream) -> Test<u8> {
 fn a_unix_listener_does_the_same() -> Test {
     for multishot in [false, true] {
         let ring = Scheduler::build(&settings().accept_multishot(multishot), Count::default())?;
-        let listener = UnixListener::bind_addr(&ring, &name()?)?;
+        let listener = UnixListener::bind_addr(&ring, &name()?, &SocketOptions::new())?;
         let clients: Vec<_> = (0..6).map(|n| unix_client(&listener, n)).collect::<Result<_, _>>()?;
         block_on(&ring, async {
             assert_eq!(unix_number(&listener.accept().await?.0).await?, 0);
@@ -381,7 +382,7 @@ fn a_unix_listener_does_the_same() -> Test {
 #[test]
 fn a_unix_peer_keeps_its_name_when_it_is_gone() -> Test {
     let ring = Scheduler::build(&settings(), ())?;
-    let listener = UnixListener::bind_addr(&ring, &name()?)?;
+    let listener = UnixListener::bind_addr(&ring, &name()?, &SocketOptions::new())?;
     drop(Task::new(listener.accept()));
     // The standard library cannot name a client: so a socket for it.
     let (own, mut raw) = (name()?, unix_client(&listener, 1)?);
@@ -420,7 +421,7 @@ fn a_unix_peer_keeps_its_name_when_it_is_gone() -> Test {
 #[test]
 fn a_unix_listener_goes_back_and_closes_what_nobody_took() -> Test {
     let ring = Scheduler::build(&settings(), ())?;
-    let listener = UnixListener::bind_addr(&ring, &name()?)?;
+    let listener = UnixListener::bind_addr(&ring, &name()?, &SocketOptions::new())?;
     let mut clients = [unix_client(&listener, 0)?, unix_client(&listener, 1)?, unix_client(&listener, 2)?];
     block_on(&ring, listener.accept())?;
     settle(&ring)?;
@@ -521,7 +522,7 @@ fn a_connection_that_was_reset_has_no_address_and_is_passed_over() -> Test {
 #[test]
 fn after_a_shutdown_that_did_not_wait_an_accept_says_that_the_ring_is_closed() -> Test {
     let (ring, listener) = listen(&settings().shutdown_wait(Duration::ZERO))?;
-    let other = TcpListener::bind(&ring, "127.0.0.1:0")?;
+    let other = TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
     drop((Task::new(listener.accept()), Task::new(other.accept())));
     settle(&ring)?;
     drop(ring);
@@ -627,7 +628,7 @@ impl Kind for TcpListener {
     type Client = Client;
 
     fn listen(ring: &Handle) -> io::Result<Self> {
-        Self::bind(ring, "127.0.0.1:0")
+        Self::bind(ring, "127.0.0.1:0", &SocketOptions::new())
     }
 
     fn again(&self) -> io::Result<Self> {
@@ -654,7 +655,7 @@ impl Kind for UnixListener {
     type Client = UnixClient;
 
     fn listen(ring: &Handle) -> io::Result<Self> {
-        Self::bind_addr(ring, &name()?)
+        Self::bind_addr(ring, &name()?, &SocketOptions::new())
     }
 
     fn again(&self) -> io::Result<Self> {

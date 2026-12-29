@@ -13,6 +13,7 @@
 //!
 //! ```
 //! # #[path = "../../gk-ring-core/tests/common/mod.rs"] mod common;
+//! use gk_ring_contracts::socket::SocketOptions;
 //! use gk_ring_core::ring::Handle;
 //! use gk_ring_streams::{Pool, net::UdpSocket};
 //!
@@ -22,7 +23,7 @@
 //!     pool.recv_from(&server)?.for_each(async |message, from| server.send_to(message.split(), from).await.0.map(drop)).await
 //! }
 //! # let ring = gk_ring_scheduler::Scheduler::new(8)?;
-//! # let (server, client) = (UdpSocket::bind(&ring, "127.0.0.1:0")?, std::net::UdpSocket::bind("127.0.0.1:0")?);
+//! # let (server, client) = (UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?, std::net::UdpSocket::bind("127.0.0.1:0")?);
 //! # client.send_to(b"hello", server.local_addr()?)?;
 //! # let mut echo = std::pin::pin!(echo(&ring, server));
 //! # for _ in 0..5 {

@@ -46,7 +46,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-timer-wheel/src/wheel.rs`, `ticks.rs` | the wheel; time as it counts it |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
-| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
+| `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
 | `gk-ring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
 ## The path of an operation
@@ -194,7 +194,8 @@ memory is then used again; what the caller took out of it (`split`, `take`) stay
 socket of the standard library and what the kernel notes for it but does not look at for io_uring: the time limits and the non-blocking mode.
 `try_clone` shares these, as the kernel does.
 
-- What cannot wait is called on the socket of the standard library. What can is an operation of `gk_ring_core::net`.
+- What cannot wait is called on the socket of the standard library, but for `bind`, which has to set options between making and binding (QA.md Q54):
+  `make.rs` takes the same steps as there. What can is an operation of `gk_ring_core::net`.
 - A time limit is a timer beside the operation (`within`). When it ends first, the operation is cancelled (`Op::cancel`) but still awaited:
   its own result counts, so a receive that was just done is not lost and a partial send tells its count. The timer is one of the ring's
   ("Timers"): it takes no slot, counts from the call, and also ends an operation that waits for a slot.

@@ -18,7 +18,10 @@ use std::{
 };
 
 use common::*;
-use gk_ring_contracts::buf::{IoBuf, IoBufMut};
+use gk_ring_contracts::{
+    buf::{IoBuf, IoBufMut},
+    socket::SocketOptions,
+};
 use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 use gk_ring_streams::{
@@ -36,8 +39,8 @@ fn pattern(seed: u32, len: usize) -> Vec<u8> {
 }
 
 async fn tcp(ring: &Handle) -> io::Result<(TcpStream, TcpStream)> {
-    let listener = TcpListener::bind(ring, "127.0.0.1:0")?;
-    let client = TcpStream::connect(ring, listener.local_addr()?).await?;
+    let listener = TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?;
+    let client = TcpStream::connect(ring, listener.local_addr()?, &SocketOptions::new()).await?;
     Ok((client, listener.accept().await?.0))
 }
 
@@ -282,14 +285,18 @@ fn connections_come_one_after_the_other() -> Test {
     on_ring(|ring| {
         block_on(ring, async {
             let place = UnixAddress::from_abstract_name(format!("gk-net-{}-incoming", std::process::id()))?;
-            let (tcp, unix) = (TcpListener::bind(ring, "127.0.0.1:0")?, UnixListener::bind_addr(ring, &place)?);
+            let (tcp, unix) = (
+                TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?,
+                UnixListener::bind_addr(ring, &place, &SocketOptions::new())?,
+            );
             let (mut from_tcp, mut from_unix) = (tcp.incoming(), unix.incoming());
+            let options = SocketOptions::new();
             for i in 0..3u8 {
-                let client = TcpStream::connect(ring, tcp.local_addr()?);
+                let client = TcpStream::connect(ring, tcp.local_addr()?, &options);
                 let (client, server) = both(client, from_tcp.next()).await;
                 client?.write_all(vec![i]).await.0?;
                 assert_eq!(server.ok_or_else(|| Failure::missing("the connection"))??.read(vec![0; 8]).await.1, [i]);
-                let client = UnixStream::connect_addr(ring, &place);
+                let client = UnixStream::connect_addr(ring, &place, &options);
                 let (client, server) = both(client, from_unix.next()).await;
                 client?.write_all(vec![i]).await.0?;
                 assert_eq!(server.ok_or_else(|| Failure::missing("the connection"))??.read(vec![0; 8]).await.1, [i]);
@@ -321,7 +328,10 @@ fn a_pool_takes_each_of_them_as_a_stream() -> Test {
             let (here, there) = UnixStream::pair(ring)?;
             there.write_all("unix").await.0?;
             assert_eq!(pool.recv(&here).next().await?.as_deref(), Some(&BytesMut::from("unix")));
-            let (here, there) = (UdpSocket::bind(ring, "127.0.0.1:0")?, UdpSocket::bind(ring, "127.0.0.1:0")?);
+            let (here, there) = (
+                UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?,
+                UdpSocket::bind(ring, "127.0.0.1:0", &SocketOptions::new())?,
+            );
             let mut messages = pool.recv(&here);
             for text in ["one", "two"] {
                 there.send_to(text, here.local_addr()?).await.0?;
@@ -387,7 +397,7 @@ fn a_limit_ends_also_what_waits_for_a_slot() -> Test {
 fn a_closed_ring_refuses_and_hands_the_buffer_back() -> Test {
     let ring = Scheduler::new(8)?;
     let (here, _there) = UnixStream::pair(&ring)?;
-    let (udp, handle): (_, Handle) = (UdpSocket::bind(&ring, "127.0.0.1:0")?, (*ring).clone());
+    let (udp, handle): (_, Handle) = (UdpSocket::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?, (*ring).clone());
     here.set_read_timeout(Some(ms(50)))?;
     let to: SocketAddr = udp.local_addr()?;
     drop(ring);
@@ -397,7 +407,7 @@ fn a_closed_ring_refuses_and_hands_the_buffer_back() -> Test {
         assert_eq!((kind(result), buf), (Some(ErrorKind::NotConnected), b"mine".to_vec()));
         let (result, buf) = udp.send_to(b"mine".to_vec(), to).await;
         assert_eq!((kind(result), buf), (Some(ErrorKind::NotConnected), b"mine".to_vec()));
-        assert_eq!(kind(TcpStream::connect(&handle, to).await), Some(ErrorKind::NotConnected));
+        assert_eq!(kind(TcpStream::connect(&handle, to, &SocketOptions::new()).await), Some(ErrorKind::NotConnected));
         Test::Ok(())
     })
 }
@@ -460,7 +470,7 @@ fn the_limits_of_a_listener_hold_for_it_and_its_connections() -> Test {
             for waits in [true, false] {
                 // The other way to accept, which the standard library does.
                 tcp.set_nonblocking(!waits)?;
-                let client = TcpStream::connect(ring, tcp.local_addr()?).await?;
+                let client = TcpStream::connect(ring, tcp.local_addr()?, &SocketOptions::new()).await?;
                 let (server, _) = tcp.accept().await?;
                 assert_eq!((server.read_timeout()?, client.read_timeout()?), (Some(ms(40)), None));
                 let start = Instant::now();

@@ -19,6 +19,7 @@ use std::{
 use common::*;
 use gk_ring_contracts::socket::{Interface, Linger, SocketOptions};
 use gk_ring_core::ring::SharedFd;
+use gk_ring_streams::net;
 use libc::{IPPROTO_IP as IP, IPPROTO_IPV6 as V6, IPPROTO_TCP as TCP, IPPROTO_UDP as UDP, SOL_SOCKET as ANY};
 
 fn options() -> SocketOptions {
@@ -310,7 +311,7 @@ fn a_socket_of_the_ring_takes_them() -> Test {
     on_ring(|ring| {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         options().tcp_nodelay(true).recv_timeout(Duration::from_millis(30)).apply(&listener)?;
-        let listener = gk_ring_streams::net::TcpListener::from_std(ring, listener)?;
+        let listener = net::TcpListener::from_std(ring, listener)?;
         let client = SharedFd::new(TcpStream::connect(listener.local_addr()?)?);
         options().tcp_keepalive_retries(3).apply(&client)?;
         assert_eq!(int(&client, TCP, libc::TCP_KEEPCNT)?, 3);
@@ -320,6 +321,111 @@ fn a_socket_of_the_ring_takes_them() -> Test {
         assert_eq!(server.ttl()?, 5);
         let (read, _) = block_on(ring, server.read(Vec::with_capacity(1)));
         assert_eq!(read.map_err(|error| error.kind()), Err(io::ErrorKind::WouldBlock), "the limit was read when the socket was taken over");
+        Ok(())
+    })
+}
+
+/// Whether it is there, or the error of the kernel.
+fn errno<T>(result: io::Result<T>) -> Result<(), Option<i32>> {
+    result.map(drop).map_err(|error| error.raw_os_error())
+}
+
+/// These do nothing for a socket that is already bound.
+#[test]
+fn bind_sets_them_before() -> Test {
+    on_ring(|ring| {
+        let (home, shared) = ("127.0.0.1:0", options().reuse_port(true));
+        let tcp = net::TcpListener::bind(ring, home, &shared)?;
+        let place = tcp.local_addr()?;
+        net::TcpListener::bind(ring, place, &shared)?;
+        assert_eq!(errno(net::TcpListener::bind(ring, place, &options())), Err(Some(libc::EADDRINUSE)));
+        let udp = net::UdpSocket::bind(ring, home, &shared)?;
+        let place = udp.local_addr()?;
+        net::UdpSocket::bind(ring, place, &shared)?;
+        assert_eq!(errno(net::UdpSocket::bind(ring, place, &options())), Err(Some(libc::EADDRINUSE)));
+
+        // The port of IPv4 stays free.
+        let v6 = net::TcpListener::bind(ring, "[::]:0", &options().only_v6(true))?;
+        net::TcpListener::bind(ring, ("0.0.0.0", v6.local_addr()?.port()), &options())?;
+        let nowhere = "192.0.2.1:0";
+        net::UdpSocket::bind(ring, nowhere, &options().freebind_v4(true))?;
+        assert_eq!(errno(net::UdpSocket::bind(ring, nowhere, &options())), Err(Some(libc::EADDRNOTAVAIL)));
+
+        // The caller has the last word on what the standard library sets.
+        let strict = net::TcpListener::bind(ring, home, &options().reuse_address(false))?;
+        assert_eq!((int(&strict, ANY, libc::SO_REUSEADDR)?, int(&tcp, ANY, libc::SO_REUSEADDR)?), (0, 1));
+        Ok(())
+    })
+}
+
+/// Each function that takes options sets them, and the limits of time are kept, which only the socket here can do.
+#[test]
+fn whatever_binds_or_connects_takes_them() -> Test {
+    on_ring(|ring| {
+        const LIMIT: Duration = Duration::from_millis(30);
+        let list = options().priority(4).recv_timeout(LIMIT).send_timeout(4 * LIMIT);
+        let place = |what: &str| std::env::temp_dir().join(format!("gk-options-{}-{what}", std::process::id()));
+        let abstract_name = |what: &str| -> io::Result<_> {
+            use std::os::linux::net::SocketAddrExt;
+            std::os::unix::net::SocketAddr::from_abstract_name(format!("gk-options-{}-{what}", std::process::id()))
+        };
+        let (at_stream, at_datagram) = (place("stream"), place("datagram"));
+        macro_rules! check {
+            ($socket:expr) => {{
+                let socket = $socket;
+                assert_eq!(int(&socket, ANY, libc::SO_PRIORITY)?, 4);
+                let near = |time: Option<Duration>, wanted: Duration| time.is_some_and(|time| time.abs_diff(wanted) <= LIMIT / 3);
+                assert!(near(socket.read_timeout()?, LIMIT) && near(socket.write_timeout()?, 4 * LIMIT));
+                socket
+            }};
+        }
+        block_on(ring, async {
+            let waited = |result: io::Result<usize>| result.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
+            let tcp = net::TcpListener::bind(ring, "127.0.0.1:0", &list)?;
+            assert_eq!(int(&tcp, ANY, libc::SO_PRIORITY)?, 4);
+            let none = tcp.accept().await.map(drop).map_err(|error| error.kind());
+            assert_eq!(none, Err(io::ErrorKind::WouldBlock), "a listener keeps the limit too");
+            let address = tcp.local_addr()?;
+            assert!(waited(check!(net::TcpStream::connect(ring, address, &list).await?).read(vec![0; 1]).await.0));
+            let stream = check!(net::TcpStream::connect_timeout(ring, &address, Duration::from_secs(5), &list).await?);
+            assert!(waited(stream.read(vec![0; 1]).await.0));
+            assert!(waited(check!(net::UdpSocket::bind(ring, "127.0.0.1:0", &list)?).recv(vec![0; 1]).await.0));
+
+            let _ = (std::fs::remove_file(&at_stream), std::fs::remove_file(&at_datagram));
+            let unix = net::UnixListener::bind(ring, &at_stream, &list)?;
+            let named = net::UnixListener::bind_addr(ring, &abstract_name("stream")?, &list)?;
+            assert_eq!((int(&unix, ANY, libc::SO_PRIORITY)?, int(&named, ANY, libc::SO_PRIORITY)?), (4, 4));
+            assert!(waited(check!(net::UnixStream::connect(ring, &at_stream, &list).await?).read(vec![0; 1]).await.0));
+            assert!(waited(check!(net::UnixStream::connect_addr(ring, &abstract_name("stream")?, &list).await?).read(vec![0; 1]).await.0));
+            assert!(waited(check!(net::UnixDatagram::bind(ring, &at_datagram, &list)?).recv(vec![0; 1]).await.0));
+            assert!(waited(check!(net::UnixDatagram::bind_addr(ring, &abstract_name("datagram")?, &list)?).recv(vec![0; 1]).await.0));
+            std::fs::remove_file(&at_stream)?;
+            std::fs::remove_file(&at_datagram)?;
+            Test::Ok(())
+        })
+    })
+}
+
+#[test]
+fn one_that_is_refused_is_the_error() -> Test {
+    on_ring(|ring| {
+        let of_tcp = options().tcp_nodelay(true);
+        assert_eq!(errno(net::UdpSocket::bind(ring, "127.0.0.1:0", &of_tcp)), Err(Some(libc::ENOPROTOOPT)));
+        // Nothing was made there.
+        let place = std::env::temp_dir().join(format!("gk-options-{}-refused", std::process::id()));
+        assert_eq!(errno(net::UnixListener::bind(ring, &place, &of_tcp)), Err(Some(libc::EOPNOTSUPP)));
+        assert!(!place.exists());
+
+        // The next address is tried, as after any other error: this option is for IPv6.
+        let of_v6 = options().only_v6(true);
+        let addresses: [std::net::SocketAddr; 2] = ["127.0.0.1:0".parse()?, "[::1]:0".parse()?];
+        let listener = net::TcpListener::bind(ring, &addresses[..], &of_v6)?;
+        assert!(listener.local_addr()?.is_ipv6());
+        let other = net::TcpListener::bind(ring, "127.0.0.1:0", &options())?;
+        let both = [other.local_addr()?, listener.local_addr()?];
+        let client = block_on(ring, net::TcpStream::connect(ring, &both[..], &of_v6))?;
+        assert_eq!(client.peer_addr()?, both[1]);
+        assert_eq!(errno(block_on(ring, net::TcpStream::connect(ring, both[0], &of_v6))), Err(Some(libc::ENOPROTOOPT)));
         Ok(())
     })
 }
