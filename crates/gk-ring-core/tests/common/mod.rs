@@ -19,17 +19,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gk_ring_core::{
+use gk_ring_contracts::{
     buf::{IoBuf, IoBufMut},
-    io_uring::{
-        opcode,
-        squeue::Entry,
-        types::{Fd, Timespec},
-    },
-    ring::{AsTarget, Completion, Completions, Operation, SharedFd},
+    completion::{Completion, Completions},
+    target::AsTarget,
+};
+use gk_ring_core::{
+    ring::{Operation, SharedFd},
     with_target,
 };
 use gk_ring_scheduler::{Extension, Scheduler};
+use io_uring::{
+    opcode,
+    squeue::Entry,
+    types::{Fd, Timespec},
+};
 
 /// What a test returns, and a step of one that can fail.
 pub type Test<T = ()> = Result<T, Failure>;

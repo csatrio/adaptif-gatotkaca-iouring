@@ -1,12 +1,15 @@
 //! A small io_uring core for one thread, with hooks to plug more into it. Linux 6.13 or newer.
 //!
 //! - [`ring`]: the ring, the [`Operation`](ring::Operation) trait every operation implements, and the hooks for advanced
-//!   features ([`Completions`](ring::Completions)) and for a scheduler ([`WorkQueue`](ring::WorkQueue)).
+//!   features ([`Completions`](gk_ring_contracts::completion::Completions)) and for a scheduler
+//!   ([`WorkQueue`](gk_ring_contracts::work::WorkQueue)).
 //! - [`advanced`]: the hooks for multishot, zero-copy, registered buffers and files, chains and messages, each there only
 //!   if the kernel has the feature.
-//! - [`buf`]: the buffers an operation can own.
 #![cfg_attr(feature = "fs", doc = "- [`fs`]: operations on files (feature `fs`, on by default).")]
 #![cfg_attr(feature = "net", doc = "- [`net`]: operations on sockets (feature `net`, on by default).")]
+//!
+//! The traits and the plain data it works with, such as the buffers and the settings, are in `gk-ring-contracts`, and the entries in `io-uring`.
+//! Nothing of either is named again here: who uses them depends on them.
 //!
 //! # Example
 //!
@@ -16,7 +19,8 @@
 //! ```
 //! # #[cfg(feature = "fs")] {
 //! use std::{cell::RefCell, pin::Pin, rc::Rc, task::{Context, Poll, Waker}, time::Duration};
-//! use gk_ring_core::{fs, ring::{GkRingBuilder, Ring, Wait, Work, WorkQueue}};
+//! use gk_ring_contracts::{builder::GkRingBuilder, work::{Wait, Work, WorkQueue}};
+//! use gk_ring_core::{fs, ring::Ring};
 //!
 //! /// Keeps what completions leave to do.
 //! #[derive(Default)]
@@ -51,11 +55,6 @@ pub mod fs;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod ring;
-
-/// The buffers an operation can own.
-pub use gk_ring_contracts::buf::{self, BufResult};
-/// The crate the entries are built with, in the version this crate uses.
-pub use io_uring;
 
 /// `flags` with the safety flag `safety`, if the settings of the ring want it. If not, the caller's own flags stand.
 #[cfg(any(feature = "net", kernel = "5.19"))]

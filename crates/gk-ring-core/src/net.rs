@@ -24,13 +24,16 @@ use std::{
     },
 };
 
+use gk_ring_contracts::{
+    buf::{BufResult, IoBuf, IoBufMut},
+    errors::RingError,
+    target::AsTarget,
+};
 use io_uring::{opcode, squeue::Entry};
 
 use crate::{
-    BufResult,
-    buf::{IoBuf, IoBufMut},
     entry_len,
-    ring::{AsTarget, Handle, Op, Operation, RingError, SharedFd, opened},
+    ring::{Handle, Op, Operation, SharedFd, opened},
     with_safety, with_target,
 };
 
@@ -102,7 +105,7 @@ pub struct Send<F, B, By = ()> {
 
 /// Send the initialized bytes of `buf`, like `send(2)`. `flags` are `MSG_*` flags; `MSG_NOSIGNAL` is added, so a connection
 /// that is gone is the error `EPIPE` and never a signal, unless the setting
-/// [`send_no_signal`](crate::ring::GkRingBuilder#structfield.send_no_signal) is off.
+/// [`send_no_signal`](gk_ring_contracts::builder::GkRingBuilder#structfield.send_no_signal) is off.
 ///
 /// Returns how many bytes were taken, which can be fewer than there are.
 pub fn send<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, socket: &F, buf: B, flags: i32) -> Op<Send<F, B, By>> {
@@ -508,7 +511,7 @@ pub struct Accept<F> {
 
 /// Accept a connection on a listening socket, like `accept4(2)`. `flags` are `SOCK_*` flags for the new socket;
 /// `SOCK_CLOEXEC` is added, so it is closed on `exec`, unless the setting
-/// [`accept_close_on_exec`](crate::ring::GkRingBuilder#structfield.accept_close_on_exec) is off.
+/// [`accept_close_on_exec`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_close_on_exec) is off.
 ///
 /// If the future is dropped, a connection that came all the same is closed.
 pub fn accept<F: AsTarget + Clone>(ring: &Handle, socket: &F, flags: i32) -> Op<Accept<F>> {

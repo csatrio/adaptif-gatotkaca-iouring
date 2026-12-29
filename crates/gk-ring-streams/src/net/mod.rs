@@ -115,14 +115,15 @@ use std::{
 use gk_ring_contracts::{
     buf::{BufResult, IoBuf, IoBufMut},
     errors::RingError,
+    target::{AsTarget, Target},
 };
 use gk_ring_core::{
-    io_uring::{opcode, squeue::Entry},
     net::{self, Address},
-    ring::{AsTarget, Handle, Op, Operation, Target},
+    ring::{Handle, Op, Operation},
     with_target,
 };
 use gk_ring_timers::{Deadline, sleep_until};
+use io_uring::{opcode, squeue::Entry};
 
 pub use self::{
     tcp::{TcpIncoming, TcpListener, TcpStream},
@@ -593,8 +594,8 @@ macro_rules! socket {
         }
 
         // SAFETY: that of `Socket`.
-        unsafe impl gk_ring_core::ring::AsTarget for $name {
-            fn target(&self) -> gk_ring_core::ring::Target {
+        unsafe impl gk_ring_contracts::target::AsTarget for $name {
+            fn target(&self) -> gk_ring_contracts::target::Target {
                 self.0.target()
             }
         }

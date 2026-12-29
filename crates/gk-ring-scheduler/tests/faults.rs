@@ -16,12 +16,10 @@ use std::{
 
 use common::*;
 use gk_ring_contracts::completion::Ends;
-use gk_ring_core::{
-    io_uring::opcode,
-    ring::{Handle, Op},
-};
+use gk_ring_core::ring::{Handle, Op};
 use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler};
 use gk_ring_timers::{Sleep, sleep};
+use io_uring::opcode;
 
 /// Starts one operation each time before the kernel is entered, when it is told to.
 #[derive(Default)]
@@ -78,8 +76,8 @@ impl Extension for Hold {
 /// Notes that it completed, unless it was cancelled.
 struct Done(Rc<Cell<bool>>);
 
-impl gk_ring_core::ring::Completions for Done {
-    fn completed(&self, completion: gk_ring_core::ring::Completion) {
+impl gk_ring_contracts::completion::Completions for Done {
+    fn completed(&self, completion: gk_ring_contracts::completion::Completion) {
         self.0.set(completion.res == 0);
     }
 }

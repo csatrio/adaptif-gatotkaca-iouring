@@ -6,13 +6,10 @@ use std::{
     os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
 };
 
-use gk_ring_core::{
-    advanced::accept_multi,
-    io_uring::squeue::Entry,
-    net::Address,
-    ring::{Completion, GkRingBuilder, Handle, Target},
-};
+use gk_ring_contracts::{builder::GkRingBuilder, completion::Completion, target::Target};
+use gk_ring_core::{advanced::accept_multi, net::Address, ring::Handle};
 use gk_ring_timers::Deadline;
+use io_uring::squeue::Entry;
 
 use super::{
     Socket,

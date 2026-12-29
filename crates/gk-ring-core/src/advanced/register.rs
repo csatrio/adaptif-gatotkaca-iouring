@@ -7,7 +7,7 @@ use io_uring::types::{BufRingEntry, IOU_PBUF_RING_INC, IOU_PBUF_RING_MMAP};
 use crate::ring::Handle;
 
 /// Register the descriptor of the ring itself, which building it did already unless the setting
-/// [`register_ring_fd`](crate::ring::GkRingBuilder#structfield.register_ring_fd) is off or there was no place left: from then on the ring enters the kernel by its place in a table of this thread, which
+/// [`register_ring_fd`](gk_ring_contracts::builder::GkRingBuilder#structfield.register_ring_fd) is off or there was no place left: from then on the ring enters the kernel by its place in a table of this thread, which
 /// spares the kernel to look up the file each time: about 40 ns of each system call (Linux 7.0).
 ///
 /// A thread has 16 such places, for all its rings together: with none left this fails with `EBUSY`, and the ring goes on as before.
@@ -66,7 +66,7 @@ pub fn unregister_buffers(ring: &Handle) -> io::Result<()> {
     ring.with_submitter(|submitter| submitter.unregister_buffers())?
 }
 
-/// Make a table of `slots` registered files, all empty. A ring has one. [`Target::Fixed`](crate::ring::Target::Fixed) names a slot.
+/// Make a table of `slots` registered files, all empty. A ring has one. [`Target::Fixed`](gk_ring_contracts::target::Target::Fixed) names a slot.
 #[cfg(kernel = "5.19")]
 pub fn register_files(ring: &Handle, slots: u32) -> io::Result<()> {
     ring.with_submitter(|submitter| submitter.register_files_sparse(slots))?

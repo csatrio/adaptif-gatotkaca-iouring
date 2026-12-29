@@ -12,8 +12,8 @@ use std::{
 };
 
 use common::*;
+use gk_ring_contracts::buf::IoBufMut;
 use gk_ring_core::{
-    buf::IoBufMut,
     fs::{self, OpenOptions},
     ring::SharedFd,
 };

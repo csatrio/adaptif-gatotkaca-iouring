@@ -18,15 +18,13 @@ use std::{
 
 use common::*;
 use gk_ring_contracts::{completion::Ends, work::Wait};
-use gk_ring_core::{
-    io_uring::{
-        opcode,
-        types::{CancelBuilder, Fd},
-    },
-    ring::Handle,
-};
+use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{Extension, GkRingBuilder, IoPoll, Round, Scheduler, SqPoll, TaskRun};
 use gk_ring_timers::{Deadline, Sleep, sleep, sleep_until};
+use io_uring::{
+    opcode,
+    types::{CancelBuilder, Fd},
+};
 
 fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)

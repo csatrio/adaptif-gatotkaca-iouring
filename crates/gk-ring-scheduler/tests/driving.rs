@@ -18,11 +18,13 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::{
-    io_uring::opcode,
-    ring::{Completion, Completions, Ends, Handle, Op, SharedFd, Wait},
+use gk_ring_contracts::{
+    completion::{Completion, Completions, Ends},
+    work::Wait,
 };
+use gk_ring_core::ring::{Handle, Op, SharedFd};
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+use io_uring::opcode;
 
 #[test]
 fn p4_submit_does_not_wait() -> Test {

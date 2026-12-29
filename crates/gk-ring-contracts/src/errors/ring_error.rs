@@ -1,17 +1,8 @@
-//! Every error the crates make themselves, as constants. Only what is known when it happens is made elsewhere: the errno the
-//! kernel answers.
+//! Why a ring refuses something, and the error a caller gets.
 
 use std::{error, fmt, io};
 
-// The numbers of Linux, as this crate has no `libc`. `gk-ring-core` does not build where they are others.
-/// The errno of [`RingError::QueueFull`].
-pub const EBUSY: i32 = 16;
-/// The errno of [`RingError::AddressFamily`].
-pub const EAFNOSUPPORT: i32 = 97;
-/// The errno of [`RingError::WouldBlock`].
-pub const EAGAIN: i32 = 11;
-/// The errno of [`RingError::Cancelled`].
-pub const ECANCELED: i32 = 125;
+use super::{EAFNOSUPPORT, EAGAIN, EBUSY, ECANCELED};
 
 /// Why a ring refuses something. Plain data: to make one, copy it and compare it costs nothing.
 ///

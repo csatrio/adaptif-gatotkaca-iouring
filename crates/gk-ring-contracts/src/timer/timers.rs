@@ -1,44 +1,9 @@
-//! Waiting for a time: until when, and who keeps the timers.
+//! Who keeps the timers, and how far one is.
 
-use std::{
-    task::{Poll, Waker},
-    time::{Duration, Instant},
-};
+use std::task::{Poll, Waker};
 
+use super::Deadline;
 use crate::errors::RingError;
-
-/// A point in time to wait for, or none. The earlier one is the smaller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Deadline {
-    /// This one.
-    At(Instant),
-    /// It never comes.
-    Never,
-}
-
-impl Deadline {
-    /// `limit` from now. `Duration::MAX`, and what is further away than an `Instant` can say, is never.
-    pub fn after(limit: Duration) -> Self {
-        if limit == Duration::MAX {
-            return Self::Never;
-        }
-        Instant::now().checked_add(limit).map_or(Self::Never, Self::At)
-    }
-
-    /// Whether it has come.
-    pub fn is_over(self) -> bool {
-        match self {
-            Self::At(time) => time <= Instant::now(),
-            Self::Never => false,
-        }
-    }
-}
-
-impl From<Instant> for Deadline {
-    fn from(time: Instant) -> Self {
-        Self::At(time)
-    }
-}
 
 /// How far a timer is. Who waits keeps it, and only the [`Timers`] it is registered with change it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -89,17 +54,6 @@ impl Timers for NoTimers {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_deadline_is_a_time_or_never() {
-        let [now, later] = [Duration::ZERO, Duration::from_secs(60)].map(Deadline::after);
-        assert!(now < later && later < Deadline::Never && later == later.min(Deadline::Never));
-        assert_eq!([now, later, Deadline::Never].map(Deadline::is_over), [true, false, false]);
-        for endless in [Duration::MAX, Duration::MAX - Duration::from_nanos(1)] {
-            assert_eq!(Deadline::after(endless), Deadline::Never);
-        }
-        assert!(Deadline::from(Instant::now()).is_over());
-    }
 
     #[test]
     fn who_keeps_no_timers_says_so() {

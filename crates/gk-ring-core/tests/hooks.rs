@@ -15,15 +15,17 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::{
-    io_uring::{
-        cqueue, opcode,
-        squeue::{Entry, Flags},
-        types::{Fd, Timespec},
-    },
-    ring::{Completion, Completions, Ends, GkRingBuilder, Handle, Operation, SharedFd},
+use gk_ring_contracts::{
+    builder::GkRingBuilder,
+    completion::{Completion, Completions, Ends},
 };
+use gk_ring_core::ring::{Handle, Operation, SharedFd};
 use gk_ring_scheduler::Scheduler;
+use io_uring::{
+    cqueue, opcode,
+    squeue::{Entry, Flags},
+    types::{Fd, Timespec},
+};
 
 #[test]
 fn multishot_accept() -> Test {

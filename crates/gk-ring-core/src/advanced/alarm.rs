@@ -7,15 +7,18 @@ use std::{
     time::Duration,
 };
 
+use gk_ring_contracts::{
+    builder::SqPoll,
+    completion::{Completion, Completions},
+    errors::RingError,
+};
 use io_uring::{
     opcode,
     squeue::{Entry, Flags},
     types::{TimeoutFlags, Timespec},
 };
 
-use gk_ring_contracts::builder::SqPoll;
-
-use crate::ring::{Completion, Completions, Handle, RingError, Token};
+use crate::ring::{Handle, Token};
 
 /// Goes off again and again, each time after the time it is set to, until that is changed (`IORING_TIMEOUT_MULTISHOT`): one entry in one
 /// slot of the ring, however often. It is for whoever keeps many timers and has the next of them end the sleep of the ring.

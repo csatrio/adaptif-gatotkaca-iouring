@@ -16,14 +16,18 @@ use std::{
 };
 
 use common::*;
-use gk_ring_contracts::work::{Idle, Place};
+use gk_ring_contracts::{
+    completion::{Completion, Completions, Ends},
+    target::Target,
+    work::{Idle, Place},
+};
 use gk_ring_core::{
     advanced::poll_multi,
     fs,
-    io_uring::{opcode, types::Fd},
-    ring::{Completion, Completions, Ends, Handle, Op, SharedFd, Target, Token},
+    ring::{Handle, Op, SharedFd, Token},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler};
+use io_uring::{opcode, types::Fd};
 
 /// A ring with `slots` slots, all of them for operations.
 fn ring(slots: u32) -> io::Result<Scheduler> {

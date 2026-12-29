@@ -13,7 +13,8 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::ring::{Close, GkRingBuilder, Handle, Op, SharedFd};
+use gk_ring_contracts::builder::GkRingBuilder;
+use gk_ring_core::ring::{Close, Handle, Op, SharedFd};
 use gk_ring_scheduler::Scheduler;
 
 /// The close of a file that has no other handle.

@@ -22,18 +22,18 @@ use std::{
 
 use common::*;
 use gk_ring_contracts::{
-    builder::GkRingBuilder,
+    builder::{GkRingBuilder, SqPoll},
     completion::{Completion, Completions, Ends},
     target::{AsTarget, Target},
     work::Wait,
 };
 use gk_ring_core::{
     advanced::*,
-    io_uring::{cqueue, types::BufRingEntry},
     ring::{Handle, Ring},
 };
 use gk_ring_scheduler::{Extension, Round, Scheduler};
 use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
+use io_uring::{cqueue, types::BufRingEntry};
 
 /// A provided buffer ring: four buffers of 16 bytes. Buffers given back are published in one go, before the kernel is entered.
 struct Buffers {

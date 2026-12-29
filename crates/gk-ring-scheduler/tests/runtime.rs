@@ -21,15 +21,12 @@ use gk_ring_contracts::{
     completion::{Completion, Completions, Ends},
     work::Backlog,
 };
-use gk_ring_core::{
-    advanced::InboxAddress,
-    io_uring::{
-        opcode,
-        types::{Fd, Timespec},
-    },
-    ring::Handle,
-};
+use gk_ring_core::{advanced::InboxAddress, ring::Handle};
 use gk_ring_scheduler::{Entered, Extension, GkRingBuilder, Round, Scheduler, TaskRun};
+use io_uring::{
+    opcode,
+    types::{Fd, Timespec},
+};
 
 fn millis(millis: u64) -> Duration {
     Duration::from_millis(millis)

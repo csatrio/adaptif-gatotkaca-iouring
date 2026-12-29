@@ -13,6 +13,7 @@ gk-ring-contracts.workspace = true
 [dev-dependencies]
 gk-ring-core = { workspace = true, features = ["fs", "net"] }
 gk-ring-scheduler.workspace = true
+io-uring.workspace = true
 
 [lints]
 workspace = true

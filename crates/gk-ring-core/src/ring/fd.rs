@@ -19,17 +19,18 @@ use super::{Handle, Op, Operation};
 
 /// Build an entry for a [`Target`]: `with_target!(file.target(), |fd| opcode::Read::new(fd, ptr, len).build())`.
 ///
-/// `fd` is an `io_uring::types::Fd` or an `io_uring::types::Fixed`, which an opcode takes both.
+/// `fd` is an `io_uring::types::Fd` or an `io_uring::types::Fixed`, which an opcode takes both. The crate that uses it depends on
+/// `io-uring` and `gk-ring-contracts`, as every crate with an operation of its own does.
 #[macro_export]
 macro_rules! with_target {
     ($target:expr, |$fd:ident| $entry:expr) => {
         match $target {
-            $crate::ring::Target::Fd(raw) => {
-                let $fd = $crate::io_uring::types::Fd(raw);
+            ::gk_ring_contracts::target::Target::Fd(raw) => {
+                let $fd = ::io_uring::types::Fd(raw);
                 $entry
             }
-            $crate::ring::Target::Fixed(slot) => {
-                let $fd = $crate::io_uring::types::Fixed(slot);
+            ::gk_ring_contracts::target::Target::Fixed(slot) => {
+                let $fd = ::io_uring::types::Fixed(slot);
                 $entry
             }
         }

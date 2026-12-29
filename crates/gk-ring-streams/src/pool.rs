@@ -14,28 +14,31 @@ use bytes::{Buf, BytesMut};
 use gk_ring_bytes::ForBytes;
 use gk_ring_contracts::{
     buf::IoBufMut,
+    builder::SqPoll,
+    completion::{Completion, Completions, Ends},
     errors::RingError,
+    target::{AsTarget, Target},
     work::{Idle, Place},
 };
 use gk_ring_core::{
-    advanced::{BufRingMemory, BufRingUse, SqPoll, read_multi, recv_msg_multi, recv_multi, register_buf_ring, unregister_buf_ring},
+    advanced::{BufRingMemory, BufRingUse, read_multi, recv_msg_multi, recv_multi, register_buf_ring, unregister_buf_ring},
     fs,
-    io_uring::{cqueue, squeue::Entry, types::RecvMsgOut},
     net::{self, Address},
-    ring::{AsTarget, Completion, Completions, Ends, Handle, Op, Target, Token},
+    ring::{Handle, Op, Token},
 };
+use io_uring::{cqueue, squeue::Entry, types::RecvMsgOut};
 
 use crate::{Room, buffers::Buffers, net::MessageSocket};
 
 /// Buffers that the kernel picks from, for all receives of a ring to share: idle connections hold none. Cheap to clone.
 ///
-/// It has at most [`pool_buffers`](gk_ring_core::ring::GkRingBuilder#structfield.pool_buffers) of
-/// [`pool_buffer_size`](gk_ring_core::ring::GkRingBuilder#structfield.pool_buffer_size) bytes, and makes them when they are needed. A chunk that came and was not taken yet
+/// It has at most [`pool_buffers`](gk_ring_contracts::builder::GkRingBuilder#structfield.pool_buffers) of
+/// [`pool_buffer_size`](gk_ring_contracts::builder::GkRingBuilder#structfield.pool_buffer_size) bytes, and makes them when they are needed. A chunk that came and was not taken yet
 /// keeps one. When all are in use, a stream goes on with an ordinary read into memory of its own, one at a time: it never waits for a
 /// chunk that another task holds. So what comes faster than it is taken waits in the kernel, and the peer with it.
 ///
 /// A stream takes a slot of the ring. Between two chunks it gives it up if an operation waits for one, such as the send of an answer (the setting
-/// [`stop_idle_multishot`](gk_ring_core::ring::GkRingBuilder#structfield.stop_idle_multishot)).
+/// [`stop_idle_multishot`](gk_ring_contracts::builder::GkRingBuilder#structfield.stop_idle_multishot)).
 ///
 /// Make the buffers large enough for a whole message: one that comes in pieces costs a completion for each.
 ///

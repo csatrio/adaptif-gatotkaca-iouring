@@ -5,9 +5,10 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
 };
 
+use gk_ring_contracts::errors::RingError;
 use io_uring::{opcode, squeue::Entry, types::Fd};
 
-use crate::ring::{Handle, RingError, Token};
+use crate::ring::{Handle, Token};
 
 /// The address of an inbox, for other threads. A message to it is a completion for the owner of the inbox, and wakes its ring if that
 /// sleeps in the kernel.

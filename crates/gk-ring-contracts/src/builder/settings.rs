@@ -1,7 +1,8 @@
-//! Every setting of a ring and of what drives it, with its default. No other place of these crates decides such a value.
+//! The settings themselves, their defaults and setters.
 
 use std::time::Duration;
 
+use super::{IoPoll, SqPoll, TaskRun};
 use crate::work::Wait;
 
 /// The settings of a ring. `Ring::build` of `gk-ring-core` and `Scheduler::build` of `gk-ring-scheduler` take it, and so can a
@@ -218,61 +219,4 @@ impl GkRingBuilder {
         shutdown_wait: Duration,
         shutdown_poll: Duration,
     }
-}
-
-/// When the kernel finishes the work of completions, which it does on the thread of the ring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TaskRun {
-    /// When the thread asks for completions (`IORING_SETUP_DEFER_TASKRUN`). The least interruption.
-    Deferred,
-    /// At the next system call of the thread, whichever it is (`IORING_SETUP_COOP_TASKRUN`).
-    Cooperative,
-    /// At once: the kernel interrupts the thread. Completions are there without a system call, at the cost of the rest.
-    Immediate,
-}
-
-/// Whether a thread of the kernel looks for entries in the submission queue (`IORING_SETUP_SQPOLL`), so that starting operations takes
-/// no system call.
-///
-/// The thread uses a whole core while it looks, so it needs one that the thread of the ring does not run on. It can run where the thread
-/// that builds the ring can: if that is pinned to one core, both share it and get almost nothing done, unless this pins it to another.
-///
-/// It is no gain by itself: the entries go to another core and the completions come back. Operations that cost the kernel next to
-/// nothing take longer this way. Measure it with yours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SqPoll {
-    /// There is none: entries are handed over by a system call, many at a time.
-    Off,
-    /// There is one.
-    On {
-        /// After this long without entries it sleeps, and the next entries wake it with a system call. In milliseconds, rounded up, and
-        /// at least one.
-        idle: Duration,
-    },
-    /// There is one that runs only on one core.
-    Pinned {
-        /// As for [`On`](Self::On).
-        idle: Duration,
-        /// The number of the core. The kernel refuses to build the ring if there is none, or if it is not for this process.
-        cpu: u32,
-    },
-}
-
-/// Whether the kernel asks the device for completions (`IORING_SETUP_IOPOLL`), instead of waiting for its interrupt. A little less
-/// latency for a whole core.
-///
-/// Such a ring can only read and write files opened with `O_DIRECT`, on a device with queues for it: for the driver `nvme` the
-/// parameter `poll_queues` makes them. Another file ends with `EOPNOTSUPP`. Messages to other rings work too. Everything else, such as
-/// to open a file, a timer or a socket, ends with `EINVAL`, and nothing can be cancelled.
-///
-/// Waiting for completions does not sleep, and does not look at a time limit: it returns when one is there, or earlier without one. With
-/// [`SqPoll`] the thread of the kernel asks the device, and waiting is as usual.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IoPoll {
-    /// It waits for the interrupt.
-    Off,
-    /// It asks all the time.
-    Spin,
-    /// It sleeps for a part of the time that such operations took lately, and then asks (`IORING_SETUP_HYBRID_IOPOLL`).
-    Hybrid,
 }

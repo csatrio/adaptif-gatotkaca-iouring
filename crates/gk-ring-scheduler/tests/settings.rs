@@ -16,18 +16,17 @@ use common::*;
 use gk_ring_contracts::{completion::Ends, work::Wait};
 use gk_ring_core::{
     advanced::register_ring_fd,
-    fs,
-    io_uring::{
-        opcode,
-        squeue::{Entry, Flags},
-        types::{Fd, Timespec},
-    },
-    net,
+    fs, net,
     ring::{Operation, SharedFd},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, IoPoll, Scheduler, SqPoll, TaskRun};
 use gk_ring_streams::{Pool, read_file};
 use gk_ring_timers::sleep;
+use io_uring::{
+    opcode,
+    squeue::{Entry, Flags},
+    types::{Fd, Timespec},
+};
 
 fn build(settings: GkRingBuilder) -> io::Result<Scheduler> {
     Scheduler::build(&settings, ())

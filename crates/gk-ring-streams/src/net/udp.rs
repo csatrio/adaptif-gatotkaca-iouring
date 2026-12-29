@@ -15,13 +15,13 @@ use bytes::BytesMut;
 
 use gk_ring_contracts::{
     buf::{BufResult, IoBuf, IoBufMut},
+    builder::GkRingBuilder,
+    completion::Completion,
     errors::RingError,
+    target::Target,
 };
-use gk_ring_core::{
-    io_uring::squeue::Entry,
-    net::Address,
-    ring::{Completion, GkRingBuilder, Handle, Target},
-};
+use gk_ring_core::{net::Address, ring::Handle};
+use io_uring::squeue::Entry;
 
 use super::{
     MessageSocket, Socket, as_std, fed,

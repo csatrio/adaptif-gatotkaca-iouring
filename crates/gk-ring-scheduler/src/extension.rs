@@ -71,7 +71,8 @@ pub struct Round {
 ///
 /// ```
 /// use std::{io, time::Duration};
-/// use gk_ring_core::{advanced::{SqPoll, let_kernel_pick, register_files}, ring::Handle};
+/// use gk_ring_contracts::builder::SqPoll;
+/// use gk_ring_core::{advanced::{let_kernel_pick, register_files}, ring::Handle};
 /// use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler};
 ///
 /// /// A table of files whose slots the kernel hands out, on a ring whose entries a thread of the kernel takes.

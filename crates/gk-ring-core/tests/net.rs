@@ -15,8 +15,8 @@ use std::{
 };
 
 use common::*;
+use gk_ring_contracts::buf::{IoBufMut as _, Slice};
 use gk_ring_core::{
-    buf::{IoBufMut as _, Slice},
     net::{self, Address},
     ring::SharedFd,
 };

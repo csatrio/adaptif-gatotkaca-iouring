@@ -14,11 +14,15 @@ use std::{
 
 use common::{Hour, Log, Nop, Read, Test, Tracked, errno, pipe, poll_once};
 #[cfg(kernel = "5.13")]
-use gk_ring_core::advanced::{IoPoll, SqPoll};
-use gk_ring_core::{
-    io_uring::{opcode, squeue::Flags, types::Timespec},
-    ring::{Deadline, Ends, GkRingBuilder, Place, Reaped, Ring, RingError, SharedFd, Steps, TaskRun, Timer, Timers, Wait, Work, WorkQueue},
+use gk_ring_contracts::{
+    builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun},
+    completion::Ends,
+    errors::RingError,
+    timer::{Deadline, Timer, Timers},
+    work::{Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
+use gk_ring_core::ring::{Ring, SharedFd};
+use io_uring::{opcode, squeue::Flags, types::Timespec};
 
 /// Keeps the work in a list.
 #[derive(Default)]

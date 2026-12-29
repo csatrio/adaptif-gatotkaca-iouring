@@ -11,7 +11,7 @@ use std::{
 
 use bytes::BytesMut;
 use gk_ring_contracts::{buf::IoBufMut, errors::RingError};
-use gk_ring_core::io_uring::types::BufRingEntry;
+use io_uring::types::BufRingEntry;
 
 /// The most entries the kernel takes.
 const MOST: u16 = 1 << 15;

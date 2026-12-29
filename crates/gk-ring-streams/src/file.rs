@@ -7,10 +7,10 @@ use std::{
 
 use bytes::BytesMut;
 use gk_ring_bytes::ForBytes;
-use gk_ring_contracts::buf::IoBufMut;
+use gk_ring_contracts::{buf::IoBufMut, target::AsTarget};
 use gk_ring_core::{
     fs,
-    ring::{AsTarget, Handle, Op},
+    ring::{Handle, Op},
 };
 
 use crate::Room;
@@ -19,7 +19,7 @@ use crate::Room;
 ///
 /// For a file with an end, on a disk or in memory. It is not for one opened with `O_DIRECT`, whose buffers have to be aligned.
 ///
-/// The chunks have [`file_chunk`](gk_ring_core::ring::GkRingBuilder#structfield.file_chunk) bytes, the last one fewer. It starts with the
+/// The chunks have [`file_chunk`](gk_ring_contracts::builder::GkRingBuilder#structfield.file_chunk) bytes, the last one fewer. It starts with the
 /// first call of [`next`](FileReader::next). While a chunk is worked on, the next is read. Not more than one: the kernel reads ahead of a
 /// file by itself, and more reads at once were not faster (`docs/ARCHITECTURE.md`, "Speed").
 pub fn read_file<F: AsTarget + Clone>(ring: &Handle, file: &F, range: impl RangeBounds<u64>) -> FileReader<F> {

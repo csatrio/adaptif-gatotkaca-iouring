@@ -18,13 +18,13 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 
 | File | Holds |
 |---|---|
-| `gk-ring-contracts/src/buf.rs` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
-| `gk-ring-contracts/src/target.rs` | `AsTarget`, `Target`: how an operation names its file |
-| `gk-ring-contracts/src/completion.rs` | `Completion`, `Completions`, `Ends` |
-| `gk-ring-contracts/src/work.rs` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
-| `gk-ring-contracts/src/timer.rs` | `Deadline`; `Timers`, who keeps timers; `Timer`, how far one is |
-| `gk-ring-contracts/src/errors.rs` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
-| `gk-ring-contracts/src/builder.rs` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
+| `gk-ring-contracts/src/buf/` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
+| `gk-ring-contracts/src/target/` | `AsTarget`, `Target`: how an operation names its file |
+| `gk-ring-contracts/src/completion/` | `Completion`, `Completions`, `Ends` |
+| `gk-ring-contracts/src/work/` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
+| `gk-ring-contracts/src/timer/` | `Deadline`; `Timers`, who keeps timers; `Timer`, how far one is |
+| `gk-ring-contracts/src/errors/` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
+| `gk-ring-contracts/src/builder/` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
 | `gk-ring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
 | `gk-ring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |

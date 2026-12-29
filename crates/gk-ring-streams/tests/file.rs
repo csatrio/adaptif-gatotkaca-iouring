@@ -15,7 +15,8 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::ring::{Backlog, SharedFd};
+use gk_ring_contracts::work::Backlog;
+use gk_ring_core::ring::SharedFd;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
 use gk_ring_streams::{BytesMut, read_file};
 

@@ -16,6 +16,7 @@ gk-ring-core = { workspace = true, features = ["fs", "net"] }
 gk-ring-streams.workspace = true
 gk-ring-timers.workspace = true
 gk-ring-utils.workspace = true
+io-uring.workspace = true
 libc.workspace = true
 
 [lints]

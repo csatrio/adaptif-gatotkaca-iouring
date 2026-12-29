@@ -20,17 +20,18 @@ use std::{
 };
 
 use common::*;
-use gk_ring_core::{
-    advanced::*,
-    io_uring::{
-        cqueue, opcode,
-        squeue::Entry,
-        types::{BufRingEntry, DestinationSlot, Fd, RecvMsgOut, Timespec},
-    },
-    net::Address,
-    ring::{Completion, Ends, Handle, Target, TaskRun},
+use gk_ring_contracts::{
+    builder::{IoPoll, SqPoll, TaskRun},
+    completion::{Completion, Ends},
+    target::Target,
 };
+use gk_ring_core::{advanced::*, net::Address, ring::Handle};
 use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+use io_uring::{
+    cqueue, opcode,
+    squeue::Entry,
+    types::{BufRingEntry, DestinationSlot, Fd, RecvMsgOut, Timespec},
+};
 
 fn file(file: &impl AsRawFd) -> Target {
     Target::Fd(file.as_raw_fd())
@@ -415,7 +416,7 @@ fn files_are_opened_and_accepted_into_the_table() -> Test {
         let_kernel_pick(ring, 2, 2)?;
         let slot = |number| DestinationSlot::try_from_slot_target(number).map_err(|_| Failure::missing("the slot"));
         let mut byte = Box::new([1u8]);
-        let mut read = |number| opcode::Read::new(gk_ring_core::io_uring::types::Fixed(number), byte.as_mut_ptr(), 1).build();
+        let mut read = |number| opcode::Read::new(io_uring::types::Fixed(number), byte.as_mut_ptr(), 1).build();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         // SAFETY: the path, the byte and the listener outlive the entries, which are waited for.
         unsafe {
@@ -771,7 +772,7 @@ fn an_alarm_that_was_ended_says_so_and_can_be_set_again() -> Test {
         let owner = Log::new(());
         let alarm = Alarm::new(ring, owner.clone())?;
         alarm.set(Duration::from_secs(3600))?;
-        let all = opcode::AsyncCancel2::new(gk_ring_core::io_uring::types::CancelBuilder::any().all()).build();
+        let all = opcode::AsyncCancel2::new(io_uring::types::CancelBuilder::any().all()).build();
         // SAFETY: no pointers and no files.
         unsafe { one(ring, all) }?;
         owner.wait(ring, 1)?;

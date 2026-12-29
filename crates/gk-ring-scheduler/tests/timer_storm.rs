@@ -19,12 +19,10 @@ use std::{
 
 use common::*;
 use gk_ring_contracts::{completion::Ends, work::Wait};
-use gk_ring_core::{
-    io_uring::{opcode, types::CancelBuilder},
-    ring::Handle,
-};
+use gk_ring_core::ring::Handle;
 use gk_ring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gk_ring_timers::{Deadline, Sleep, sleep};
+use io_uring::{opcode, types::CancelBuilder};
 
 /// Later than this is late, besides the tick. A thread that has a core for itself is within 1 ms.
 const SLACK: Duration = Duration::from_millis(5);

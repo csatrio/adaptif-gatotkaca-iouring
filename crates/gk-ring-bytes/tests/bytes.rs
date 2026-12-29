@@ -5,7 +5,7 @@ mod common;
 
 use bytes::{Bytes, BytesMut};
 use common::Test;
-use gk_ring_core::buf::{IoBuf, IoBufMut};
+use gk_ring_contracts::buf::{IoBuf, IoBufMut};
 // All that a program needs which takes the types from `bytes` itself.
 use gk_ring_bytes as _;
 

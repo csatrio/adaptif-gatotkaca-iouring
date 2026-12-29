@@ -23,6 +23,8 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
 
 ## Dependencies
 `gk-ring-contracts`, `io-uring`, `libc`. Another is the user's decision (Q8).
+Nothing of them is re-exported (Q52): `just check` refuses it. A crate that names a buffer, a setting or an entry depends on `gk-ring-contracts` or
+`io-uring` itself; `with_target!` names both by their crate.
 
 ## Layout
 - `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `slots.rs`, `uring.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
@@ -30,7 +32,7 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
 - A new operation goes in `fs` or `net` if it is basic (Q3, Q4); an advanced feature gets a crate of its own on the hooks.
 - A new hook in `advanced` has `#[cfg(kernel = "<version>")]` (Q33), with a version of the list in `build.rs`, a line in the table of its
   module, and a test in `tests/advanced.rs` with the same `cfg`. It is plumbing: an entry or a registration, and no state.
-  What the kernel takes only when the ring is made is a setting of `GkRingBuilder`, and `advanced` re-exports its type (Q34).
+  What the kernel takes only when the ring is made is a setting of `GkRingBuilder`, with its type (Q34).
 - `fs`, `net` and `advanced` use only what another crate could: the public trait, never the inside of `ring`.
 
 ## Invariants

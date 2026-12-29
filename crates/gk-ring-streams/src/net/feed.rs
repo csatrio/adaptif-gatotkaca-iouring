@@ -25,14 +25,15 @@ use std::{
 };
 
 use gk_ring_contracts::{
+    builder::GkRingBuilder,
+    completion::{Completion, Completions, Ends},
     errors::RingError,
+    target::Target,
     work::{Idle, Place},
 };
-use gk_ring_core::{
-    io_uring::squeue::Entry,
-    ring::{Completion, Completions, Ends, GkRingBuilder, Handle, Target, Token},
-};
+use gk_ring_core::ring::{Handle, Token};
 use gk_ring_timers::{Deadline, sleep_until};
+use io_uring::squeue::Entry;
 
 use super::Socket;
 

@@ -20,8 +20,8 @@
 //!
 //! | Feature | Hooks | Linux |
 //! |---|---|---|
-//! | a thread of the kernel takes the entries: no system call to submit | `SqPoll`, for the setting `sq_poll` | 5.13 |
-//! | asking the device for completions instead of waiting for its interrupt | `IoPoll`, for the setting `io_poll` | 5.1 |
+//! | a thread of the kernel takes the entries: no system call to submit | the setting `sq_poll` | 5.13 |
+//! | asking the device for completions instead of waiting for its interrupt | the setting `io_poll` | 5.1 |
 //! | entering the kernel without looking up the ring's descriptor: on by default | `register_ring_fd`, `unregister_ring_fd` | 5.18 |
 //! | chains | `chain`, `quiet_chain` | 5.3, 5.17 |
 //! | a time limit for one entry | `with_timeout` | 5.5 |
@@ -44,12 +44,12 @@
 //! # Polling
 //!
 //! `SqPoll` and `IoPoll` have to be known when the ring is built, so they are settings of
-//! [`GkRingBuilder`](crate::ring::GkRingBuilder):
+//! [`GkRingBuilder`](gk_ring_contracts::builder::GkRingBuilder):
 //!
 //! ```
 //! # #[cfg(kernel = "5.13")] {
 //! use std::time::Duration;
-//! use gk_ring_core::{advanced::SqPoll, ring::GkRingBuilder};
+//! use gk_ring_contracts::builder::{GkRingBuilder, SqPoll};
 //!
 //! let settings = GkRingBuilder::new().sq_poll(SqPoll::Pinned { idle: Duration::from_millis(50), cpu: 3 });
 //! # assert_eq!(settings.entries, 1024);
@@ -74,11 +74,8 @@ pub use self::address::InboxAddress;
 pub use self::alarm::Alarm;
 #[cfg(kernel = "5.15")]
 pub use self::register::*;
-#[cfg(kernel = "5.1")]
-pub use gk_ring_contracts::builder::IoPoll;
-#[cfg(kernel = "5.13")]
-pub use gk_ring_contracts::builder::SqPoll;
 
+use gk_ring_contracts::{completion::Completion, target::Target};
 use io_uring::{
     cqueue, opcode,
     squeue::{Entry, Flags},
@@ -87,10 +84,7 @@ use io_uring::{
 
 #[cfg(kernel = "5.19")]
 use crate::with_safety;
-use crate::{
-    ring::{Completion, Handle, Target},
-    with_target,
-};
+use crate::{ring::Handle, with_target};
 
 /// Set `flags` on every entry but the last.
 #[cfg(kernel = "5.3")]
@@ -103,14 +97,14 @@ fn linked<const N: usize>(entries: [Entry; N], flags: Flags) -> [Entry; N] {
 }
 
 /// A chain: each entry starts when the one before it succeeded. After one that fails or is short, the rest ends with `ECANCELED`. Each
-/// has its completion: start it with [`Ends::Each`](crate::ring::Ends::Each).
+/// has its completion: start it with [`Ends::Each`](gk_ring_contracts::completion::Ends::Each).
 #[cfg(kernel = "5.3")]
 pub fn chain<const N: usize>(entries: [Entry; N]) -> [Entry; N] {
     linked(entries, Flags::IO_LINK)
 }
 
 /// A chain with one completion: that of the last entry, or of the first that fails. Start it with
-/// [`Ends::Once`](crate::ring::Ends::Once). No entry may be a multishot or a zero-copy one.
+/// [`Ends::Once`](gk_ring_contracts::completion::Ends::Once). No entry may be a multishot or a zero-copy one.
 ///
 /// A send in front needs `MSG_WAITALL`: otherwise one that sent only a part counts as a success, and nothing tells of it.
 #[cfg(kernel = "5.17")]
@@ -119,7 +113,7 @@ pub fn quiet_chain<const N: usize>(entries: [Entry; N]) -> [Entry; N] {
 }
 
 /// `entry` with a time limit. When it is over, the entry ends with `ECANCELED` and the limit with `ETIME`; otherwise the limit
-/// ends with `ECANCELED`. Both have a completion: start them with [`Ends::Each`](crate::ring::Ends::Each).
+/// ends with `ECANCELED`. Both have a completion: start them with [`Ends::Each`](gk_ring_contracts::completion::Ends::Each).
 ///
 /// The kernel reads `limit` when the entries are submitted.
 #[cfg(kernel = "5.5")]
@@ -135,7 +129,7 @@ pub fn poll_multi(file: Target, events: u32) -> Entry {
 
 /// Accept connections until it is cancelled or fails. Each result is a new file descriptor, which the owner has to close. `flags` are
 /// `SOCK_*` flags; `SOCK_CLOEXEC` is added unless the setting
-/// [`accept_close_on_exec`](crate::ring::GkRingBuilder#structfield.accept_close_on_exec) is off.
+/// [`accept_close_on_exec`](gk_ring_contracts::builder::GkRingBuilder#structfield.accept_close_on_exec) is off.
 #[cfg(kernel = "5.19")]
 pub fn accept_multi(ring: &Handle, listener: Target, flags: i32) -> Entry {
     let flags = with_safety(flags, libc::SOCK_CLOEXEC, ring.settings().accept_close_on_exec);
@@ -232,7 +226,7 @@ const REPORT_USAGE: u16 = if cfg!(kernel = "6.2") { 1 << 3 } else { 0 };
 
 /// Send from where the bytes are. The first completion has the result, and the bytes are free with the last, the notification: see
 /// `was_copied`. If the send fails there can be only one. `flags` are `MSG_*` flags; `MSG_NOSIGNAL` is added unless the setting
-/// [`send_no_signal`](crate::ring::GkRingBuilder#structfield.send_no_signal) is off.
+/// [`send_no_signal`](gk_ring_contracts::builder::GkRingBuilder#structfield.send_no_signal) is off.
 ///
 /// The pages count as locked memory of the user (`RLIMIT_MEMLOCK`) until then: a long send can fail with `ENOMEM`.
 #[cfg(kernel = "6.0")]

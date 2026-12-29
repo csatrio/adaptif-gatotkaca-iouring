@@ -10,6 +10,11 @@ use std::{
     path::Path,
 };
 
+use gk_ring_contracts::{
+    buf::{BufResult, IoBuf, IoBufMut},
+    errors::RingError,
+    target::AsTarget,
+};
 use io_uring::{
     opcode,
     squeue::Entry,
@@ -17,10 +22,8 @@ use io_uring::{
 };
 
 use crate::{
-    BufResult,
-    buf::{IoBuf, IoBufMut},
     entry_len,
-    ring::{AsTarget, Handle, Op, Operation, RingError, SharedFd, opened},
+    ring::{Handle, Op, Operation, SharedFd, opened},
     with_target,
 };
 
@@ -218,7 +221,7 @@ pub struct Open {
 }
 
 /// Open the file at `path`, relative to the working directory. It is closed on `exec` (`O_CLOEXEC`),
-/// unless the setting [`open_close_on_exec`](crate::ring::GkRingBuilder#structfield.open_close_on_exec) is off.
+/// unless the setting [`open_close_on_exec`](gk_ring_contracts::builder::GkRingBuilder#structfield.open_close_on_exec) is off.
 pub fn open(ring: &Handle, path: impl AsRef<Path>, options: &OpenOptions) -> Op<Open> {
     match (c_path(path.as_ref()), options.flags(ring.settings().open_close_on_exec)) {
         (Ok(path), Ok(flags)) => ring.start(Open { path, flags, mode: options.mode }),

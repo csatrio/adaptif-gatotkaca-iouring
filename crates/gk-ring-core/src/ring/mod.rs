@@ -4,7 +4,7 @@
 //! |---|---|
 //! | an operation with one entry and one result | [`Operation`], [`Handle::start`] |
 //! | multishot operations, zero-copy sends, linked chains | [`Completions`], [`Handle::start_entries`] |
-//! | registered buffers and files, buffer rings | [`Handle::with_submitter`], [`AsTarget`] |
+//! | registered buffers and files, buffer rings | [`Handle::with_submitter`], [`AsTarget`](gk_ring_contracts::target::AsTarget) |
 //! | messages from other rings | [`Handle::open_inbox`] |
 //! | entries that come and go in one slot, which is kept for them | [`Handle::start_for_inbox`] |
 //! | the same with ready-made entries, there only if the kernel has the feature | [`advanced`](crate::advanced) |
@@ -25,14 +25,12 @@ use std::{
     time::Duration,
 };
 
-use gk_ring_contracts::builder::{IoPoll, SqPoll};
-pub use gk_ring_contracts::{
-    builder::{GkRingBuilder, TaskRun},
-    completion::{Completion, Completions, Ends},
+use gk_ring_contracts::{
+    builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun},
+    completion::{Completions, Ends},
     errors::{self, RingError},
-    target::{AsTarget, Target},
     timer::{Deadline, Timer, Timers},
-    work::{Backlog, Idle, Place, Reaped, Steps, Wait, Work, WorkQueue},
+    work::{Backlog, Idle, Place, Reaped, Steps, Wait, WorkQueue},
 };
 use io_uring::{
     EnterFlags, IoUring, Submitter, opcode,

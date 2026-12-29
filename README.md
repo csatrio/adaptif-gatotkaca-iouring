@@ -50,12 +50,16 @@ scheduler's. That is why you can replace either.
 [dependencies]
 gk-ring-core = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-core" }
 gk-ring-scheduler = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-scheduler" }
+# For buffer traits, completions, socket options and settings by name; no crate names them for another:
+gk-ring-contracts = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-contracts" }
 # For sockets, BytesMut and streams:
 gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
 gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
 bytes = "1"
 # For sleep and timeout:
 gk-ring-timers = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-timers" }
+# For operations of your own, whose entries are of this crate:
+io-uring = "0.7.17"
 ```
 
 `gk-ring-core` has the features `fs` and `net`, both on by default.
@@ -240,7 +244,8 @@ use std::io;
 
 use bytes::{Bytes, BytesMut};
 use gk_ring_bytes as _; // makes `BytesMut` a buffer of the ring
-use gk_ring_core::{buf::IoBufMut, net, ring::{Handle, SharedFd}};
+use gk_ring_contracts::buf::IoBufMut;
+use gk_ring_core::{net, ring::{Handle, SharedFd}};
 
 /// The next message that ends with a newline. What came behind it stays in `buf`.
 async fn next_line(ring: &Handle, socket: &SharedFd, buf: &mut BytesMut) -> io::Result<Bytes> {
@@ -534,7 +539,8 @@ the `unsafe` function `Handle::start_entries`.
 ```rust
 use std::{cell::RefCell, io, rc::Rc, thread};
 
-use gk_ring_core::{advanced::InboxAddress, ring::{Completion, Completions, Handle}};
+use gk_ring_contracts::completion::{Completion, Completions};
+use gk_ring_core::{advanced::InboxAddress, ring::Handle};
 
 /// Hears of each message.
 #[derive(Default)]
@@ -561,7 +567,9 @@ the same way.
 ```rust
 use std::io;
 
-use gk_ring_core::{io_uring::{opcode, squeue::Entry}, ring::{AsTarget, Operation, SharedFd}, with_target};
+use gk_ring_contracts::target::AsTarget;
+use gk_ring_core::{ring::{Operation, SharedFd}, with_target};
+use io_uring::{opcode, squeue::Entry};
 
 /// Set the length of a file.
 struct Truncate {

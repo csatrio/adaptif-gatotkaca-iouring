@@ -1,15 +1,6 @@
-//! How an operation names its file.
+//! What has such a name.
 
-use std::os::fd::RawFd;
-
-/// How an entry names a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// By file descriptor.
-    Fd(RawFd),
-    /// By slot of the ring's registered file table.
-    Fixed(u32),
-}
+use super::Target;
 
 /// A file an operation can work on. The operation keeps the value until the kernel is done.
 ///

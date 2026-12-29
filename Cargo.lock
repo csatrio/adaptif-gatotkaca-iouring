@@ -28,6 +28,7 @@ dependencies = [
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-scheduler",
+ "io-uring",
 ]
 
 [[package]]
@@ -54,6 +55,7 @@ dependencies = [
  "gk-ring-timers",
  "gk-ring-utils",
  "gk-timer-wheel",
+ "io-uring",
  "libc",
 ]
 
@@ -67,6 +69,7 @@ dependencies = [
  "gk-ring-core",
  "gk-ring-scheduler",
  "gk-ring-timers",
+ "io-uring",
  "libc",
 ]
 
@@ -79,6 +82,7 @@ dependencies = [
  "gk-ring-scheduler",
  "gk-ring-utils",
  "gk-timer-wheel",
+ "io-uring",
  "libc",
 ]
 

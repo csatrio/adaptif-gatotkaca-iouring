@@ -15,16 +15,17 @@ use std::{
 };
 
 use common::*;
+use gk_ring_contracts::{completion::Ends, target::Target};
 use gk_ring_core::{
     advanced::{BufRingMemory, BufRingUse, InboxAddress, chain, quiet_chain, recv_multi, register_buf_ring},
-    io_uring::{
-        opcode,
-        squeue::{Entry, Flags},
-        types::{BufRingEntry, Fd, TimeoutFlags, Timespec},
-    },
-    ring::{Ends, Handle, Op, Operation, SharedFd, Target, Token},
+    ring::{Handle, Op, Operation, SharedFd, Token},
 };
 use gk_ring_scheduler::{Extension, GkRingBuilder, Scheduler, SqPoll, TaskRun};
+use io_uring::{
+    opcode,
+    squeue::{Entry, Flags},
+    types::{BufRingEntry, Fd, TimeoutFlags, Timespec},
+};
 
 /// An entry that ends at once.
 fn nop() -> Entry {
@@ -345,7 +346,7 @@ impl Extension for GivesBack {
         self.at(Hook::BeforeEnter);
     }
 
-    fn wait(&self, configured: gk_ring_core::ring::Wait) -> gk_ring_core::ring::Wait {
+    fn wait(&self, configured: gk_ring_contracts::work::Wait) -> gk_ring_contracts::work::Wait {
         self.at(Hook::Wait);
         configured
     }
