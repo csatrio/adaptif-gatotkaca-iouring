@@ -131,7 +131,9 @@ has the id in its `user_data`, with bit 63, and `Slots::complete` looks at the a
 a cancel for a dropped operation that found no room (QA.md Q39). `cancels.rs` keeps these ids. The scheduler asks again at the next `submit`
 or `park`, then every `cancel_retry`, and `park` sleeps no longer than until then. The core tells whether that target was missed before (`Missed`), so that
 the pause is only for that one: another, and one that the kernel was not asked for at all, does not wait for it. An id stays with the scheduler until the
-kernel is asked, also if a hook panics while room is made. `tests/storm.rs` does all of this at random.
+kernel is asked, also if a hook panics while room is made. `tests/storm.rs` does all of this at random. An id leaves the list only by
+being asked for: nothing tells the scheduler that its target ended. So with a `cancel_retry` of `Duration::MAX`, which never asks a second time, one that was
+missed again is not kept at all. `tests/memory.rs` counts the bytes that many cancels leave behind.
 
 ## Timers
 

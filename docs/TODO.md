@@ -16,3 +16,9 @@
 - `libc` 1.0 (Q57): `epoll_event` in `gk-ring-timers` has other fields there, and what fails behind that was not seen. Waits on its stable release, and on
   `io-uring` using it.
 - Compare speed with the source on real traffic, then decide on its tuning (PARITY.md P23): waits on the user.
+- A shutdown that gives up (`shutdown_wait` over, or a `Ring` dropped without one) wakes nobody who waits for an operation or for what a multishot
+  entry brings (`accept`, a UDP receive, `next` of a pool): a task without a time limit sleeps on, though its next poll would say `NotConnected`.
+  Nothing tells an owner that its ring was closed. `who_waits_is_woken_by_a_shutdown_that_does_not_wait` in `gk-ring-streams/tests/given_up.rs`
+  shows it and is ignored. Waits on the user: whether `Completions` gets a way to hear of the end.
+- `GlobalTimer`: if `epoll_pwait2` failed again and again, its thread would not sleep (`global.rs` passes over the error). Read only, never seen:
+  waits on a way to plant that fault.

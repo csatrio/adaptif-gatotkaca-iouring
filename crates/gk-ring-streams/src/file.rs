@@ -6,11 +6,12 @@ use std::{
     io, mem,
     ops::{Bound, RangeBounds},
     pin::Pin,
+    task::Poll,
 };
 
 use bytes::BytesMut;
 use gk_ring_bytes::ForBytes;
-use gk_ring_contracts::{buf::IoBufMut, target::AsTarget};
+use gk_ring_contracts::{buf::IoBufMut, errors::RingError, target::AsTarget};
 use gk_ring_core::{
     fs,
     ring::{Handle, Op, WhileAside},
@@ -79,12 +80,21 @@ impl<F: AsTarget + Clone> FileReader<F> {
             self.spare = chunk;
         }
         self.start()?;
+        let ring = &self.ring;
         let Some(reading) = &mut self.reading else { return Ok(None) };
-        let (result, buf) = {
+        let ended = {
             let waits = Waits(reading);
-            poll_fn(|cx| Pin::new(&mut *waits.0).poll(cx)).await
+            poll_fn(|cx| match Pin::new(&mut *waits.0).poll(cx) {
+                Poll::Ready(ended) => Poll::Ready(Ok(ended)),
+                // The ring was closed before the kernel was done with the read: nothing tells of its end any more.
+                Poll::Pending if ring.is_closed() => Poll::Ready(Err(RingError::Closed)),
+                Poll::Pending => Poll::Pending,
+            })
+            .await
         };
+        // Given up with its memory, which the kernel may still use, if the ring is closed.
         self.reading = None;
+        let (result, buf) = ended?;
         match result? {
             0 => {
                 self.end = self.at;

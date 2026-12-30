@@ -7,7 +7,7 @@ use std::{
     mem::{self, ManuallyDrop},
     pin::Pin,
     rc::Rc,
-    task::{Context, Poll, Waker, ready},
+    task::{Context, Poll, Waker},
 };
 
 use bytes::{Buf, BytesMut};
@@ -345,12 +345,17 @@ impl<F: AsTarget + Clone> Drop for Waits<'_, F> {
             Once::RecvFrom(op) => op.set_aside(WhileAside::MayStop),
         }
         let feed = &self.0.feed;
-        {
+        let (was, offers) = {
             let mut state = feed.state.borrow_mut();
             state.waits = false;
-            if state.offer != Place::New || !matches!(state.stage, Stage::Armed(_)) {
-                return;
-            }
+            // Nobody is to be woken for a call that is over: the stream keeps nothing of its task.
+            let was = mem::replace(&mut state.waker, Waker::noop().clone());
+            (was, state.offer == Place::New && matches!(state.stage, Stage::Armed(_)))
+        };
+        // Code of the executor: while nothing is borrowed.
+        drop(was);
+        if !offers {
+            return;
         }
         let owner = Rc::downgrade(feed);
         let place = feed.group.ring.offer_slot(owner);
@@ -420,21 +425,29 @@ impl<F: AsTarget + Clone> Receiver<F> {
         let mut registered = false;
         let messages = matches!(self.feed.kind, Kind::RecvFrom(_));
         loop {
-            let (result, buf) = match &mut self.once {
+            let polled = match &mut self.once {
                 Once::None => match self.poll_feed(cx, &mut registered) {
                     Some(poll) => return poll,
                     None => continue,
                 },
-                Once::Read(op) => ready!(Pin::new(op).poll(cx)),
-                Once::Recv(op) => ready!(Pin::new(op).poll(cx)),
-                Once::RecvFrom(op) => {
-                    let (result, buf) = ready!(Pin::new(op).poll(cx));
+                Once::Read(op) => Pin::new(op).poll(cx),
+                Once::Recv(op) => Pin::new(op).poll(cx),
+                Once::RecvFrom(op) => Pin::new(op).poll(cx).map(|(result, buf)| {
                     let len = result.map(|(len, from)| {
                         self.from = from;
                         len
                     });
                     (len, buf)
+                }),
+            };
+            let Poll::Ready((result, buf)) = polled else {
+                if !self.feed.group.ring.is_closed() {
+                    return Poll::Pending;
                 }
+                // The ring was closed before the kernel was done with it: nothing tells of its end any more. It is given up, with its memory, which
+                // the kernel may still use, and the start that follows says what is wrong.
+                self.once = Once::None;
+                continue;
             };
             self.once = Once::None;
             if matches!(&result, Err(error) if [Some(libc::ECANCELED), Some(libc::EINTR)].contains(&error.raw_os_error())) {

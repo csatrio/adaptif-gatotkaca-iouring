@@ -56,6 +56,8 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 `tests/driving.rs`: submit, park, shutdown (rows P4 to P7, P13, P15 to P17). `tests/extension.rs`: what an extension can do.
 `tests/runtime.rs`: the same for what the driver of a runtime needs.
 `tests/line.rs`: more operations than slots. `tests/aside.rs`: operations that nobody waits for at the moment. `tests/cancel.rs`: cancels that miss, and memory after a shutdown that gave up.
+`tests/memory.rs`: memory over time. Its allocator counts the bytes of the thread of a test, which starts and cancels the same thing many times, at each moment: after
+three times as many it holds no more. A new list or a new way to give something up gets a test there.
 `tests/timers.rs`: timers, on every kind of ring.
 `tests/faults.rs`: what happens when the kernel refuses at one moment (`common/faults.rs` of the core takes the place of `syscall`).
 `tests/storm.rs`: random work on random settings, with timers, completions that drive the ring, hooks that panic and a kernel that refuses, checked for lost wakes, leaks and use after free; run it longer after a change to starting,

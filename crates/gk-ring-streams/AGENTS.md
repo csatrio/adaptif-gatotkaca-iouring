@@ -63,3 +63,5 @@ gk-ring-streams --test accept every_connection'` (about 5 s).
 run it longer after a change to `pool.rs` or `buffers.rs`: `STREAM_SEEDS=12000 cargo test --release -p gk-ring-streams --test storm`
 (about 50 s). `tests/net_storm.rs` is the same for `net` and for streams of many full buffers, with tasks that are polled only when they are
 woken and a kernel that refuses at times: `NET_SEEDS=5000 cargo test --release -p gk-ring-streams --test net_storm` (about 40 s). The unit tests of `src/buffers.rs` run under miri.
+`tests/memory.rs`: memory and files over time. Calls that are given up at each moment, and sockets, streams and pools that come and go, many times and then three
+times as often: the thread holds no more bytes (`common/held.rs` of the core) and the process no more files. What keeps something between two calls gets a test there.

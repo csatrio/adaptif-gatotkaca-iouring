@@ -71,6 +71,9 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 - Dependencies have a minimum and no upper limit: `bytes` 1.9, `io-uring` 0.7.17. `libc` is any stable version from 0.2.160 on (Q57).
 
 ### Fixed
+- Found by a bug hunt on cancelling and on memory over time, each in `GOTCHAS.md`: with a `cancel_retry` of `Duration::MAX` the scheduler kept a number for good for each
+  cancel that missed twice; a `next` of a pool or of `read_file` that began after a shutdown had given up could wait for good; a stream of a pool kept the waker of a call
+  that was given up. New tests count the bytes of a thread and the files of the process over many calls that are given up (`tests/memory.rs`, `tests/given_up.rs`).
 - Found by a bug hunt on the scheduler and the sockets, each in `GOTCHAS.md`: streams that give up waiting, and files that are read ahead, could take every
   slot from what their own tasks do next; cancels that waited for others, were lost in a panic, or met a timer that was just going off; vectored calls without room or bytes.
 - Timers of a ring: late or lost when the kernel refused the entry that tells it of them, late with a `Wait` for several completions, never woken if

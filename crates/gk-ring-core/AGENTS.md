@@ -58,4 +58,5 @@ In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
 - `src/ring/slots.rs`: the state machine, under miri. `tests/` needs a real ring, which miri does not have.
 - `tests/ring.rs` (starting, dropping, closing), `hooks.rs` (each advanced feature in small), `advanced.rs` (the hooks of `advanced`), `by_hand.rs` (a ring without the
   scheduler), `fs.rs`, `net.rs`. A test of driving, waiting or shutdown belongs in `gk-ring-scheduler`.
-- `tests/common/`: a small executor and operations, used by the tests of the other crates too.
+- `tests/common/`: a small executor and operations, used by the tests of the other crates too. `held.rs` there is an allocator that counts the bytes of a thread, for the tests
+  of memory over time (`tests/memory.rs` of the scheduler and of the streams).

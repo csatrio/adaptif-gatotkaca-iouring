@@ -13,6 +13,8 @@ pub(crate) struct Cancels {
     state: RefCell<State>,
     /// While false, there are none: looked at in every round.
     any: Cell<bool>,
+    /// The setting `cancel_retry` is `Duration::MAX`: what was not found again and again is not asked for another time.
+    once: bool,
 }
 
 /// Their ids, each once.
@@ -34,12 +36,20 @@ enum Since {
 }
 
 impl Cancels {
+    pub(crate) fn new(retry: Duration) -> Self {
+        Self { once: retry == Duration::MAX, ..Self::default() }
+    }
+
     #[inline]
     pub(crate) fn any(&self) -> bool {
         self.any.get()
     }
 
     pub(crate) fn add(&self, id: u64, missed: Missed) {
+        // Nothing tells when it ends: kept without ever being asked for, it would stay for good, and each one more.
+        if self.once && missed == Missed::Again {
+            return;
+        }
         self.any.set(true);
         let mut state = self.state.borrow_mut();
         if state.now.contains(&id) {
@@ -150,6 +160,21 @@ mod tests {
         cancels.add(6, First);
         cancels.add(6, Again);
         assert_eq!((ask(&cancels, Duration::ZERO), cancels.any()), (vec![6], false));
+    }
+
+    #[test]
+    fn nothing_is_kept_for_what_is_never_asked_for_again() {
+        let cancels = Cancels::new(Duration::MAX);
+        cancels.add(3, Again);
+        assert_eq!((cancels.any(), cancels.due_in(Duration::MAX)), (false, Duration::MAX));
+        // The first time counts as before, and one that waits for it is not taken out.
+        cancels.add(3, First);
+        cancels.add(3, Again);
+        assert_eq!((cancels.any(), ask(&cancels, Duration::MAX), cancels.any()), (true, vec![3], false));
+        // With any other time it is kept.
+        let cancels = Cancels::new(HOUR);
+        cancels.add(3, Again);
+        assert!(cancels.any());
     }
 
     #[test]

@@ -154,10 +154,13 @@ a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 | Found: a panic in a hook between two steps | What was taken off a list, and not done yet? What was only to be noted after the call? |
 | Found: a call with nothing in it | No room, no bytes, no address: does it end as the standard library does, or wait? |
 | Found: the kernel tries again | What is left of a request that had to wait: its data, its place in the buffer? Compare the contents, not only the count. |
+| Found: what only leaves by being asked for | Does a list shrink when what it names ended, or only when it is looked at? With every setting, also one that never looks (`cancel_retry` at `Duration::MAX`)? Count the bytes over many times (`tests/memory.rs`). |
+| Found: kept from the call before | What does a call find that the last one left: an operation in flight, a waker? Does it end if the ring was closed meanwhile, and is the task of a call that was given up let go? |
 
 - The method is `<academy>/general/review/hardening-rounds.md` ("Skills"): rounds, each with another way of looking, until one finds nothing.
 - A suspicion is a bug only with a test that fails for it, and that ends by itself if the bug makes it hang. Fix the cause, then read the
   fix as new code: the next round hunts it too.
+- `tests/memory.rs` of the scheduler and of the streams do each way of giving something up many times and count what is left: a new way gets a test there.
 - `tests/storm.rs` and `tests/timer_storm.rs` of the scheduler, `tests/net_storm.rs` and `every_connection` in `tests/accept.rs` and `every_message` in `tests/udp.rs` and `whoever_waits` in `tests/idle.rs` of the streams, and `many_threads` of the timers run at length (their `AGENTS.md` have the commands), and learn to do what the hunt found missing in them.
 - Plant faults in the changed lines, to see that a test notices each. Rebuild for each one: a copy that keeps the old file times is not
   compiled again, and the results are those of the fault before.

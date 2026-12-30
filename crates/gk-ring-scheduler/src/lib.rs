@@ -245,7 +245,7 @@ impl<X: Extension> Scheduler<X> {
             early: Cell::new(false),
             line: Line::default(),
             offers: Offers::new(settings.stop_idle_multishot),
-            cancels: Cancels::default(),
+            cancels: Cancels::new(settings.cancel_retry),
             timers: Rc::new(Wakeups::new(settings.timer_tick)),
             early_submits: Cell::new(0),
             full_queue_submits: settings.full_queue_submits,
