@@ -58,22 +58,24 @@ pub fn growth(cycle: impl FnMut(usize) -> Test) -> Test<isize> {
 
 /// The same with another number of times, for what takes long.
 ///
-/// Something rare can happen for the first time only then, and a list that was never used gets its first memory, once. So what has grown is
-/// counted again over as many times as there were so far: what leaks grows again, even a list that doubles.
+/// A count is taken at one moment, and that moment is not always quiet: something rare can happen for the first time only then, so that a
+/// list that was never used gets its first memory, once, and what is held for a while (a cancel that is asked again later, a completion
+/// that is late with `SqPoll`) can be there at one count and gone at the next. So what has changed is counted again, each time over as many
+/// times as there were so far, and it is growth only if it grew every time: what leaks grows again, even a list that doubles. Less is never a leak.
 pub fn growth_over(rounds: usize, mut cycle: impl FnMut(usize) -> Test) -> Test<isize> {
     for round in 0..rounds {
         cycle(round)?;
     }
-    let before = HELD.get();
-    for round in rounds..4 * rounds {
-        cycle(round)?;
+    let mut grown = 0;
+    for window in [rounds..4 * rounds, 4 * rounds..8 * rounds, 8 * rounds..16 * rounds] {
+        let before = HELD.get();
+        for round in window {
+            cycle(round)?;
+        }
+        grown = HELD.get() - before;
+        if grown <= 0 {
+            return Ok(0);
+        }
     }
-    if HELD.get() == before {
-        return Ok(0);
-    }
-    let before = HELD.get();
-    for round in 4 * rounds..8 * rounds {
-        cycle(round)?;
-    }
-    Ok(HELD.get() - before)
+    Ok(grown)
 }

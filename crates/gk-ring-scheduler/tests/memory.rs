@@ -82,6 +82,40 @@ fn ring(slots: u32) -> io::Result<Scheduler> {
     Scheduler::build(&GkRingBuilder::new().entries(slots).completions(slots).timer_slot(false), ())
 }
 
+/// The measure itself: it finds what is kept for good, and passes over what is only held for a while.
+#[test]
+fn the_count_finds_a_leak_and_not_what_is_held_for_a_while() -> Test {
+    let mut kept = Vec::new();
+    assert!(
+        growth_over(20, |round| {
+            kept.push(round);
+            Ok(())
+        })? > 0,
+        "a list with one number for each time"
+    );
+    // A slow one too: a byte each time, in a list that doubles.
+    let mut bytes = Vec::new();
+    assert!(
+        growth_over(20, |_| {
+            bytes.push(0u8);
+            Ok(())
+        })? > 0,
+        "a list with one byte for each time"
+    );
+    // There at some counts and gone at others, as a cancel that is asked again later is.
+    let mut held = Vec::new();
+    let grown = growth_over(20, |round| {
+        if round % 7 < 3 {
+            held.push(Box::new(round))
+        } else {
+            held.clear()
+        }
+        Ok(())
+    })?;
+    assert_eq!(grown, 0, "what is let go again");
+    Ok(())
+}
+
 #[test]
 fn an_operation_dropped_at_any_moment_leaves_nothing() -> Test {
     on_ring(|ring| {
