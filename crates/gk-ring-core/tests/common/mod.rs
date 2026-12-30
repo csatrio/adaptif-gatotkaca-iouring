@@ -21,11 +21,12 @@ use std::{
 
 use gk_ring_contracts::{
     buf::{IoBuf, IoBufMut},
+    builder::GkRingBuilder,
     completion::{Completion, Completions},
     target::AsTarget,
 };
 use gk_ring_core::{
-    ring::{Operation, SharedFd},
+    ring::{Op, Operation, SharedFd, WhileAside},
     with_target,
 };
 use gk_ring_scheduler::{Extension, Scheduler};
@@ -178,6 +179,42 @@ pub fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
 
 pub fn pipe() -> io::Result<(PipeReader, PipeWriter)> {
     io::pipe()
+}
+
+/// When an operation hears that its ring closed while the kernel had it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// A task waits for it.
+    Awaited,
+    /// It was set aside before the ring closed.
+    Aside,
+    /// It is set aside after the ring closed.
+    AsideLater,
+}
+
+/// Poll `operation` once, close its ring without a wait for the kernel, and tell whether the task was woken and what a poll says then. The
+/// future comes back: it is for the caller to drop it, or not.
+pub fn after_the_end<O: Operation>(ring: Scheduler, mut operation: Op<O>, how: Lost) -> (bool, Poll<O::Output>, Op<O>) {
+    assert_eq!(ring.settings().shutdown_wait, Duration::ZERO, "the kernel would be waited for");
+    let flag = Arc::new(Flag::default());
+    let waker = Waker::from(flag.clone());
+    assert!(std::pin::Pin::new(&mut operation).poll(&mut Context::from_waker(&waker)).is_pending());
+    if how == Lost::Aside {
+        operation.set_aside(WhileAside::GoesOn);
+    }
+    flag.0.store(false, SeqCst);
+    drop(ring);
+    let woken = flag.0.load(SeqCst);
+    if how == Lost::AsideLater {
+        operation.set_aside(WhileAside::GoesOn);
+    }
+    let polled = std::pin::Pin::new(&mut operation).poll(&mut Context::from_waker(&waker));
+    (woken, polled, operation)
+}
+
+/// A ring whose shutdown gives up at once: what is in flight then stays so.
+pub fn gives_up() -> io::Result<Scheduler> {
+    Scheduler::build(&GkRingBuilder::new().entries(4).shutdown_wait(Duration::ZERO), ())
 }
 
 pub struct Nop;

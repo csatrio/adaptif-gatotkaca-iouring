@@ -507,7 +507,7 @@ The ones you are most likely to change:
 | `completions` | 2048 | how many operations can be open at once. **A server needs more than it has idle connections.** At most 65,536. The setter `entries` raises it to twice as many entries |
 | `sq_poll` | `SqPoll::Off` | a kernel thread takes the entries, so submitting needs no system call. It uses a whole core: `SqPoll::On { idle }`, or `Pinned { idle, cpu }` |
 | `io_poll` | `IoPoll::Off` | ask the disk instead of waiting for its interrupt: `Spin` or `Hybrid`. Such a ring only reads and writes files with `O_DIRECT` |
-| `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel. After that, who still waits is woken: an `accept`, a receive of messages or a `next` ends with `NotConnected`, and a read or write stays pending, as its buffer cannot come back |
+| `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel. After that, who still waits is woken: what has no buffer of yours in flight ends with `NotConnected` (an `accept`, a `connect`, an open, a receive of messages, a `next`), and a read or write stays pending, as its buffer cannot come back: see "Cancelling and errors" |
 | `accept_multishot` | off | a `TcpListener` or `UnixListener` accepts all connections with one entry, also before you ask for them |
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
 | `udp_recv_from_multishot` | off | a `UdpSocket` receives all messages with one entry, also before you ask for them |
@@ -667,7 +667,7 @@ for what waits between the ring and the kernel. `is_closed` says whether the rin
 
 If the ring is dropped before the kernel is done with your entries (`shutdown_wait` was over), no completion comes any more. Your owner then hears
 `Completions::closed`, once: wake there who waits for it. The owner itself is kept, as the kernel may still use what it holds. A task that waits for an
-operation is woken as well, and the operation still has no result: its buffer cannot come back.
+operation is woken as well. What its future says then is `Operation::lost`: nothing unless the operation says otherwise, as a buffer cannot come back.
 
 | Feature | Hooks | Linux |
 |---|---|---|
@@ -748,6 +748,17 @@ unsafe impl Operation for Truncate {
 ```
 
 Start it with `ring.start(Truncate { file, len }).await`.
+
+If the ring is dropped while the kernel still has the operation, its future never ends, unless the operation has `lost`. That returns what the
+future says then, and may free nothing the entry points to, as the kernel may still use it: leak it. `Truncate` points to nothing, so it could have
+
+```rust,ignore
+    fn lost(self) -> Result<Self::Output, Self> {
+        Ok(Err(io::ErrorKind::NotConnected.into()))
+    }
+```
+
+An operation that owns a buffer of its caller leaves `lost` as it is: the buffer cannot be handed back.
 
 ## Cancelling and errors
 
@@ -882,6 +893,9 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
   `advanced` do what its documentation says.
 - **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `gk_ring_core::net` a message that finds the peer full arrives
   empty ([a bug of Linux 7.0](docs/KERNEL_BUG.md)). `UnixDatagram` of `gk-ring-streams` avoids it.
+- **A read or write that outlives its ring never ends**, if the shutdown gave up before the kernel was done with it (`shutdown_wait` was over). Its
+  task is woken: ask `is_closed` of the handle there, and drop the future. That is safe, and leaks the buffer, to which the kernel may still write.
+  What has no buffer of yours ends with `NotConnected` by itself: `accept`, `connect`, `open`, `fsync`, `statx`, `close`.
 - **No `IO_DRAIN`.** While such an entry waits, the kernel can cancel nothing, and a shutdown takes its whole time.
 - **`read_file` is not for `O_DIRECT`**, which needs aligned buffers.
 - **A pool grows** when it is needed and does not shrink.

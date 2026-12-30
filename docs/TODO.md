@@ -16,7 +16,5 @@
 - `libc` 1.0 (Q57): `epoll_event` in `gk-ring-timers` has other fields there, and what fails behind that was not seen. Waits on its stable release, and on
   `io-uring` using it.
 - Compare speed with the source on real traffic, then decide on its tuning (PARITY.md P23): waits on the user.
-- After a shutdown that gave up, a read, write or connect of a socket of `gk_ring_streams::net` that was in flight is woken and stays pending (Q58): its
-  buffer cannot come back. Those without a buffer of the caller (`accept`, `connect`) could end with `NotConnected`. Waits on a caller that needs it.
 - `GlobalTimer`: if `epoll_pwait2` failed again and again, its thread would not sleep (`global.rs` passes over the error). Read only, never seen:
   waits on a way to plant that fault.

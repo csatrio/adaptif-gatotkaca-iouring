@@ -245,6 +245,12 @@ unsafe impl Operation for Open {
     fn discard(self, result: io::Result<u32>, flags: u32) {
         drop(self.complete(result, flags));
     }
+
+    /// The kernel may still read the path: it is leaked. A file that it opens all the same stays open, as nobody hears its number.
+    fn lost(self) -> Result<Self::Output, Self> {
+        std::mem::forget(self.path);
+        Ok(Err(RingError::Closed.into()))
+    }
 }
 
 /// The operation of [`fsync`] and [`fdatasync`].
@@ -276,6 +282,11 @@ unsafe impl<F: AsTarget> Operation for Fsync<F> {
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
         result.map(drop)
+    }
+
+    /// Nothing is pointed to. Whether the data reached the disk is not known.
+    fn lost(self) -> Result<Self::Output, Self> {
+        Ok(Err(RingError::Closed.into()))
     }
 }
 
@@ -332,5 +343,14 @@ unsafe impl Operation for Statx {
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<libc::statx> {
         result.map(|_| *self.answer)
+    }
+
+    /// The kernel may still read the path and write the answer: both are leaked.
+    fn lost(self) -> Result<Self::Output, Self> {
+        Box::leak(self.answer);
+        if let Subject::Path(path) = self.subject {
+            std::mem::forget(path);
+        }
+        Ok(Err(RingError::Closed.into()))
     }
 }

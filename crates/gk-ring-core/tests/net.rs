@@ -2,6 +2,8 @@
 #![cfg(all(feature = "net", not(miri)))] // io_uring is a system call miri does not know.
 
 mod common;
+#[path = "common/faults.rs"]
+mod faults;
 
 use std::{
     io::{self, ErrorKind, Read as _, Write as _},
@@ -11,6 +13,7 @@ use std::{
         linux::net::SocketAddrExt as _,
         unix::net::{SocketAddr as UnixAddress, UnixDatagram, UnixListener, UnixStream},
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -166,6 +169,55 @@ fn p53_connecting_to_nobody() -> Test {
         });
         Ok(())
     })
+}
+
+/// A shutdown that does not wait leaves an accept and a connect with the kernel. Each ends then, as it owns no buffer of a caller: the task
+/// that waits is woken and hears that the ring is closed, and the handle of the socket is let go. Also if nobody waited at that moment.
+#[test]
+fn an_accept_and_a_connect_end_when_the_ring_closed_before_the_kernel_was_done() -> Test {
+    for how in [Lost::Awaited, Lost::Aside, Lost::AsideLater] {
+        // Only a task that waits is there to be woken.
+        let woken = how != Lost::Aside;
+        let ring = gives_up()?;
+        let listener = SharedFd::new(TcpListener::bind("127.0.0.1:0")?);
+        let accept = net::accept(&ring, &listener, 0);
+        let (was_woken, polled, mut accept) = after_the_end(ring, accept, how);
+        let Poll::Ready(result) = polled else { panic!("an accept would wait for ever: {how:?}") };
+        assert_eq!((was_woken, kind(result)), (woken, Some(ErrorKind::NotConnected)), "an accept: {how:?}");
+        assert!(poll_once(&mut accept).is_pending(), "it ended");
+        drop(accept);
+        assert!(listener.try_into_owned().is_ok(), "the accept let its handle go: {how:?}");
+
+        let ring = gives_up()?;
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let client = socket(libc::AF_INET);
+        let connect = net::connect(&ring, &client, server.local_addr()?);
+        // It can be done as soon as the kernel sees it: so the kernel refuses what the shutdown submits.
+        faults::refuse(u32::MAX, libc::EAGAIN);
+        let (was_woken, polled, connect) = after_the_end(ring, connect, how);
+        faults::refuse(0, 0);
+        let Poll::Ready(result) = polled else { panic!("a connect would wait for ever: {how:?}") };
+        assert_eq!((was_woken, kind(result)), (woken, Some(ErrorKind::NotConnected)), "a connect: {how:?}");
+        drop(connect);
+        assert!(client.try_into_owned().is_ok(), "the connect let its handle go: {how:?}");
+    }
+    Ok(())
+}
+
+/// The control: a receive has the buffer of its caller, to which the kernel may still write. It is woken, never ends, and keeps its handle.
+#[test]
+fn a_receive_never_ends_when_the_ring_closed_before_the_kernel_was_done() -> Test {
+    for how in [Lost::Awaited, Lost::Aside, Lost::AsideLater] {
+        let ring = gives_up()?;
+        let (_client, server) = connected()?;
+        let receive = net::recv(&ring, &server, Vec::with_capacity(8), 0);
+        let (was_woken, polled, mut receive) = after_the_end(ring, receive, how);
+        assert_eq!((was_woken, polled.is_pending()), (how != Lost::Aside, true), "{how:?}");
+        assert!(poll_once(&mut receive).is_pending());
+        drop(receive);
+        assert!(server.try_into_owned().is_err(), "what the kernel may use is kept: {how:?}");
+    }
+    Ok(())
 }
 
 #[test]

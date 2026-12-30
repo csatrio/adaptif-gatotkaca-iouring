@@ -4,7 +4,7 @@ use std::{
     fmt, io,
     pin::Pin,
     rc::Rc,
-    task::{Context, Poll, Waker, ready},
+    task::{Context, Poll, Waker},
 };
 
 use gk_ring_contracts::{
@@ -26,13 +26,16 @@ use super::{
 /// in the [`Op`] future, and in the ring if the future is dropped early, until the kernel is done.
 ///
 /// Exactly one of [`complete`](Self::complete), [`rejected`](Self::rejected) and [`discard`](Self::discard) is called.
-/// The exception is a ring that was dropped and could not wait for the operation any longer: the value is then leaked.
+/// The exception is a ring that was dropped and could not wait for the operation any longer: [`lost`](Self::lost) is called if
+/// the future is polled after that, and the value is leaked otherwise.
 ///
 /// # Safety
 /// - Every pointer in the entry must stay valid until the operation's last completion, for as long as the value is not
 ///   dropped: also when the value is moved, and also when it is leaked. So it points to the heap or to static memory, not
 ///   into the value itself.
 /// - The entry must work on an open file that the value keeps open.
+/// - [`lost`](Self::lost) must neither free nor hand out memory that the entry points to: the kernel may still use it. It
+///   leaks that memory, or returns the value as it is.
 /// - The entry should not carry `IO_DRAIN`: see `start_entries`.
 /// - The entry must end by itself, not be part of a linked chain and not carry `CQE_SKIP_SUCCESS`: chains go through
 ///   [`Handle::start_entries`](super::Handle::start_entries).
@@ -65,6 +68,21 @@ pub unsafe trait Operation: Unpin + 'static {
     {
         let _ = (result, flags);
     }
+
+    /// The ring closed while the kernel was not done, and the future is polled: there will be no result. `Ok` is what the
+    /// future returns then, for an operation that can say so without what the kernel may still use. `Err` hands the value
+    /// back: it is leaked, and the future stays pending, which is what happens unless an operation says otherwise.
+    ///
+    /// One that owns a buffer of the caller cannot end: its output hands the buffer back. One that owns only memory of its
+    /// own, such as an address, leaks it (`Box::leak`, `mem::forget`) and returns an error, mostly
+    /// [`RingError::Closed`](super::RingError::Closed). What the kernel did meanwhile is not known: a file it opened stays
+    /// open.
+    fn lost(self) -> Result<Self::Output, Self>
+    where
+        Self: Sized,
+    {
+        Err(self)
+    }
 }
 
 /// An operation whose future was dropped.
@@ -86,9 +104,12 @@ impl<O: Operation> Abandoned for Unawaited<O> {
 /// Dropping it early asks the kernel to cancel the operation, the next time the ring is driven. What the operation owns is
 /// kept until the kernel is done.
 ///
-/// If the ring is dropped and the kernel does not finish the operation in time, the future never ends: the buffer cannot
-/// be handed back safely. The task that waits for it is woken then, if the work that [`Ring::close`](super::Ring::close) leaves is done, as a
-/// scheduler does it: whoever polls can ask [`Handle::is_closed`](super::Handle::is_closed), and give the operation up. A future that is polled again after it ended has nothing left to return, and stays pending.
+/// If the ring is dropped and the kernel does not finish the operation in time, the task that waits for it is woken, if the work that
+/// [`Ring::close`](super::Ring::close) leaves is done, as a scheduler does it. What the future does then is for the operation to say
+/// ([`Operation::lost`]). One without a buffer of the caller ends with an error, as those of `fs` and `net` do with `NotConnected`: an accept, a
+/// connect, an open. One with a buffer never ends, as the buffer cannot be handed back while the kernel may write to it: whoever polls can ask
+/// [`Handle::is_closed`](super::Handle::is_closed), and drop the future, which leaks the buffer. A future that is polled again after it ended
+/// has nothing left to return, and stays pending.
 #[must_use = "dropping an operation cancels it"]
 pub struct Op<O: Operation> {
     shared: Rc<Shared>,
@@ -148,10 +169,39 @@ impl<O: Operation> Op<O> {
     #[inline]
     fn poll_started(&mut self, token: Token, waker: &Waker) -> Poll<O::Output> {
         // The operation stays in its place until the kernel is done, also if the code of a waker panics.
-        let (res, flags) = ready!(self.shared.poll(token, waker));
+        let (res, flags) = match self.shared.poll(token, waker) {
+            Polled::Ready(res, flags) => (res, flags),
+            Polled::Lost => return self.poll_lost(),
+            Polled::Waiting | Polled::NeedsWaker => return Poll::Pending,
+        };
         match self.end() {
             Stage::Started(_, operation) => Poll::Ready(operation.complete(to_result(res), flags)),
             _ => Poll::Pending,
+        }
+    }
+
+    /// Poll an operation that was in flight when the ring closed.
+    #[cold]
+    #[inline(never)]
+    fn poll_lost(&mut self) -> Poll<O::Output> {
+        match self.end() {
+            Stage::Started(_, operation) => Self::lose(operation),
+            stage => {
+                self.stage = stage;
+                Poll::Pending
+            }
+        }
+    }
+
+    /// What an operation makes of a ring that closed while the kernel had it. The future has ended: one that says nothing is never freed, and never
+    /// polled with a result.
+    fn lose(operation: O) -> Poll<O::Output> {
+        match operation.lost() {
+            Ok(output) => Poll::Ready(output),
+            Err(operation) => {
+                std::mem::forget(operation);
+                Poll::Pending
+            }
         }
     }
 
@@ -193,6 +243,10 @@ impl<O: Operation> Op<O> {
             Taken::Over(operation, res, flags) => {
                 self.stage = Stage::Ended;
                 Poll::Ready(operation.complete(to_result(res), flags))
+            }
+            Taken::Lost(operation) => {
+                self.stage = Stage::Ended;
+                Self::lose(operation)
             }
             Taken::Not => Poll::Pending,
         }
@@ -287,19 +341,15 @@ impl Shared {
         }
     }
 
-    /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there.
+    /// The result and flags of the operation of `token`, or the task of `waker` is woken once they are there. Or what else is the case.
     #[inline]
-    fn poll(&self, token: Token, waker: &Waker) -> Poll<(i32, u32)> {
+    fn poll(&self, token: Token, waker: &Waker) -> Polled {
         let first = self.core.borrow_mut().slots.poll(token, waker);
-        let polled = match first {
-            Polled::NeedsWaker if self.listen(token, waker) => return Poll::Pending,
+        match first {
+            Polled::NeedsWaker if self.listen(token, waker) => Polled::Waiting,
             // The code of the waker drove the ring, and the operation completed.
             Polled::NeedsWaker => self.core.borrow_mut().slots.poll(token, waker),
             polled => polled,
-        };
-        match polled {
-            Polled::Ready(res, flags) => Poll::Ready((res, flags)),
-            Polled::Waiting | Polled::NeedsWaker => Poll::Pending,
         }
     }
 

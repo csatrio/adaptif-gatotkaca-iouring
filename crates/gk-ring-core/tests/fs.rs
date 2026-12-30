@@ -2,12 +2,15 @@
 #![cfg(all(feature = "fs", not(miri)))] // io_uring is a system call miri does not know.
 
 mod common;
+#[path = "common/faults.rs"]
+mod faults;
 
 use std::{
     fs::File,
     io::{self, ErrorKind, Read as _},
     os::fd::{AsRawFd, OwnedFd},
     path::{Path, PathBuf},
+    task::Poll,
     time::Duration,
 };
 
@@ -15,8 +18,9 @@ use common::*;
 use gk_ring_contracts::buf::IoBufMut;
 use gk_ring_core::{
     fs::{self, OpenOptions},
-    ring::SharedFd,
+    ring::{Op, Operation, SharedFd},
 };
+use gk_ring_scheduler::Scheduler;
 
 /// A path of its own for each test, removed at the end.
 struct Temp(PathBuf);
@@ -173,4 +177,47 @@ fn p46_p47_sync_and_statx() -> Test {
         })?;
         Ok(())
     })
+}
+
+/// The operations on files that own no buffer of a caller end when the ring closed while the kernel had them. Whether the kernel did what was
+/// asked is not known then, and nothing it may still use is freed.
+#[test]
+fn what_has_no_buffer_ends_when_the_ring_closed_before_the_kernel_was_done() -> Test {
+    /// These are done as soon as the kernel sees them: so it refuses what the shutdown submits.
+    fn ended<O: Operation<Output = io::Result<T>>, T>(ring: Scheduler, operation: Op<O>, how: Lost) -> (bool, Poll<Option<ErrorKind>>) {
+        faults::refuse(u32::MAX, libc::EAGAIN);
+        let (woken, polled, _operation) = after_the_end(ring, operation, how);
+        faults::refuse(0, 0);
+        (woken, polled.map(kind))
+    }
+    let temp = Temp::with("lost", b"12345")?;
+    for how in [Lost::Awaited, Lost::Aside, Lost::AsideLater] {
+        let closed = (how != Lost::Aside, Poll::Ready(Some(ErrorKind::NotConnected)));
+        let file = SharedFd::new(File::open(&temp.0)?);
+
+        let ring = gives_up()?;
+        let open = fs::open(&ring, &temp.0, &read_write());
+        assert_eq!(ended(ring, open, how), closed, "open: {how:?}");
+
+        let ring = gives_up()?;
+        let sync = fs::fsync(&ring, &file);
+        assert_eq!(ended(ring, sync, how), closed, "fsync: {how:?}");
+
+        let ring = gives_up()?;
+        let by_fd = fs::statx(&ring, &file);
+        assert_eq!(ended(ring, by_fd, how), closed, "statx: {how:?}");
+
+        let ring = gives_up()?;
+        let by_path = fs::statx_path(&ring, &temp.0, 0);
+        assert_eq!(ended(ring, by_path, how), closed, "statx of a path: {how:?}");
+
+        let ring = gives_up()?;
+        let number = file.as_raw_fd();
+        let Ok(close) = file.close(&ring) else { panic!("the handles of the operations are let go: {how:?}") };
+        assert_eq!(ended(ring, close, how), closed, "close: {how:?}");
+        // The kernel never came to it, and nobody closes it a second time: whose number it is by then is not known.
+        // SAFETY: a plain call, which closes what the test opened.
+        assert_eq!(unsafe { libc::close(number) }, 0, "left open: {how:?}");
+    }
+    Ok(())
 }

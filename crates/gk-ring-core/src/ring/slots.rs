@@ -112,6 +112,8 @@ pub(super) enum Polled {
     Waiting,
     /// Call [`Slots::set_waker`] with a clone of the waker, made while the table is not borrowed.
     NeedsWaker,
+    /// The ring closed while the kernel may still have used the operation: no result comes any more.
+    Lost,
 }
 
 /// What [`Slots::set_waker`] did.
@@ -353,8 +355,8 @@ impl Slots {
     /// The future of an operation asks for its result, which frees the slot.
     #[inline]
     pub(super) fn poll(&mut self, token: Token, waker: &Waker) -> Polled {
-        // There is no result of what was in flight when the ring closed: the buffer can never be handed back.
-        let Some(slot) = self.get(token.0) else { return Polled::Waiting };
+        // There is no result of what was in flight when the ring closed: what the kernel may use can never be handed back.
+        let Some(slot) = self.get(token.0) else { return Polled::Lost };
         match slot.state {
             State::Done => {
                 let (res, flags) = (slot.res, slot.flags);
@@ -1056,7 +1058,7 @@ mod tests {
         for token in [used, unused, Token(used.0 + 8), Token(used.0 + 1)] {
             assert!(complete(&mut slots, token.0, 1, 0).is_empty());
             assert!(matches!(slots.set_waker(token, Waker::noop().clone()), Stored::Refused(_)));
-            assert!(matches!(slots.poll(token, Waker::noop()), Polled::Waiting));
+            assert!(matches!(slots.poll(token, Waker::noop()), Polled::Lost));
             assert!(matches!(slots.abandon(token), Found::Lost));
         }
         // What the last use left behind is not seen by the next.
@@ -1088,7 +1090,7 @@ mod tests {
         drop(work);
         assert!(matches!(slots.close_inbox(inbox), LetGo::Nothing));
         assert!(matches!(slots.poll(done, Waker::noop()), Polled::Ready(6, 0)), "a result that came is still there");
-        assert!(matches!(slots.poll(running, Waker::noop()), Polled::Waiting));
+        assert!(matches!(slots.poll(running, Waker::noop()), Polled::Lost));
         assert!(matches!(slots.abandon(running), Found::Lost));
         assert!(complete(&mut slots, running.0, 1, 0).is_empty());
         assert_eq!(slots.in_flight(), (0, vec![]));

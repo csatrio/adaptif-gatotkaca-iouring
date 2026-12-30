@@ -135,6 +135,12 @@ unsafe impl Operation for Close {
     fn discard(self, result: io::Result<u32>, _flags: u32) {
         let _ = self.finish(result);
     }
+
+    /// Whether the kernel closed it is not known. It is not closed again: the number may belong to another file by now.
+    fn lost(self) -> Result<Self::Output, Self> {
+        let _ = self.fd.into_raw_fd();
+        Ok(Err(RingError::Closed.into()))
+    }
 }
 
 /// Take over the file descriptor that is the result of an operation.

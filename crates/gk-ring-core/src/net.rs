@@ -545,6 +545,12 @@ unsafe impl<F: AsTarget> Operation for Accept<F> {
     fn discard(self, result: io::Result<u32>, flags: u32) {
         drop(self.complete(result, flags));
     }
+
+    /// The kernel may still write the address: it is leaked. A connection that it accepts all the same stays open, as nobody hears its number.
+    fn lost(self) -> Result<Self::Output, Self> {
+        Box::leak(self.peer);
+        Ok(Err(RingError::Closed.into()))
+    }
 }
 
 /// The operation of [`connect`].
@@ -574,6 +580,12 @@ unsafe impl<F: AsTarget> Operation for Connect<F> {
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
         result.map(drop)
+    }
+
+    /// The kernel may still read the address: it is leaked. Whether the socket was connected is not known.
+    fn lost(self) -> Result<Self::Output, Self> {
+        Box::leak(self.address);
+        Ok(Err(RingError::Closed.into()))
     }
 }
 

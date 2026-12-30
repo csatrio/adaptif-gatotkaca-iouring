@@ -73,6 +73,9 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ### Fixed
 - A shutdown that gave up woke nobody who waited (Q58). New: `Completions::closed`, `Work::Lost` and `Work::Close`. `Ring::close` now hands work to the `WorkQueue`;
   a `match` on `Work` has two more arms.
+- An operation without a buffer of the caller that was in flight when a shutdown gave up never ended: now `accept`, `connect`, `open`, `fsync`, `statx` and `close`
+  end with `NotConnected` (Q59). New: `Operation::lost`, which an operation of another crate can have too. An operation that was set aside hears of the end as well.
+  A read or write still stays pending: its buffer cannot come back.
 - Found by a bug hunt on cancelling and on memory over time, each in `GOTCHAS.md`: with a `cancel_retry` of `Duration::MAX` the scheduler kept a number for good for each
   cancel that missed twice; a `next` of a pool or of `read_file` that began after a shutdown had given up could wait for good; a stream of a pool kept the waker of a call
   that was given up. New tests count the bytes of a thread and the files of the process over many calls that are given up (`tests/memory.rs`, `tests/given_up.rs`).

@@ -481,6 +481,10 @@ unsafe impl<S: AsRawFd + 'static> Operation for Room<S> {
     fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
         result.map(drop)
     }
+
+    fn lost(self) -> Result<Self::Output, Self> {
+        Ok(Err(RingError::Closed.into()))
+    }
 }
 
 /// The address of a peer over IP.

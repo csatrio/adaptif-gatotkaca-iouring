@@ -802,6 +802,47 @@ fn who_waits_for_an_operation_is_woken_by_a_shutdown_that_does_not_wait() -> Tes
     Ok(())
 }
 
+/// An accept that is an operation of its own, and a connect: neither has a buffer of the caller, so both end when the ring was closed while the
+/// kernel had them.
+#[test]
+fn an_accept_and_a_connect_end_after_a_shutdown_that_does_not_wait() -> Test {
+    let _alone = alone();
+    let settings = GkRingBuilder::new().entries(16).accept_multishot(false).shutdown_wait(Duration::ZERO);
+    let closed = (true, Poll::Ready(Some(ErrorKind::NotConnected)));
+
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let listener = TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
+    let accept = woken_by_the_end(ring, listener.accept())?;
+
+    // A listener that takes no more connections than the first: the kernel keeps the others waiting.
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let full = std::net::TcpListener::bind("127.0.0.1:0")?;
+    // SAFETY: a plain call on an open socket.
+    assert_eq!(unsafe { libc::listen(full.as_raw_fd(), 0) }, 0);
+    let address = full.local_addr()?;
+    let mut connected = Vec::new();
+    let mut waits = Vec::new();
+    for _ in 0..8 {
+        // The call outlives the ring: so it has a handle of its own.
+        let handle = (*ring).clone();
+        let mut connect = Box::pin(async move { TcpStream::connect(&handle, address, &SocketOptions::new()).await });
+        if connect.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+            settle(&ring)?;
+        }
+        match connect.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(stream) => connected.push(stream?),
+            Poll::Pending => {
+                waits.push(connect);
+                break;
+            }
+        }
+    }
+    let Some(connect) = waits.pop() else { panic!("every connect got through: {}", connected.len()) };
+    let connect = woken_by_the_end(ring, connect)?;
+    assert_eq!([accept, connect], [closed; 2], "accept and connect: (woken, what a poll says)");
+    Ok(())
+}
+
 /// How many hold the waker of a task whose call was given up, after the ring was driven: nobody should.
 fn holders_of_a_waker_that_gave_up<T>(ring: &Scheduler, future: impl Future<Output = T>) -> Test<usize> {
     let flag = Arc::new(Flag::default());

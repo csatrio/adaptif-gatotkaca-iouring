@@ -35,6 +35,8 @@ enum State<O> {
     InFlight(InFlight<O>),
     /// The result was not asked for yet.
     Over(O, i32, u32),
+    /// The ring closed while the kernel was not done with it, and its future is still there: no result comes any more.
+    Lost(O),
     /// It went back to its future, or the future is gone.
     Gone,
 }
@@ -63,7 +65,9 @@ pub(super) enum Taken<O> {
     /// It is in flight, and in its slot as before.
     Back(Token, O),
     Over(O, i32, u32),
-    /// There is nothing to have yet, and the task will be woken. Or never, if the ring was closed before.
+    /// The ring closed while the kernel may still have used it.
+    Lost(O),
+    /// There is nothing to have yet, and the task will be woken.
     Not,
 }
 
@@ -76,8 +80,8 @@ impl<O: Operation> Aside<O> {
         match handed {
             HandedOver::InFlight(was) => drop(was),
             HandedOver::Done(res, flags) => _ = this.finish(res, flags),
-            // The kernel may still use what is in it: it is never freed.
-            HandedOver::Lost => mem::forget(this.clone()),
+            // The ring closed before: the future hears of it, and what the kernel may still use is never freed.
+            HandedOver::Lost => this.closed(),
         }
         this
     }
@@ -113,6 +117,7 @@ impl<O: Operation> Aside<O> {
                 (Taken::Not, Place::New, was)
             }
             (State::Over(operation, res, flags), _) => (Taken::Over(operation, res, flags), Place::New, waker),
+            (State::Lost(operation), _) => (Taken::Lost(operation), Place::New, waker),
             (State::Gone, _) => (Taken::Not, Place::New, waker),
         };
         drop(state);
@@ -139,6 +144,8 @@ impl<O: Operation> Aside<O> {
                 drop(state);
                 operation.discard(to_result(res), flags);
             }
+            // The kernel may still use what is in it: it is never freed.
+            State::Lost(operation) => mem::forget(operation),
             State::Gone => {}
         }
     }
@@ -172,6 +179,21 @@ impl<O: Operation> Completions for Aside<O> {
         // The slot hands on the first result, after the last completion.
         self.finish(completion.res, completion.flags).wake();
     }
+
+    /// The ring closed while the kernel had the operation. Its future hears of it when it is polled, so the task that waits is woken. Without a
+    /// future the operation stays here, where the slot keeps it for the kernel.
+    fn closed(&self) {
+        let mut state = self.state.borrow_mut();
+        let in_flight = match mem::replace(&mut *state, State::Gone) {
+            State::InFlight(in_flight) if in_flight.whose != Whose::Nobody => in_flight,
+            other => return *state = other,
+        };
+        let InFlight { operation, waker, offer, .. } = in_flight;
+        *state = State::Lost(operation);
+        drop(state);
+        self.shared.queue.withdraw_slot(offer);
+        waker.wake();
+    }
 }
 
 impl<O: Operation> Idle for Aside<O> {
@@ -181,7 +203,7 @@ impl<O: Operation> Idle for Aside<O> {
                 Whose::Idle => in_flight.whose = Whose::Stopping,
                 Whose::Stopping | Whose::Nobody => return true,
             },
-            State::Over(..) | State::Gone => return false,
+            State::Over(..) | State::Lost(_) | State::Gone => return false,
         }
         self.shared.cancel_or_later(self.token);
         true

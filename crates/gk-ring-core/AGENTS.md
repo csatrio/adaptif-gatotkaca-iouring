@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35, Q39 and Q46. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35, Q39, Q46 and Q59. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -39,7 +39,8 @@ Nothing of them is re-exported (Q52): `just check` refuses it. A crate that name
 In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
 - No code of a caller runs while `Shared::core` is borrowed. A waker is cloned, woken and dropped, and an owner dropped, after
   the borrow ends; the answer of a caller's code goes into a `let` before it begins.
-- Memory the kernel may still use is leaked rather than freed.
+- Memory the kernel may still use is leaked rather than freed. `Operation::lost` (Q59) is the one place where an operation that was in flight when the ring
+  closed is taken apart: it leaks what its entry points to. One with a buffer of the caller does not have it, and is leaked whole.
 - A ring that closes wakes and tells nobody itself: `Slots::close` hands out a piece of work for each task that waited and each owner, and `Ring::close`
   gives it to the `WorkQueue` once the ring is closed (Q58). An owner in flight is told through a reference of its own, and the slot keeps the leaked one.
 - `slots.rs` has no I/O, so that miri can run it. It is full of `unsafe`, by decision (Q30): the comment at its top says what that rests
