@@ -58,10 +58,12 @@ pub fn growth(cycle: impl FnMut(usize) -> Test) -> Test<isize> {
 
 /// The same with another number of times, for what takes long.
 ///
-/// A count is taken at one moment, and that moment is not always quiet: something rare can happen for the first time only then, so that a
-/// list that was never used gets its first memory, once, and what is held for a while (a cancel that is asked again later, a completion
-/// that is late with `SqPoll`) can be there at one count and gone at the next. So what has changed is counted again, each time over as many
-/// times as there were so far, and it is growth only if it grew every time: what leaks grows again, even a list that doubles. Less is never a leak.
+/// A count is taken at one moment, and that moment is not always quiet. Seen, with the allocation traced (`docs/GOTCHAS.md`): a cancel that
+/// the kernel did not find, because its target was just ending, waits in the scheduler to be asked for once more in the next round. A test
+/// stops driving the ring as soon as its operation has ended, so the list of that one id, 32 bytes, is there at one count and gone at the
+/// next: 32 bytes less, or more if it is the later count that meets it. Something rare can also happen for the first time only then, so that
+/// a list that was never used gets its first memory, once. So what has changed is counted again, each time over as many times as there were
+/// so far, and it is growth only if it grew every time: what leaks grows again, even a list that doubles. Less is never a leak.
 pub fn growth_over(rounds: usize, mut cycle: impl FnMut(usize) -> Test) -> Test<isize> {
     for round in 0..rounds {
         cycle(round)?;
