@@ -7,6 +7,9 @@ categories = ["asynchronous", "network-programming", "filesystem", "os::linux-ap
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 # The one library that users depend on (docs/QA.md Q60). It has no code of its own but `with_target!`: each feature brings one of the

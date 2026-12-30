@@ -1,4 +1,4 @@
-//! The wheel. Adapted from `wheel/` of the time driver of `monoio-gatotkaca-zc`, and so from Tokio.
+//! The wheel. Adapted from `wheel/` of the time driver of Monoio, and so from Tokio.
 //!
 //! Six wheels, each with 64 slots. A slot of the first is one tick, a slot of each other a whole turn of the one before: with ticks of a
 //! millisecond, 1 ms, 64 ms, 4 s, 4 min, 4.7 h and 12 days. A timer is in the finest wheel in which it does not share the slot with the

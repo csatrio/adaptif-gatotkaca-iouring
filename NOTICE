@@ -1,51 +1,50 @@
 adaptif-gatotkaca-iouring
 
-This product contains code derived from adaptif-gatotkaca-monoio, whose notice follows. The changes are described in
-docs/PARITY.md and docs/CHANGELOG.md.
+Parts of this software are adapted from Monoio, <https://github.com/monoio-rs/monoio>, by ByteDance and the Monoio contributors,
+which is licensed under "MIT OR Apache-2.0". Its MIT license notice follows; its Apache-2.0 license text is the standard text in
+`LICENSE-APACHE`. What was taken over and what was changed is listed in `docs/PARITY.md` and `docs/CHANGELOG.md`.
 
-crates/gk-ring-utils/src/arc.rs is adapted from adaptif-gatotkaca-threadpool, Copyright (c) 2026 PT Adaptif Sinergi
-Dinamis (https://adaptif.co.id/), under the same MIT or Apache-2.0 terms.
+- `crates/gk-ring-core/` is adapted from the io_uring driver of Monoio (`monoio/src/driver`): the operation that owns its buffer and
+  its file until the kernel is done with them, the shared descriptor, and the operations on files and sockets.
+- `crates/gk-ring-contracts/src/buf/` is adapted from the buffer traits of Monoio (`monoio/src/buf`).
+- `crates/gk-timer-wheel/` is adapted from the time driver of Monoio (`monoio/src/time/driver/wheel`), which has it from Tokio,
+  <https://github.com/tokio-rs/tokio>, Copyright (c) Tokio Contributors, under the MIT license.
+- Monoio itself holds code derived from Mio, Tokio, Tokio-uring, Futures-rs and Slab. Their notices, as Monoio carries them, are in
+  `LICENSE-THIRD-PARTY`.
 
-crates/gk-timer-wheel is adapted from the time driver of adaptif-gatotkaca-monoio (monoio/src/time/driver/wheel), which is derived from Tokio,
-Copyright (c) Tokio Contributors, MIT license (see LICENSE-THIRD-PARTY).
+Every entry is built, and every completion read, with the `io-uring` crate of the Tokio team, <https://github.com/tokio-rs/io-uring>,
+licensed under "MIT OR Apache-2.0". It is a dependency: none of its source is copied here.
+
+`crates/gk-ring-utils/src/arc.rs` is adapted from adaptif-gatotkaca-threadpool, Copyright (c) 2026 PT Adaptif Sinergi Dinamis
+(<https://adaptif.co.id/>), under the same "MIT OR Apache-2.0" terms.
 
 ===============================================================================
 
-adaptif-gatotkaca-monoio
-https://github.com/csatrio/monoio-gatotkaca
+Monoio
+https://github.com/monoio-rs/monoio
 
-This product is a modified fork of Monoio, https://github.com/bytedance/monoio
-Copyright (c) 2024 Monoio Contributors, released under the MIT or Apache-2.0
-license (see LICENSE-MIT and LICENSE-APACHE). The original copyright and license
-notices are retained. Code derived from Mio, Tokio, Tokio-uring, Futures-rs and Slab
-is covered by the notices in LICENSE-THIRD-PARTY.
+Copyright (c) 2024 Monoio Contributors
 
-TLS support (src/tls) is derived from monoio-tls,
-https://github.com/monoio-rs/monoio-tls
-Copyright (c) 2024 Monoio Contributors, released under the MIT or Apache-2.0 license.
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
 
-Changes made to Monoio and monoio-tls:
-- Removed the epoll, kqueue, IOCP and poll-io drivers, the legacy driver, the
-  tokio-compat layer and all non-Linux platform support; io_uring is the only driver.
-- Removed the CI configuration, docs and contributing files.
-- Added raw io_uring access (monoio::uring) and Runtime::driver().
-- Ported monoio-rustls, monoio-native-tls and monoio-io-wrapper into monoio::tls, dropped
-  their unsafe_io and qat options and the unified rustls TlsStream alias, and updated them
-  to this crate's APIs.
-- Removed unused code, bumped all dependencies and adapted to their new APIs.
-- Renamed the packages to adaptif-gatotkaca-monoio and adaptif-gatotkaca-monoio-macros
-  (the library name stays `monoio`).
-- Extended the io_uring surface (multishot ops, provided and registered buffers, fixed
-  files, linked chains, cross-ring messages, zero-copy and eager sends), the scheduler
-  and the timer, and added the load reproducers under monoio/examples; the changes of
-  each release are listed in docs/RELEASES.md.
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
 
-Modifications are made by csatrio for Adaptif (https://www.adaptif.co.id) and are made
-available under the same MIT or Apache-2.0 terms.
-
-The `tokio-shim` and `tokio-shim-macros` packages (a private, unpublished `tokio`-compatible API over this
-runtime) vendor code from Tokio 1.54.1 (`io` traits and utilities, `sync`, the declarative macros and their
-support code), tokio-macros 2.7.2 and tokio-test 0.4.6 (assertion macros), all
-Copyright (c) Tokio Contributors (tokio-macros also Copyright (c) 2019 Yoshua Wuyts), MIT license
-(tokio-shim/LICENSE-MIT-TOKIO, tokio-shim-macros/LICENSE-MIT-TOKIO, LICENSE-THIRD-PARTY). The original copyright headers are kept; local
-edits are marked `gk:` and listed in tokio-shim/vendor-tokio.toml.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

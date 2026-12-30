@@ -4,6 +4,9 @@ description = "The sockets of the standard library on io_uring, and files and so
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

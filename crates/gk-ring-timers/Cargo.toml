@@ -4,6 +4,9 @@ description = "Waiting for a time: on the timers of a ring, or on those of a thr
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

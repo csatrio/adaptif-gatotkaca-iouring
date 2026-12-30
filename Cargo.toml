@@ -6,6 +6,9 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+authors = ["PT Adaptif Sinergi Dinamis"]
+homepage = "https://adaptif.co.id/"
+repository = "https://github.com/csatrio/adaptif-gatotkaca-iouring"
 # Used by path or git, as the source. Publishing is the user's decision.
 publish = false
 

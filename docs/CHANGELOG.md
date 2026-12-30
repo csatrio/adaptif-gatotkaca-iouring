@@ -2,9 +2,14 @@
 
 Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with the version as the git tag.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-30
+
+The first tag.
 
 ### Added
+- Credits and notices for a public repository: the README thanks ByteDance and the Monoio contributors, whose io_uring driver the ring grew out of, and
+  the Tokio team, for the `io-uring` crate and the timer wheel. `NOTICE` names Monoio as what the code is adapted from, with its MIT notice;
+  `LICENSE-MIT` and `LICENSE-APACHE` are those of this project, as in the other `adaptif-gatotkaca-*` crates.
 - `adaptif-gatotkaca-iouring`: the one library to depend on (Q60). Each part is a Cargo feature and a module of it: `ring` (with `advanced`,
   `io_uring` and `with_target!`), `fs`, `net`, `scheduler`, `bytes`, `timers`, `streams`, `contracts`, `utils`, `timer-wheel`. All are on by default, and
   with `default-features = false` only what is named is compiled. The README and its examples use this crate alone. Breaking for who used the

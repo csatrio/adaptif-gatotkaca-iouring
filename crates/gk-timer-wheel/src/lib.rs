@@ -18,7 +18,7 @@
 //! drop(wheel.remove(timer));
 //! ```
 //!
-//! Adapted from the time driver of `monoio-gatotkaca-zc`, which has it from Tokio (see `NOTICE`). The levels and how timers move down them
+//! Adapted from the time driver of Monoio, which has it from Tokio (see `NOTICE`). The levels and how timers move down them
 //! are the same. New is that the timers lie in one array and are linked by their numbers: there are no pointers and no `unsafe`, and who
 //! waits needs not be pinned.
 

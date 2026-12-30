@@ -16,7 +16,8 @@ can still change.
 **Contents:** [Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
 [Buffers](#buffers) · [Streams](#streams-of-chunks) · [Timers](#timers) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
 [Extensions](#extensions) · [Advanced features](#advanced-features) · [Cancelling and errors](#cancelling-and-errors) ·
-[Building blocks](#building-blocks) · [Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development)
+[Building blocks](#building-blocks) · [Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development) ·
+[Credits](#credits) · [License](#license)
 
 ## Features
 
@@ -959,5 +960,31 @@ The tests need a kernel with io_uring. Besides ordinary tests there are random o
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | what changed |
 | [AGENTS.md](AGENTS.md) | the rules for working on it |
 
-Licence: MIT or Apache-2.0. The core is ported from the driver of `monoio-gatotkaca-zc`, a fork of ByteDance's Monoio; see
-[NOTICE](NOTICE) for all the projects it derives from.
+## Credits
+
+The ring at the heart of this library grew out of the io_uring driver of [Monoio](https://github.com/monoio-rs/monoio), ByteDance's
+thread-per-core runtime. That an operation owns its buffer and its file until the kernel is done with them, and much of what we know
+about io_uring, we learned from reading it and running it, with great joy and admiration. Thank you to ByteDance and the Monoio
+contributors: <https://github.com/monoio-rs/monoio>.
+
+Every entry here is built, and every completion read, with the [`io-uring`](https://github.com/tokio-rs/io-uring) crate of the Tokio
+team, and the timer wheel descends from Tokio's as well. It is a pleasure to build on work this careful. Thank you to the Tokio team:
+<https://github.com/tokio-rs/io-uring>.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in this work by you, as defined in the Apache-2.0 license, shall
+be dual licensed as above, without any additional terms or conditions.
+
+The crates hold code adapted from Monoio, and through it from Tokio; their copyright notices are in [NOTICE](./NOTICE) and
+[LICENSE-THIRD-PARTY](./LICENSE-THIRD-PARTY).
+
+Copyright © 2026 [PT Adaptif Sinergi Dinamis](https://adaptif.co.id/).

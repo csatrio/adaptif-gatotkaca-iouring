@@ -18,7 +18,7 @@ At the top of `src/wheel.rs`. The ones a change breaks most easily:
 
 ## Rules
 - No `unsafe`: `src/lib.rs` forbids it.
-- It is adapted from `monoio-gatotkaca-zc`, and so from Tokio: `NOTICE` says so.
+- It is adapted from Monoio, and so from Tokio: `NOTICE` says so.
 
 ## Tests
 `tests/wheel.rs` compares it with a sorted map, over random times near and far. Longer: `WHEEL_SEEDS=60000 cargo test --release -p
