@@ -57,7 +57,7 @@ pub mod net;
 pub mod ring;
 
 /// `flags` with the safety flag `safety`, if the settings of the ring want it. If not, the caller's own flags stand.
-#[cfg(any(feature = "net", kernel = "5.19"))]
+#[cfg(any(feature = "fs", feature = "net", kernel = "5.19"))]
 fn with_safety(flags: i32, safety: i32, wanted: bool) -> i32 {
     if wanted { flags | safety } else { flags }
 }

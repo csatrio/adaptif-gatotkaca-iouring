@@ -24,7 +24,7 @@ use io_uring::{
 use crate::{
     entry_len,
     ring::{Handle, Op, Operation, SharedFd, opened},
-    with_target,
+    with_safety, with_target,
 };
 
 /// The offset that stands for the file's own position, as `read(2)` and `write(2)` use it.
@@ -207,8 +207,8 @@ impl OpenOptions {
             (false, true, false) => libc::O_TRUNC,
             (false, false, false) => 0,
         };
-        let safety = if close_on_exec { libc::O_CLOEXEC } else { 0 };
-        Ok(access | creation | safety | self.custom_flags & !libc::O_ACCMODE)
+        let flags = access | creation | self.custom_flags & !libc::O_ACCMODE;
+        Ok(with_safety(flags, libc::O_CLOEXEC, close_on_exec))
     }
 }
 
