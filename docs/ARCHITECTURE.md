@@ -348,6 +348,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 
 - What the kernel may still use is never freed. It lives in the `Op`, then in the slot if the future is dropped, and is
   leaked if the ring closes before the kernel is done.
+- A ring that closes with something in flight says so (QA.md Q58): `Slots::close` hands out `Work::Lost` for each task that waits for an operation and
+  `Work::Close` for each owner of entries or of an inbox, `Ring::close` gives them to the `WorkQueue` once the ring is closed, and `Farewell` of the
+  scheduler does them, each on its own. An owner hears `Completions::closed`; the streams wake their tasks there, which end with `NotConnected`. An
+  operation has no result all the same: who polls it asks `Handle::is_closed`.
 - The thread sleeps only in the kernel, on the ring, so that a completion always ends the sleep (QA.md Q38). If the kernel refused the
   queued entries while the ring shuts down, `Ring::wait` sleeps without them. If it refuses even that, nothing can come any more: the
   shutdown ends, and what is in flight is leaked.

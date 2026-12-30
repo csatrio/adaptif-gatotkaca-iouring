@@ -41,7 +41,8 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - The thread sleeps only on the ring. `yield_now` in `wait_for_room` is no sleep: it waits for a thread of the kernel that is at work.
 - A new method of `Extension` is passed on by the tuple and by `Rc`: one that is forgotten there does nothing, without an error.
 - After `Extension::settings`, `build` uses only its answer.
-- The end of `drop` is `Farewell`: it wakes everybody that waits, each on its own, and comes behind the close of the ring also after a panic.
+- The end of `drop` is `Farewell`: it wakes everybody that waits, each on its own, and comes behind the close of the ring also after a panic. That includes
+  the work a ring leaves that closed with something in flight (`Work::Lost`, `Work::Close`, Q58): the queue is emptied after the close, not before.
 - Every round ends in `finish_round`, so that `after_reap` comes in any case: an extension takes back there what it noted before a sleep.
 - An extension never lengthens a sleep, and `again` alone never enters the kernel: both are checked in `src/lib.rs`, not left to it.
 

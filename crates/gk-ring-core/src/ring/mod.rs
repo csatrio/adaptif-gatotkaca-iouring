@@ -672,15 +672,24 @@ impl Ring {
     /// Close the ring, as dropping it does. Returns how many operations and owners the kernel was not done with. If there are any, it can
     /// still use what they work on for a while: also buffers that were registered with the ring, or handed over for it to pick from.
     /// Those must not be freed then.
+    ///
+    /// Who waited for one of them hears of the end only through the [`WorkQueue`], which gets a piece of work for each ([`Work::Lost`],
+    /// [`Work::Close`]): a task to wake, an owner or an inbox to tell. An operation that was in flight never ends all the same.
+    ///
+    /// [`Work::Lost`]: gk_ring_contracts::work::Work::Lost
+    /// [`Work::Close`]: gk_ring_contracts::work::Work::Close
     pub fn close(&self) -> usize {
         let shared = &self.handle.shared;
-        let (uring, left, let_go) = {
+        let (uring, left, work) = {
             let mut core = shared.core.borrow_mut();
             (core.uring.take(), core.slots.in_flight().0, core.slots.close())
         };
         shared.fd.set(-1);
         drop(uring);
-        drop(let_go);
+        // Once it is closed: who is woken or told finds that out.
+        for piece in work {
+            shared.queue.push(piece);
+        }
         left
     }
 }

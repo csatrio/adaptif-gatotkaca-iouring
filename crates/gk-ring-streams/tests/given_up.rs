@@ -725,13 +725,81 @@ fn who_waits_is_woken_by_a_shutdown_that_waits() -> Test {
     who_waits_is_woken_when_the_ring_is_closed(ms(2_000))
 }
 
-/// Not so today: nothing tells an owner that its ring was closed with its entry in flight, and an operation of the core never ends then
-/// either. Whether everybody who waits should be woken at such an end is for the user to decide (`docs/TODO.md`).
 #[test]
-#[ignore = "an open decision: docs/TODO.md"]
 fn who_waits_is_woken_by_a_shutdown_that_does_not_wait() -> Test {
     let _alone = alone();
     who_waits_is_woken_when_the_ring_is_closed(Duration::ZERO)
+}
+
+/// Several tasks wait in the line of one listener. The end wakes the first, and each wakes the next as it leaves: all of them end, though each
+/// is polled only when it was woken.
+#[test]
+fn all_who_wait_in_one_line_end_after_a_shutdown_that_does_not_wait() -> Test {
+    let _alone = alone();
+    let settings = GkRingBuilder::new().entries(16).accept_multishot(true).shutdown_wait(Duration::ZERO);
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let listener = TcpListener::bind(&ring, "127.0.0.1:0", &SocketOptions::new())?;
+    let mut tasks: Vec<_> = (0..3).map(|_| (Arc::new(Flag::default()), Some(Box::pin(listener.accept())))).collect();
+    for (flag, accept) in &mut tasks {
+        let waker = Waker::from(flag.clone());
+        assert!(accept.as_mut().is_some_and(|accept| accept.as_mut().poll(&mut Context::from_waker(&waker)).is_pending()));
+    }
+    settle(&ring)?;
+    tasks.iter().for_each(|(flag, _)| flag.0.store(false, SeqCst));
+    drop(ring);
+    let mut ended = Vec::new();
+    for _ in 0..tasks.len() {
+        for (flag, accept) in &mut tasks {
+            if !flag.0.swap(false, SeqCst) {
+                continue;
+            }
+            let waker = Waker::from(flag.clone());
+            let polled = accept.as_mut().map(|accept| accept.as_mut().poll(&mut Context::from_waker(&waker)));
+            if let Some(Poll::Ready(result)) = polled {
+                ended.push(kind(result));
+                *accept = None;
+            }
+        }
+    }
+    assert_eq!(ended, [Some(ErrorKind::NotConnected); 3]);
+    Ok(())
+}
+
+/// The same for who waits for an operation of its own: the ordinary receive of a stream of a pool without a free buffer, and the read of a
+/// file. A read of a socket is woken too, and has no result: its buffer cannot come back while the kernel may write to it.
+#[test]
+fn who_waits_for_an_operation_is_woken_by_a_shutdown_that_does_not_wait() -> Test {
+    let _alone = alone();
+    let settings = GkRingBuilder::new().entries(16).pool_buffers(1).pool_buffer_size(4).shutdown_wait(Duration::ZERO);
+    let closed = (true, Poll::Ready(Some(ErrorKind::NotConnected)));
+
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let pool = Pool::new(&ring, 0)?;
+    let (full, mut to_full) = std::os::unix::net::UnixStream::pair()?;
+    let (idle, _to_idle) = std::os::unix::net::UnixStream::pair()?;
+    let (full, idle) = (SharedFd::new(full), SharedFd::new(idle));
+    let (mut holder, mut chunks) = (pool.recv(&full), pool.recv(&idle));
+    // The only buffer of the pool waits in a stream that nobody asks.
+    assert!(poll_once(&mut pin!(holder.next())).is_pending());
+    to_full.write_all(b"word")?;
+    settle(&ring)?;
+    let next = woken_by_the_end(ring, async { chunks.next().await.map(drop) })?;
+
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let (reader, _writer) = pipe()?;
+    let file = SharedFd::new(std::os::fd::OwnedFd::from(reader));
+    let mut chunks = read_file(&ring, &file, ..);
+    let of_a_file = woken_by_the_end(ring, async { chunks.next().await.map(drop) })?;
+
+    let ring: Scheduler = Scheduler::build(&settings, ())?;
+    let (here, _there) = UnixStream::pair(&ring)?;
+    let read = woken_by_the_end(ring, async { here.read(Vec::with_capacity(8)).await.0 })?;
+    assert_eq!(
+        [next, of_a_file, read],
+        [closed, closed, (true, Poll::Pending)],
+        "next of a pool, of a file, and a read: (woken, what a poll says)"
+    );
+    Ok(())
 }
 
 /// How many hold the waker of a task whose call was given up, after the ring was driven: nobody should.

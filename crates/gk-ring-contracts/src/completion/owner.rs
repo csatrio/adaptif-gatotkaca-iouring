@@ -9,6 +9,14 @@ use super::Completion;
 pub trait Completions: 'static {
     /// A completion arrived.
     fn completed(&self, completion: Completion);
+
+    /// The ring was closed before the last completion, or while an inbox was open: nothing arrives any more. Wake who waits for it, so that it
+    /// finds out. Does nothing unless implemented.
+    ///
+    /// The kernel may still use what the entries point to: an owner of entries in flight is never freed, whatever it does here. Starting
+    /// something on the ring is an error from now on. Called from the work that `Ring::close` of `gk-ring-core` leaves
+    /// ([`Work::Close`](crate::work::Work::Close)), so only if somebody does that work, as a scheduler does.
+    fn closed(&self) {}
 }
 
 /// When entries that were started together are done.

@@ -214,7 +214,9 @@ fn unless_signal(result: io::Result<()>) -> io::Result<()> {
 ///
 /// Dropping it cancels what is in flight and waits for the kernel to finish, for as long as
 /// the setting [`shutdown_wait`](GkRingBuilder#structfield.shutdown_wait) says. Tasks that wait are woken
-/// and find the result. Memory the kernel might still use after that is leaked, and the extension too, whose memory it can be.
+/// and find the result. Memory the kernel might still use after that is leaked, and the extension too, whose memory it can be. Who still
+/// waits for something in flight then is woken or told as well ([`Work::Lost`], [`Work::Close`]): it never completes, and
+/// [`Handle::is_closed`] says why.
 pub struct Scheduler<X: Extension = ()> {
     /// Closes itself when dropped, also after a panic in `Drop::drop`.
     ring: Ring,
@@ -514,7 +516,7 @@ impl<X: Extension> Drop for Farewell<'_, X> {
         let mut panics = Vec::new();
         // What panics here while the thread already does would end the process.
         let mut keep = |ended: std::thread::Result<()>| panics.extend(ended.err());
-        // Nothing can be added any more.
+        // Nothing can be added any more. The ring left a piece for each that waited for something in flight, as it closed.
         while !pending.is_empty() {
             keep(catch_unwind(AssertUnwindSafe(|| _ = scheduler.deliver())));
         }

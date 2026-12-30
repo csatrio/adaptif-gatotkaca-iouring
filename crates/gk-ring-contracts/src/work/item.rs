@@ -4,10 +4,10 @@ use std::{rc::Rc, task::Waker};
 
 use crate::completion::{Completion, Completions};
 
-/// Something a completion left to do. It runs code of a caller, so it is done while the ring's state is free.
+/// Something a completion left to do, or the end of the ring. It runs code of a caller, so it is done while the ring's state is free.
 ///
-/// The kernel is done with what is in it: dropping it unused is safe, but a task then never wakes, an owner never hears, or a
-/// file that an operation opened stays open.
+/// Dropping it unused is safe: the kernel is done with what is in it, or the ring keeps what it is not done with. But a task then never
+/// wakes, an owner never hears, or a file that an operation opened stays open.
 #[must_use = "a task waits for this"]
 pub enum Work {
     /// Wake the task whose operation completed with this result.
@@ -16,6 +16,11 @@ pub enum Work {
     Deliver(Rc<dyn Completions>, Completion),
     /// Release what the result and flags of an operation carry whose future was dropped.
     Discard(Box<dyn Abandoned>, i32, u32),
+    /// Wake the task whose operation was in flight when the ring was closed. It has no result and never ends: who polls it asks the ring
+    /// whether it is closed.
+    Lost(Waker),
+    /// Tell an owner that the ring was closed before its last completion ([`Completions::closed`]).
+    Close(Rc<dyn Completions>),
 }
 
 impl Work {
@@ -25,6 +30,8 @@ impl Work {
             Self::Wake(waker, res) => wake(waker, res),
             Self::Deliver(owner, completion) => owner.completed(completion),
             Self::Discard(data, res, flags) => data.discard(res, flags),
+            Self::Lost(waker) => waker.wake(),
+            Self::Close(owner) => owner.closed(),
         }
     }
 }

@@ -57,12 +57,22 @@ pub fn growth(cycle: impl FnMut(usize) -> Test) -> Test<isize> {
 }
 
 /// The same with another number of times, for what takes long.
+///
+/// Something rare can happen for the first time only then, and a list that was never used gets its first memory, once. So what has grown is
+/// counted again over as many times as there were so far: what leaks grows again, even a list that doubles.
 pub fn growth_over(rounds: usize, mut cycle: impl FnMut(usize) -> Test) -> Test<isize> {
     for round in 0..rounds {
         cycle(round)?;
     }
     let before = HELD.get();
     for round in rounds..4 * rounds {
+        cycle(round)?;
+    }
+    if HELD.get() == before {
+        return Ok(0);
+    }
+    let before = HELD.get();
+    for round in 4 * rounds..8 * rounds {
         cycle(round)?;
     }
     Ok(HELD.get() - before)

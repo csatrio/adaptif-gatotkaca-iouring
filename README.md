@@ -507,7 +507,7 @@ The ones you are most likely to change:
 | `completions` | 2048 | how many operations can be open at once. **A server needs more than it has idle connections.** At most 65,536. The setter `entries` raises it to twice as many entries |
 | `sq_poll` | `SqPoll::Off` | a kernel thread takes the entries, so submitting needs no system call. It uses a whole core: `SqPoll::On { idle }`, or `Pinned { idle, cpu }` |
 | `io_poll` | `IoPoll::Off` | ask the disk instead of waiting for its interrupt: `Spin` or `Hybrid`. Such a ring only reads and writes files with `O_DIRECT` |
-| `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel |
+| `shutdown_wait` | 2 s | how long dropping the ring waits for the kernel. After that, who still waits is woken: an `accept`, a receive of messages or a `next` ends with `NotConnected`, and a read or write stays pending, as its buffer cannot come back |
 | `accept_multishot` | off | a `TcpListener` or `UnixListener` accepts all connections with one entry, also before you ask for them |
 | `accept_ahead` | 128 | how many of them may wait for you; then it pauses, and the others wait in the kernel |
 | `udp_recv_from_multishot` | off | a `UdpSocket` receives all messages with one entry, also before you ask for them |
@@ -664,6 +664,10 @@ the `unsafe` function `Handle::start_entries`. For anything else the kernel offe
 What else a `Handle` has for this: `cancel` and `cancel_or_later` for what `start_entries` began, `open_inbox` and `close_inbox` for messages,
 `start_for_inbox` for entries that have to be possible while every slot is in use, `has_waiting` to see whether operations wait for a slot, and `backlog`
 for what waits between the ring and the kernel. `is_closed` says whether the ring is gone.
+
+If the ring is dropped before the kernel is done with your entries (`shutdown_wait` was over), no completion comes any more. Your owner then hears
+`Completions::closed`, once: wake there who waits for it. The owner itself is kept, as the kernel may still use what it holds. A task that waits for an
+operation is woken as well, and the operation still has no result: its buffer cannot come back.
 
 | Feature | Hooks | Linux |
 |---|---|---|

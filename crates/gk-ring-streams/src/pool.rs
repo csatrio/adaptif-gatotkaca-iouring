@@ -312,6 +312,12 @@ impl<F: AsTarget> Completions for Feed<F> {
         }
         waker.wake();
     }
+
+    /// No completion comes any more. The task that waits finds the ring closed, and its start says so.
+    fn closed(&self) {
+        let waker = mem::replace(&mut self.state.borrow_mut().waker, Waker::noop().clone());
+        waker.wake();
+    }
 }
 
 impl<F: AsTarget> Idle for Feed<F> {

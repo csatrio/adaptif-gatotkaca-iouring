@@ -472,27 +472,31 @@ impl Slots {
         }
     }
 
-    /// The ring closes. Data the kernel may still use is leaked, and a future that waits for it finds nothing any more. Returns
-    /// what is to be dropped once the table is not borrowed.
-    pub(super) fn close(&mut self) -> Vec<LetGo> {
-        let mut let_go = Vec::new();
+    /// The ring closes. Data the kernel may still use is leaked, and a future that waits for it finds nothing any more. Returns what that
+    /// leaves to do once the table is not borrowed: wake who waited for an operation, and tell the owners.
+    pub(super) fn close(&mut self) -> Vec<Work> {
+        let mut work = Vec::new();
         for index in 0..=self.mask {
             // SAFETY: `at` points to a slot, and nothing else refers to it.
             let slot = unsafe { &mut *self.at(index) };
             match slot.state {
                 State::Free | State::Done => continue,
-                State::Waiting => let_go.push(slot.take_waker()),
+                // SAFETY: by the state the waker is there, and the state changes below.
+                State::Waiting => work.push(Work::Lost(unsafe { ManuallyDrop::take(&mut slot.held.waker) })),
                 // SAFETY: an inbox holds its owner, and the state changes below.
-                State::Inbox => let_go.push(LetGo::Owner(unsafe { slot.take_owner() })),
-                // The kernel may still use what these hold: it stays there and is never dropped.
-                State::Started | State::Dropped | State::Aside | State::Owned => {}
+                State::Inbox => work.push(Work::Close(unsafe { slot.take_owner() })),
+                // The kernel may still use what these hold: it stays there and is never dropped. The owner hears of the end through a reference
+                // of its own.
+                // SAFETY: by the state the owner is there.
+                State::Aside | State::Owned => work.push(Work::Close(unsafe { slot.share_owner() })),
+                State::Started | State::Dropped => {}
             }
             // Without an id nothing reaches the slot, and outside the list of free ones it is never used again.
             slot.id |= UNUSED;
             slot.state = State::Free;
             slot.held.next = ptr::null_mut();
         }
-        let_go
+        work
     }
 }
 
@@ -538,7 +542,7 @@ impl Slot {
     /// The owner, once more.
     ///
     /// # Safety
-    /// The state is `Owned` or `Inbox`.
+    /// The state is `Aside`, `Owned` or `Inbox`.
     #[inline]
     unsafe fn share_owner(&self) -> Rc<dyn Completions> {
         // SAFETY: the caller's promise.
@@ -784,7 +788,11 @@ mod tests {
         // The kernel may still use what the owner has when the ring closes: never freed.
         let lost = slots.vacant()?.operation(true);
         assert!(matches!(slots.hand_over(lost, log.clone()), HandedOver::InFlight(_)));
-        assert!(slots.close().is_empty());
+        // Its owner hears of the end, through a reference of its own.
+        let work = slots.close();
+        assert!(matches!(work[..], [Work::Close(_)]));
+        assert_eq!(Rc::strong_count(&log), 3);
+        drop(work);
         assert_eq!(Rc::strong_count(&log), 2);
         assert!(matches!(slots.hand_over(lost, log.clone()), HandedOver::Lost));
         assert!(matches!(slots.take_back(lost), LetGo::Nothing));
@@ -970,6 +978,45 @@ mod tests {
         Ok(())
     }
 
+    /// The end of the ring with something in flight: the task that waits is woken, and each owner told once. What is done, dropped or not
+    /// polled yet has nobody to tell.
+    #[test]
+    fn closing_wakes_who_waits_and_tells_the_owners() -> Result<(), RingError> {
+        #[derive(Default)]
+        struct Told(Cell<usize>);
+        impl Completions for Told {
+            fn completed(&self, _: Completion) {}
+
+            fn closed(&self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let (told, task) = (Rc::new(Told::default()), Arc::new(Count::default()));
+        let mut slots = Slots::new(8);
+        let waiting = slots.vacant()?.operation(true);
+        assert!(matches!(slots.set_waker(waiting, Waker::from(task.clone())), Stored::First));
+        let _started = slots.vacant()?.operation(true);
+        let done = slots.vacant()?.operation(true);
+        assert!(complete(&mut slots, done.0, 1, 0).is_empty());
+        let _owned = slots.vacant()?.owned(told.clone(), 2, Ends::Each);
+        let _inbox = slots.vacant()?.inbox(told.clone());
+        let aside = slots.vacant()?.operation(true);
+        assert!(matches!(slots.hand_over(aside, told.clone()), HandedOver::InFlight(_)));
+        let work = slots.close();
+        assert_eq!((work.len(), task.0.load(Relaxed), told.0.get()), (4, 0, 0), "nothing runs while the table is borrowed");
+        run(work);
+        assert_eq!((task.0.load(Relaxed), told.0.get(), Arc::strong_count(&task)), (1, 3, 1));
+        assert!(slots.close().is_empty(), "only once");
+        // The entries and the operation that was set aside keep their owner for the kernel; the inbox let go of it.
+        assert_eq!(Rc::strong_count(&told), 3);
+        // SAFETY: the counts of the two that were leaked, which nobody uses.
+        unsafe {
+            Rc::decrement_strong_count(Rc::as_ptr(&told));
+            Rc::decrement_strong_count(Rc::as_ptr(&told));
+        }
+        Ok(())
+    }
+
     #[test]
     fn what_takes_the_place_of_a_waker_hands_it_out() -> Result<(), RingError> {
         let task = Arc::new(Count::default());
@@ -1035,9 +1082,10 @@ mod tests {
         assert_eq!(slots.in_flight(), (3, vec![running, dropped, owned]));
         let done = slots.vacant()?.operation(true);
         assert!(complete(&mut slots, done.0, 6, 0).is_empty());
-        let let_go = slots.close();
-        assert!(matches!(let_go[..], [LetGo::Owner(_)]));
-        drop(let_go);
+        // The owner of the entries and that of the inbox are told, and the first is kept all the same.
+        let work = slots.close();
+        assert!(matches!(work[..], [Work::Close(_), Work::Close(_)]));
+        drop(work);
         assert!(matches!(slots.close_inbox(inbox), LetGo::Nothing));
         assert!(matches!(slots.poll(done, Waker::noop()), Polled::Ready(6, 0)), "a result that came is still there");
         assert!(matches!(slots.poll(running, Waker::noop()), Polled::Waiting));

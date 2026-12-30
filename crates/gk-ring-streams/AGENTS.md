@@ -24,6 +24,8 @@ both is the task. There is no executor.
 - An operation that goes on while no call waits for it is set aside (`Op::set_aside`): the ordinary receive of a stream whose `next` was given up, and the
   read ahead of `read_file`. Otherwise it keeps a slot that its own task can need.
 - A dropped stream cancels with `Handle::cancel_or_later`: nobody else knows of its entry.
+- Who keeps wakers for an entry of its own implements `Completions::closed` (Q58): after a shutdown that gave up no completion wakes them. `net::Feed` lets its
+  entry count as ended and wakes the first in line, which wakes the next as it leaves; `pool::Feed` wakes its task. Each then finds the ring closed.
 - Nothing is borrowed while code of the executor runs (cloning, waking and dropping a waker). After a waker was stored, the state is looked
   at again.
 - Whoever starts a multishot entry offers its slot when the last task that waited for it leaves (`Feed::offer`, `Waits::drop`), withdraws the offer at the

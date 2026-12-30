@@ -40,6 +40,8 @@ In `docs/ARCHITECTURE.md`. The ones a change breaks most easily:
 - No code of a caller runs while `Shared::core` is borrowed. A waker is cloned, woken and dropped, and an owner dropped, after
   the borrow ends; the answer of a caller's code goes into a `let` before it begins.
 - Memory the kernel may still use is leaked rather than freed.
+- A ring that closes wakes and tells nobody itself: `Slots::close` hands out a piece of work for each task that waited and each owner, and `Ring::close`
+  gives it to the `WorkQueue` once the ring is closed (Q58). An owner in flight is told through a reference of its own, and the slot keeps the leaked one.
 - `slots.rs` has no I/O, so that miri can run it. It is full of `unsafe`, by decision (Q30): the comment at its top says what that rests
   on. A change to it runs `just miri-full`, and each `unsafe` block is reached by a unit test.
 - The table has a fixed size and never moves. Nothing here grows it, and nothing here keeps what does not fit (Q31): the core asks

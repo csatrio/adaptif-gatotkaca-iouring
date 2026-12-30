@@ -346,6 +346,13 @@ impl<K: Source> Completions for Feed<K> {
         }
         self.pass_on();
     }
+
+    /// No completion comes any more: the entry counts as ended. The first in line is woken and finds the ring closed, and as it leaves the
+    /// line it wakes the next.
+    fn closed(&self) {
+        self.state.borrow_mut().end_with(&self.ring);
+        self.pass_on();
+    }
 }
 
 impl<K: Source> Drop for Ordinary<K> {

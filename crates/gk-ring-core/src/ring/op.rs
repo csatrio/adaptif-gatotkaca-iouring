@@ -87,7 +87,8 @@ impl<O: Operation> Abandoned for Unawaited<O> {
 /// kept until the kernel is done.
 ///
 /// If the ring is dropped and the kernel does not finish the operation in time, the future never ends: the buffer cannot
-/// be handed back safely. A future that is polled again after it ended has nothing left to return, and stays pending.
+/// be handed back safely. The task that waits for it is woken then, if the work that [`Ring::close`](super::Ring::close) leaves is done, as a
+/// scheduler does it: whoever polls can ask [`Handle::is_closed`](super::Handle::is_closed), and give the operation up. A future that is polled again after it ended has nothing left to return, and stays pending.
 #[must_use = "dropping an operation cancels it"]
 pub struct Op<O: Operation> {
     shared: Rc<Shared>,

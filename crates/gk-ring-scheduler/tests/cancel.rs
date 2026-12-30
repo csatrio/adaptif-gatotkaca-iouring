@@ -529,3 +529,61 @@ fn a_multishot_receive_is_cancelled_also_while_it_has_much_to_do() -> Test {
     assert_eq!(survived, [], "(pieces there were, completions)");
     Ok(())
 }
+
+/// An owner that notes its last completion, and how often it was told that the ring is closed.
+#[derive(Default)]
+struct Told {
+    ended: Cell<bool>,
+    closed: Cell<usize>,
+}
+
+impl gk_ring_contracts::completion::Completions for Told {
+    fn completed(&self, completion: gk_ring_contracts::completion::Completion) {
+        self.ended.set(self.ended.get() || completion.last);
+    }
+
+    fn closed(&self) {
+        self.closed.set(self.closed.get() + 1);
+    }
+}
+
+/// A shutdown that does not wait for the kernel leaves operations and entries in flight. Nothing completes them any more: the task that waits
+/// is woken, and each owner told, once. An operation has no result then, and whoever polls it can ask whether the ring is closed. After a
+/// shutdown that waited, the completions told it all, and only an inbox hears of the end.
+#[test]
+fn a_shutdown_that_gives_up_wakes_who_waits_and_tells_the_owners() -> Test {
+    use std::{
+        pin::Pin,
+        sync::{Arc, atomic::Ordering::SeqCst},
+        task::{Context, Waker},
+    };
+    for gives_up in [true, false] {
+        let wait = if gives_up { Duration::ZERO } else { Duration::from_secs(2) };
+        let ring = Scheduler::build(&GkRingBuilder::new().entries(8).shutdown_wait(wait), ())?;
+        let (mut read, _freed, _writer) = idle_read(&ring)?;
+        let flag = Arc::new(Flag::default());
+        let waker = Waker::from(flag.clone());
+        assert!(Pin::new(&mut read).poll(&mut Context::from_waker(&waker)).is_pending());
+        let (owner, inbox) = (Rc::new(Told::default()), Rc::new(Told::default()));
+        // SAFETY: the time is static, and nothing else is pointed to.
+        unsafe { ring.start_entries([hour()], Ends::Each, owner.clone()) }?;
+        ring.open_inbox(inbox.clone())?;
+        ring.submit()?;
+        flag.0.store(false, SeqCst);
+        let handle: Handle = (*ring).clone();
+        // The completions of what it cancels are posted only when the kernel is entered to wait, which a shutdown without time does not do.
+        drop(ring);
+        assert!(flag.0.load(SeqCst) && handle.is_closed(), "gives up: {gives_up}");
+        let polled = Pin::new(&mut read).poll(&mut Context::from_waker(&waker));
+        assert_eq!(polled.is_pending(), gives_up, "an operation that was in flight has no result");
+        assert_eq!((owner.ended.get(), owner.closed.get()), (!gives_up, usize::from(gives_up)), "gives up: {gives_up}");
+        assert_eq!((inbox.closed.get(), Rc::strong_count(&inbox)), (1, 1), "an inbox is told, and let go");
+        // The owner of entries in flight is kept for the kernel.
+        assert_eq!(Rc::strong_count(&owner), if gives_up { 2 } else { 1 });
+        if gives_up {
+            // The kernel may still write to the buffer: it stays where it is.
+            std::mem::forget(read);
+        }
+    }
+    Ok(())
+}
