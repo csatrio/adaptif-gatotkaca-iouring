@@ -101,7 +101,8 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
   as for that one.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
-  `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule.
+  `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule. `scripts/check_tests_gated.sh`: that of
+  tests that stay out of a library build.
 - `Cargo.toml`: members, dependency versions, lint levels. `clippy.toml`: the functions no library may call. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
 
 # Commands (`just`)
@@ -231,6 +232,12 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   - It is a must if there is truly nothing and no value or state says so better. Then a comment is directly above it:
     `// OPTION: <why>`. `just check` (`scripts/check_option.sh`) refuses one without it.
   - Free: what the standard library returns, matched where it arrives, and tests.
+- **No test is compiled into a library** (the user's rule): who depends on these crates builds only what runs, so that it builds fast.
+  - In `src/`, tests and all that only they use are in one module `tests` at the end of the file, with `#[cfg(test)]` directly above. No
+    `#[test]` and no `#[cfg(test)]` anywhere else, and no public item that exists for a test: a test uses what a user could.
+  - What a test needs from another crate is a dev-dependency. A new crate among the dependencies is asked for first (Q8), and named in
+    the script.
+  - `just check` (`scripts/check_tests_gated.sh`) refuses the first, and a crate in the build of `adaptif-gatotkaca-iouring` that it does not know.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

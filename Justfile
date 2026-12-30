@@ -21,6 +21,7 @@ check: check-shell
     @! cargo tree -q --workspace -e all --target all --prefix none | grep -E '^libc v[^ ]*-' || { echo "libc is not a stable version (docs/QA.md Q57)"; exit 1; }
     scripts/check_unwrap.sh
     scripts/check_option.sh
+    scripts/check_tests_gated.sh
     @! grep -rnE '^[^/"]*\b(loop|while)\b' crates/gk-ring-core/src --include='*.rs' || { echo "gk-ring-core does each step once: trying again is for gk-ring-scheduler (docs/QA.md Q26)"; exit 1; }
     @! grep -rnE '^[^/]*(io::Error::(new|other)\(|ErrorKind::[A-Za-z]+\.into\(\)|from_raw_os_error\((libc::|-?[0-9]))' crates/*/src --include='*.rs' --exclude-dir=errors || { echo "an error we make ourselves is a constant of gk-ring-contracts/src/errors.rs (docs/QA.md Q29)"; exit 1; }
     @! grep -rnE '^[^/]*\bpub use (::)?(gk_|io_uring|libc)' crates/gk-ring-core/src --include='*.rs' || { echo "gk-ring-core re-exports nothing of another crate (docs/QA.md Q52)"; exit 1; }
