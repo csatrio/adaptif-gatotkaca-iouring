@@ -62,6 +62,12 @@ fn with_safety(flags: i32, safety: i32, wanted: bool) -> i32 {
     if wanted { flags | safety } else { flags }
 }
 
+/// The flags of a send, with `MSG_NOSIGNAL` as the settings want it.
+#[cfg(any(feature = "net", kernel = "6.0"))]
+fn send_flags(ring: &ring::Handle, flags: i32) -> i32 {
+    with_safety(flags, libc::MSG_NOSIGNAL, ring.settings().send_no_signal)
+}
+
 /// The length of a buffer as an entry holds it. A longer buffer is used in part, which is a short read or write.
 #[cfg(any(feature = "fs", feature = "net"))]
 fn entry_len(len: usize) -> u32 {

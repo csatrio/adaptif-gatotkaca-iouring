@@ -144,10 +144,8 @@ impl<T: Timers + Unpin, F: Future> Future for Timeout<T, F> {
         if let Poll::Ready(output) = future.poll(cx) {
             return Poll::Ready(Ok(output));
         }
-        Poll::Ready(Err(match ready!(Pin::new(sleep).poll(cx)) {
-            Ok(()) => RingError::TimedOut.into(),
-            Err(error) => error,
-        }))
+        ready!(Pin::new(sleep).poll(cx))?;
+        Poll::Ready(Err(RingError::TimedOut.into()))
     }
 }
 

@@ -225,10 +225,7 @@ impl Wakeups {
 impl Timers for Wakeups {
     fn poll_timer(&self, timer: &mut Timer, end: Deadline, waker: &Waker) -> Poll<Result<(), RingError>> {
         match *timer {
-            Timer::New => match self.register(end, waker) {
-                Ok(registered) => *timer = registered,
-                Err(error) => return Poll::Ready(Err(error)),
-            },
+            Timer::New => *timer = self.register(end, waker)?,
             Timer::Number(number) if self.is_over(number, waker) => *timer = Timer::Over,
             // Taken out, so that the wheel keeps no task: a task holds its timers, and they hold the wheel.
             Timer::Number(number) if self.closed.get() => {

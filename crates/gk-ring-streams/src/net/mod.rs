@@ -235,18 +235,8 @@ impl<S: AsRawFd + 'static> Socket<S> {
         self.0.modes.non_blocking.get()
     }
 
-    /// Run a receive or send with the `flags` that the mode of the socket adds, and with its limit of time.
+    /// Run a receive or send with the `flags` that the mode of the socket adds, until `end`.
     async fn run<O: Operation<Output = BufResult<T, B>>, T, B>(
-        &self,
-        limit: &Cell<Duration>,
-        flags: i32,
-        start: impl FnOnce(&Handle, i32) -> Op<O>,
-    ) -> BufResult<T, B> {
-        self.run_until(Deadline::after(limit.get()), flags, start).await
-    }
-
-    /// The same, until `end`.
-    async fn run_until<O: Operation<Output = BufResult<T, B>>, T, B>(
         &self,
         end: Deadline,
         flags: i32,
@@ -297,15 +287,11 @@ impl<S: AsRawFd + 'static> Socket<S> {
     }
 
     async fn recv<B: IoBufMut<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<usize, B> {
-        self.run(&self.0.modes.read_limit, flags, |ring, flags| net::recv(ring, self, buf, flags)).await
-    }
-
-    async fn recv_from<B: IoBufMut<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<(usize, Address), B> {
-        self.recv_from_until(self.read_end(), buf, flags).await
+        self.run(self.read_end(), flags, |ring, flags| net::recv(ring, self, buf, flags)).await
     }
 
     async fn recv_from_until<B: IoBufMut<By>, By: 'static>(&self, end: Deadline, buf: B, flags: i32) -> BufResult<(usize, Address), B> {
-        self.run_until(end, flags, |ring, flags| net::recv_from(ring, self, buf, flags)).await
+        self.run(end, flags, |ring, flags| net::recv_from(ring, self, buf, flags)).await
     }
 
     /// Without any room it is over at once, as `readv(2)` is, whatever the socket has to tell. The kernel would wait for something to come.
@@ -315,11 +301,11 @@ impl<S: AsRawFd + 'static> Socket<S> {
             bufs.iter_mut().for_each(|buf| unsafe { buf.set_init(0) });
             return (Ok(0), bufs);
         }
-        self.run(&self.0.modes.read_limit, 0, |ring, flags| net::recv_vectored(ring, self, bufs, flags)).await
+        self.run(self.read_end(), 0, |ring, flags| net::recv_vectored(ring, self, bufs, flags)).await
     }
 
-    async fn send<B: IoBuf<By>, By: 'static>(&self, buf: B, flags: i32) -> BufResult<usize, B> {
-        self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send(ring, self, buf, flags)).await
+    async fn send<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<usize, B> {
+        self.run(self.write_end(), WHOLE, |ring, flags| net::send(ring, self, buf, flags)).await
     }
 
     async fn send_one<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<usize, B> {
@@ -331,11 +317,11 @@ impl<S: AsRawFd + 'static> Socket<S> {
     }
 
     /// Without any bytes it is over at once, as `writev(2)` is, also if nothing can be sent any more.
-    async fn send_vectored<B: IoBuf<By>, By: 'static>(&self, bufs: Vec<B>, flags: i32) -> BufResult<usize, Vec<B>> {
+    async fn send_vectored<B: IoBuf<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
         if bufs.iter().take(MOST_PIECES).all(|buf| buf.bytes_init() == 0) {
             return (Ok(0), bufs);
         }
-        self.run(&self.0.modes.write_limit, flags, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
+        self.run(self.write_end(), WHOLE, |ring, flags| net::send_vectored(ring, self, bufs, flags)).await
     }
 
     /// Until when a receive or an accept that begins now waits.
@@ -423,7 +409,7 @@ impl<S: AsRawFd + 'static> Socket<S> {
                 Ok(part) => part,
                 Err(error) => return (Err(RingError::InvalidArgument.into()), error.into_inner()),
             };
-            let (result, part) = self.send(part, WHOLE).await;
+            let (result, part) = self.send(part).await;
             buf = part.into_inner();
             match result {
                 Ok(0) => return (Err(nothing_taken()), buf),
@@ -463,8 +449,9 @@ fn nothing_taken() -> io::Error {
     }
 }
 
-fn is(error: &io::Error, errno: i32) -> bool {
-    error.raw_os_error() == Some(errno)
+/// Whether an operation was cancelled, or ended by a signal.
+pub(crate) fn is_stopped(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ECANCELED | libc::EINTR))
 }
 
 /// Waits until a socket has room for what it sends. If it is connected, its peer has room too.
@@ -515,7 +502,7 @@ impl Stopped {
     fn tell<T>(self, result: io::Result<T>) -> io::Result<T> {
         match (self, result) {
             // A worker of the kernel that waited in it ends with `EINTR`.
-            (Self::Because(why), Err(error)) if is(&error, libc::ECANCELED) || is(&error, libc::EINTR) => Err(why),
+            (Self::Because(why), Err(error)) if is_stopped(&error) => Err(why),
             (_, result) => result,
         }
     }
@@ -744,12 +731,12 @@ macro_rules! stream {
             /// Send the bytes of `buf`, as `Write::write`. Returns how many were taken: all, unless an error or the time limit came between,
             /// or the socket is in non-blocking mode.
             pub async fn write<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<usize, B> {
-                self.0.send(buf, $crate::net::WHOLE).await
+                self.0.send(buf).await
             }
 
             /// As [`write`](Self::write), from several buffers one after the other, as `Write::write_vectored`.
             pub async fn write_vectored<B: IoBuf<By>, By: 'static>(&self, bufs: Vec<B>) -> BufResult<usize, Vec<B>> {
-                self.0.send_vectored(bufs, $crate::net::WHOLE).await
+                self.0.send_vectored(bufs).await
             }
 
             /// Send all bytes of `buf`, as `Write::write_all`. After an error nothing tells how many were taken.

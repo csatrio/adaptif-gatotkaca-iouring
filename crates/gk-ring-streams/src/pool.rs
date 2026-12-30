@@ -201,11 +201,9 @@ impl Head {
 
     /// Leave only the message in `chunk`, which the kernel wrote for such an entry. Returns the address before it.
     pub(crate) fn open(&self, chunk: &mut BytesMut) -> Result<Address, RingError> {
-        let from = match RecvMsgOut::parse(chunk, &self.0) {
-            Ok(message) => Address::from_bytes(message.name_data()),
-            // The kernel always writes the head.
-            Err(()) => return Err(RingError::InvalidArgument),
-        };
+        // The kernel always writes the head.
+        let Ok(message) = RecvMsgOut::parse(chunk, &self.0) else { return Err(RingError::InvalidArgument) };
+        let from = Address::from_bytes(message.name_data());
         chunk.advance(MESSAGE_HEAD);
         Ok(from)
     }
@@ -246,6 +244,13 @@ struct State {
     waits: bool,
     /// Where the entry stands that offers its slot. It can be needed again since.
     offer: Place,
+}
+
+impl State {
+    /// The waker of the task that waits. One that does nothing takes its place.
+    fn take_waker(&mut self) -> Waker {
+        mem::replace(&mut self.waker, Waker::noop().clone())
+    }
 }
 
 /// Whether an entry is to be cancelled, for a new one to take its place.
@@ -304,7 +309,7 @@ impl<F: AsTarget> Completions for Feed<F> {
                 renew = Renew::Entry(token);
             }
             let offer = if completion.last { mem::take(&mut state.offer) } else { Place::New };
-            (mem::replace(&mut state.waker, Waker::noop().clone()), renew, offer)
+            (state.take_waker(), renew, offer)
         };
         self.group.ring.withdraw_slot(offer);
         if let Renew::Entry(token) = renew {
@@ -315,7 +320,7 @@ impl<F: AsTarget> Completions for Feed<F> {
 
     /// No completion comes any more. The task that waits finds the ring closed, and its start says so.
     fn closed(&self) {
-        let waker = mem::replace(&mut self.state.borrow_mut().waker, Waker::noop().clone());
+        let waker = self.state.borrow_mut().take_waker();
         waker.wake();
     }
 }
@@ -355,7 +360,7 @@ impl<F: AsTarget + Clone> Drop for Waits<'_, F> {
             let mut state = feed.state.borrow_mut();
             state.waits = false;
             // Nobody is to be woken for a call that is over: the stream keeps nothing of its task.
-            let was = mem::replace(&mut state.waker, Waker::noop().clone());
+            let was = state.take_waker();
             (was, state.offer == Place::New && matches!(state.stage, Stage::Armed(_)))
         };
         // Code of the executor: while nothing is borrowed.
@@ -456,7 +461,7 @@ impl<F: AsTarget + Clone> Receiver<F> {
                 continue;
             };
             self.once = Once::None;
-            if matches!(&result, Err(error) if [Some(libc::ECANCELED), Some(libc::EINTR)].contains(&error.raw_os_error())) {
+            if matches!(&result, Err(error) if crate::net::is_stopped(error)) {
                 // It was stopped while nobody waited for it, for another that waits for a slot. Or by the end of the ring, which the next start tells.
                 self.spare = buf.into_inner();
                 continue;
@@ -553,7 +558,7 @@ impl<F: AsTarget + Clone> Drop for Receiver<F> {
         self.feed.gone.set(true);
         let (stage, ready, waker) = {
             let mut state = self.feed.state.borrow_mut();
-            let waker = mem::replace(&mut state.waker, Waker::noop().clone());
+            let waker = state.take_waker();
             (mem::replace(&mut state.stage, Stage::Ended), mem::take(&mut state.ready), waker)
         };
         for chunk in ready {

@@ -34,7 +34,7 @@ use io_uring::{opcode, squeue::Entry};
 use crate::{
     entry_len,
     ring::{Handle, Op, Operation, SharedFd, opened},
-    with_safety, with_target,
+    send_flags, with_safety, with_target,
 };
 
 /// The kernel may count bytes that it did not write (with `MSG_TRUNC`, and it drops them on a TCP stream), and `set_init` must not make
@@ -109,7 +109,7 @@ pub struct Send<F, B, By = ()> {
 ///
 /// Returns how many bytes were taken, which can be fewer than there are.
 pub fn send<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(ring: &Handle, socket: &F, buf: B, flags: i32) -> Op<Send<F, B, By>> {
-    let flags = with_safety(flags, libc::MSG_NOSIGNAL, ring.settings().send_no_signal);
+    let flags = send_flags(ring, flags);
     ring.start(Send { socket: socket.clone(), buf, flags, by: PhantomData })
 }
 
@@ -302,7 +302,7 @@ where
     B: IoBuf<By>,
     By: 'static,
 {
-    let flags = with_safety(flags, libc::MSG_NOSIGNAL, ring.settings().send_no_signal);
+    let flags = send_flags(ring, flags);
     let send = |address| SendTo { socket: socket.clone(), buf, address, flags, by: PhantomData };
     match RawAddress::new(&address.into()) {
         Ok(address) => ring.start(send(address)),
@@ -425,7 +425,9 @@ where
     B: IoBufMut<By>,
     By: 'static,
 {
-    bufs.iter_mut().for_each(|buf| prepare(buf, flags));
+    for buf in &mut bufs {
+        prepare(buf, flags);
+    }
     let header = Box::new(no_header());
     ring.start(RecvVectored { socket: socket.clone(), bufs, pieces: Vec::new(), header, flags, by: PhantomData })
 }
@@ -481,7 +483,7 @@ where
     B: IoBuf<By>,
     By: 'static,
 {
-    let flags = with_safety(flags, libc::MSG_NOSIGNAL, ring.settings().send_no_signal);
+    let flags = send_flags(ring, flags);
     let header = Box::new(no_header());
     ring.start(SendVectored { socket: socket.clone(), bufs, pieces: Vec::new(), header, flags, by: PhantomData })
 }

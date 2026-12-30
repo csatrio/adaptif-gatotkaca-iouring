@@ -82,6 +82,8 @@ use io_uring::{
     types,
 };
 
+#[cfg(kernel = "6.0")]
+use crate::send_flags;
 #[cfg(kernel = "5.19")]
 use crate::with_safety;
 use crate::{ring::Handle, with_target};
@@ -211,12 +213,6 @@ pub fn recv_multi_bundle(socket: Target, group: u16, flags: i32) -> Entry {
 #[cfg(kernel = "6.10")]
 pub fn recv_bundle(socket: Target, group: u16, flags: i32) -> Entry {
     with_target!(socket, |fd| opcode::RecvBundle::new(fd, group).flags(flags).build())
-}
-
-/// The flags of a send, with `MSG_NOSIGNAL` as the settings want it.
-#[cfg(kernel = "6.0")]
-fn send_flags(ring: &Handle, flags: i32) -> i32 {
-    with_safety(flags, libc::MSG_NOSIGNAL, ring.settings().send_no_signal)
 }
 
 /// Have the kernel tell whether it copied the bytes after all (`IORING_SEND_ZC_REPORT_USAGE`), where it can: a constant of the kernel

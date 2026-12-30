@@ -147,13 +147,14 @@ impl Core {
     /// # Safety
     /// As for [`Handle::start_for_inbox`].
     unsafe fn queue_for_inbox(&mut self, token: Token, entry: &Entry) -> Result<(), RingError> {
-        if self.closing {
-            return Err(RingError::Closed);
-        }
-        if self.uring.is_some() && !self.slots.is_inbox(token) {
+        let uring = match &mut self.uring {
+            Some(uring) if !self.closing => uring,
+            _ => return Err(RingError::Closed),
+        };
+        if !self.slots.is_inbox(token) {
             return Err(RingError::InvalidArgument);
         }
-        let mut queue = Self::room(self.uring()?, 1)?;
+        let mut queue = Self::room(uring, 1)?;
         // SAFETY: the caller's promise.
         unsafe { queue.push(entry) }.map_err(|_| RingError::QueueFull)
     }

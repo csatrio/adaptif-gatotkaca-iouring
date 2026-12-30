@@ -106,12 +106,13 @@ impl<X: Extension> WorkQueue for Pending<X> {
     }
 
     fn make_room(&self, ring: &dyn Steps, entries: usize) -> io::Result<()> {
-        if self.full_queue_submits > 0
-            && let Some(extension) = self.extension.upgrade()
-        {
+        if self.full_queue_submits == 0 {
+            return Ok(());
+        }
+        if let Some(extension) = self.extension.upgrade() {
             extension.publish();
         }
-        if self.sq_poll && self.full_queue_submits > 0 {
+        if self.sq_poll {
             self.early_submits.set(self.early_submits.get().saturating_add(1));
             return wait_for_room(ring, entries);
         }

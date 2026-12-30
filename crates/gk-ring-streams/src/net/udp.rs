@@ -205,7 +205,7 @@ unsafe impl Source for Datagrams {
                 Came::Nothing
             }
             // Stopped by us or by the end of the ring, which the next start tells, or by a signal.
-            Err(error) if [Some(libc::ECANCELED), Some(libc::EINTR)].contains(&error.raw_os_error()) => Came::Nothing,
+            Err(error) if super::is_stopped(&error) => Came::Nothing,
             Err(error) => Came::Failed(error),
             Ok(_) => Came::Nothing,
         }

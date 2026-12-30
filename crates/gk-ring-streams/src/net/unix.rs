@@ -176,7 +176,7 @@ impl UnixDatagram {
 
     /// Receive a message, and the address it came from: one without a name if the sender has none.
     pub async fn recv_from<B: IoBufMut<By>, By: 'static>(&self, buf: B) -> BufResult<(usize, SocketAddr), B> {
-        let (result, buf) = self.0.recv_from(buf, 0).await;
+        let (result, buf) = self.0.recv_from_until(self.0.read_end(), buf, 0).await;
         (result.and_then(|(n, address)| Ok((n, unix(address)?))), buf)
     }
 

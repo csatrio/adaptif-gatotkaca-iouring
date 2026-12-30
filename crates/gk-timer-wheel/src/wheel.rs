@@ -71,6 +71,13 @@ enum Place {
     Fired,
 }
 
+impl Place {
+    /// Whether the timer still waits: in a slot or due, and not handed out.
+    fn waits(self) -> bool {
+        matches!(self, Self::Slot { .. } | Self::Due)
+    }
+}
+
 struct Entry {
     /// The tick it is due at.
     when: u64,
@@ -164,7 +171,7 @@ impl Wheel {
     /// How it stands with a timer, for the task of `waker`.
     pub fn check(&self, key: &Key, waker: &Waker) -> Check {
         match self.entries.get(key.0 as usize) {
-            Some(entry) if matches!(entry.place, Place::Slot { .. } | Place::Due) => {
+            Some(entry) if entry.place.waits() => {
                 if entry.waker.will_wake(waker) {
                     Check::Waits
                 } else {
@@ -179,7 +186,7 @@ impl Wheel {
     /// timer was handed out already.
     pub fn set_waker(&mut self, key: &Key, waker: Waker) -> Waker {
         match self.entries.get_mut(key.0 as usize) {
-            Some(entry) if matches!(entry.place, Place::Slot { .. } | Place::Due) => mem::replace(&mut entry.waker, waker),
+            Some(entry) if entry.place.waits() => mem::replace(&mut entry.waker, waker),
             _ => waker,
         }
     }
@@ -254,8 +261,7 @@ impl Wheel {
 
     /// Take the wakers of all timers that wait, for one who stops driving the wheel. The timers stay, and hand out nothing any more.
     pub fn take_wakers(&mut self) -> Vec<Waker> {
-        let waits = |entry: &&mut Entry| matches!(entry.place, Place::Slot { .. } | Place::Due);
-        self.entries.iter_mut().filter(waits).map(|entry| take(&mut entry.waker)).collect()
+        self.entries.iter_mut().filter(|entry| entry.place.waits()).map(|entry| take(&mut entry.waker)).collect()
     }
 
     fn at(&mut self, index: u32) -> &mut Entry {

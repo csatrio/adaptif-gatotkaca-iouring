@@ -21,9 +21,7 @@ const UNIX_BACKLOG: i32 = -1;
 pub(super) fn open(family: i32, kind: i32, options: &SocketOptions) -> io::Result<OwnedFd> {
     // SAFETY: a plain call.
     let fd = unsafe { libc::socket(family, kind | libc::SOCK_CLOEXEC, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    told(fd)?;
     // SAFETY: it was just made, and nobody else has it.
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     options.apply(&socket)?;
