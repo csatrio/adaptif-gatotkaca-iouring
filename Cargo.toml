@@ -9,8 +9,6 @@ license = "MIT OR Apache-2.0"
 authors = ["PT Adaptif Sinergi Dinamis"]
 homepage = "https://adaptif.co.id/"
 repository = "https://github.com/csatrio/adaptif-gatotkaca-iouring"
-# Used by path or git, as the source. Publishing is the user's decision.
-publish = false
 
 # Every version in one place. The standard library first: another dependency is the user's decision (docs/QA.md Q8).
 [workspace.dependencies]

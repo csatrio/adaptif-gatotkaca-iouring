@@ -7,7 +7,8 @@ license.workspace = true
 authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
-publish.workspace = true
+# The rules of the agents are for the repository, not for who downloads the crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # Only the standard library (the user's rule, docs/QA.md Q45). `just check` refuses a dependency.
 

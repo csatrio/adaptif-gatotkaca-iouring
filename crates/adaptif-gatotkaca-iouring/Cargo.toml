@@ -10,7 +10,8 @@ license.workspace = true
 authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
-publish.workspace = true
+# The rules of the agents are for the repository, not for who downloads the crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # The one library that users depend on (docs/QA.md Q60). It has no code of its own but `with_target!`: each feature brings one of the
 # gk-* crates in, and `src/lib.rs` names it as a module. A feature lists every other feature whose module its own interface names.

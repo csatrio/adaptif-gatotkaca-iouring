@@ -10,8 +10,7 @@ you need them.
 - **Sockets as in std.** TCP, UDP and Unix, with the same names, results and errors, and nearly 60 options to set.
 - **Everything is a setting** with a default, and what you do not use costs nothing.
 
-Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) need a newer one. Built with Rust 1.100. The crate is not on crates.io yet: until then it is used by path or git. The interfaces
-can still change.
+Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) need a newer one. Built with Rust 1.100. The interfaces can still change.
 
 **Contents:** [Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
 [Buffers](#buffers) · [Streams](#streams-of-chunks) · [Timers](#timers) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
@@ -51,20 +50,20 @@ ring  ────────────────────  the kernel
 The ring only queues entries, hands them to the kernel when told, and takes completions off. Every decision about time and order is the
 scheduler's. That is why you can replace either.
 
-Each part is a crate of its own in this repository (`crates/gk-*`), which the feature brings in.
+Each part is a crate of its own (`crates/gk-*` in the repository, and under the same names on crates.io), which the feature brings in.
 
 ## Install
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { path = "../adaptif-gatotkaca-iouring/crates/adaptif-gatotkaca-iouring" }
+adaptif-gatotkaca-iouring = "0.1"
 ```
 
 Or only what you use, here a ring that is driven, with the operations on sockets:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { path = "../adaptif-gatotkaca-iouring/crates/adaptif-gatotkaca-iouring", default-features = false, features = ["net", "scheduler"] }
+adaptif-gatotkaca-iouring = { version = "0.1", default-features = false, features = ["net", "scheduler"] }
 ```
 
 `bytes` and `io-uring` come with it, as `adaptif_gatotkaca_iouring::bytes` and `adaptif_gatotkaca_iouring::io_uring`: their types go from your code to

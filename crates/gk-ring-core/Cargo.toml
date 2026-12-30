@@ -7,7 +7,8 @@ license.workspace = true
 authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
-publish.workspace = true
+# The rules of the agents are for the repository, not for who downloads the crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
 
 [dependencies]
 gk-ring-contracts.workspace = true
@@ -15,8 +16,9 @@ io-uring.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+# By path alone, so that they are left out of the published crate: several of them depend on this one in turn.
 # Drives the ring in the tests. Never a normal dependency: the core knows nothing of scheduling (docs/QA.md Q19).
-gk-ring-scheduler.workspace = true
+gk-ring-scheduler = { path = "../gk-ring-scheduler" }
 
 [features]
 default = ["fs", "net"]

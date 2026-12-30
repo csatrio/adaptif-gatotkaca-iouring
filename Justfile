@@ -79,7 +79,8 @@ export stall_checks := "3"
 # `loom-fast` joins it when the repository has such tests (docs/TODO.md).
 # They need a nightly toolchain with the miri component, and the loom models behind `cfg(loom)` in tests whose
 # path contains `loom`.
-fast_deadline := "180"
+# 240 s: the fast tier of miri takes more than two minutes here, and was over 180 once, right after every manifest had changed.
+fast_deadline := "240"
 # The nightly miri runs on, pinned for the same reason rust-toolchain.toml pins stable: miri's checks and flags change
 # from one nightly to the next.
 nightly := "nightly-2026-12-14"

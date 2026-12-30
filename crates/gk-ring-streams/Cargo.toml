@@ -7,7 +7,8 @@ license.workspace = true
 authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
-publish.workspace = true
+# The rules of the agents are for the repository, not for who downloads the crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
 
 [dependencies]
 bytes.workspace = true
@@ -19,7 +20,8 @@ io-uring.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-gk-ring-scheduler.workspace = true
+# By path alone, so that they are left out of the published crate: several of them depend on this one in turn.
+gk-ring-scheduler = { path = "../gk-ring-scheduler" }
 
 [lints]
 workspace = true

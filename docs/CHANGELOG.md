@@ -4,7 +4,7 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## [0.1.0] - 2026-12-30
 
-The first tag.
+The first tag, and the first version on crates.io: `adaptif-gatotkaca-iouring`, and the `gk-*` crates it is made of.
 
 ### Added
 - Credits and notices for a public repository: the README thanks ByteDance and the Monoio contributors, whose io_uring driver the ring grew out of, and

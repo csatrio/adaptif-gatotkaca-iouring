@@ -18,5 +18,3 @@
 - Compare speed with the source on real traffic, then decide on its tuning (PARITY.md P23): waits on the user.
 - `GlobalTimer`: if `epoll_pwait2` failed again and again, its thread would not sleep (`global.rs` passes over the error). Read only, never seen:
   waits on a way to plant that fault.
-- Publish to crates.io (Q60): the `gk-*` crates first, then `adaptif-gatotkaca-iouring`; `publish = false` in the root `Cargo.toml` goes then. Whether the
-  names are free there was not looked up: waits on the user.

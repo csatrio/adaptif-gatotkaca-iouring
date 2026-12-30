@@ -22,8 +22,13 @@ brings one `gk-*` crate in, and `src/lib.rs` names it as a module. The only exce
   caller. A change to one is made to both; `tests/paths.rs` builds an entry with this one.
 
 ## Publishing
-The user's decision, and not done: `publish = false` in the root `Cargo.toml` holds for every crate. crates.io takes no dependency by path
-alone, so the `gk-*` crates are published too, before this one, each with the version the root `Cargo.toml` names.
+The user's decision each time. crates.io takes no dependency by path alone, so the `gk-*` crates are published too, under their own names
+and with the version the root `Cargo.toml` names: `cargo publish --workspace` sends them in the order of their dependencies, this one last.
+- All crates have one version. A release raises it in the root `Cargo.toml`, twice: for the workspace, and for each `gk-*` dependency.
+- A dev-dependency on a crate of ours is by path alone, without a version: cargo leaves it out of what is published. With a version,
+  `gk-ring-core` would need `gk-ring-scheduler` on crates.io, which needs `gk-ring-core`.
+- `LICENSE-*` and `NOTICE` in each crate are links to those of the repository, and go into each package as files. `AGENTS.md` and `CLAUDE.md` do not.
+- `cargo publish --workspace --dry-run` first. What is published cannot be taken back, only yanked.
 
 ## Tests
 - `tests/paths.rs` names one thing of each module, and no other crate.
