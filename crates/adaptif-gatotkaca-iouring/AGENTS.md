@@ -1,0 +1,30 @@
+# AGENTS.md: `adaptif-gatotkaca-iouring`
+
+Scope: `crates/adaptif-gatotkaca-iouring/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
+Decision: `docs/QA.md` Q60.
+
+## What the crate is
+The one library that users depend on, and the one that goes to crates.io under this name. It has no code of its own: each Cargo feature
+brings one `gk-*` crate in, and `src/lib.rs` names it as a module. The only exception is `with_target!`.
+
+## Rules
+- **Every gate is in `src/lib.rs`**, one `#[cfg(feature = "…")]` for each module, and nowhere else (the user's rule). The crates behind it
+  are gated by being optional dependencies; only `gk-ring-core` has features of its own (`fs`, `net`), which the features of the same name here turn on.
+- **A feature lists every feature whose module its interface names**, so that any single feature builds alone. `just check` builds each one
+  alone and with none, and fails if the list of features in `Cargo.toml` and in the `Justfile` differ in number.
+- **Everything is on by default** (the user's decision): the README works as written. A new feature is added to `default`.
+- **A new crate of the workspace** gets a feature, a line in `src/lib.rs`, in the table at its top and in that of the README, a name in
+  `tests/paths.rs`, and its place in the loop of `just check`.
+- **No logic here.** What is more than a re-export belongs in the crate it is about.
+- `bytes` and `io_uring` are re-exported, because their types are in the interface: one who depends on this crate alone names them through it.
+  `gk-ring-core` itself still re-exports nothing (Q52).
+- `with_target!` is written out again here, because the one of `gk-ring-core` names `gk_ring_contracts` and `io_uring` as crates of its
+  caller. A change to one is made to both; `tests/paths.rs` builds an entry with this one.
+
+## Publishing
+The user's decision, and not done: `publish = false` in the root `Cargo.toml` holds for every crate. crates.io takes no dependency by path
+alone, so the `gk-*` crates are published too, before this one, each with the version the root `Cargo.toml` names.
+
+## Tests
+- `tests/paths.rs` names one thing of each module, and no other crate.
+- The examples of the README are the doctests of this crate, with all features.

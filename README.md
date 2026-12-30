@@ -1,6 +1,6 @@
 # adaptif-gatotkaca-iouring
 
-io_uring for Rust, in small crates: one ring, one thread, no hidden runtime. Start file and network operations as futures, receive
+io_uring for Rust, in one crate whose parts are features: one ring, one thread, no hidden runtime. Start file and network operations as futures, receive
 straight into `BytesMut` without a copy, and use the advanced features of the kernel (multishot, buffer rings, zero-copy, `SQPOLL`) where
 you need them.
 
@@ -10,63 +10,65 @@ you need them.
 - **Sockets as in std.** TCP, UDP and Unix, with the same names, results and errors, and nearly 60 options to set.
 - **Everything is a setting** with a default, and what you do not use costs nothing.
 
-Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) need a newer one. Built with Rust 1.100. The crates are used by path or git; they are not on crates.io, and the interfaces
+Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) need a newer one. Built with Rust 1.100. The crate is not on crates.io yet: until then it is used by path or git. The interfaces
 can still change.
 
-**Contents:** [The crates](#the-crates) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
+**Contents:** [Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
 [Buffers](#buffers) · [Streams](#streams-of-chunks) · [Timers](#timers) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
 [Extensions](#extensions) · [Advanced features](#advanced-features) · [Cancelling and errors](#cancelling-and-errors) ·
 [Building blocks](#building-blocks) · [Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development)
 
-## The crates
+## Features
 
-| Crate | What it is for | You need it |
-|---|---|---|
-| [`gk-ring-core`](crates/gk-ring-core) | The ring, the operations on files (`fs`) and sockets (`net`), and the hooks for advanced features (`advanced`) | always |
-| [`gk-ring-scheduler`](crates/gk-ring-scheduler) | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down | always, unless you write your own |
-| [`gk-ring-bytes`](crates/gk-ring-bytes) | Lets `Bytes` and `BytesMut` be buffers of the ring | to use `bytes` |
-| [`gk-ring-streams`](crates/gk-ring-streams) | The sockets of the standard library (`net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | for networking, or to read much |
-| [`gk-ring-timers`](crates/gk-ring-timers) | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | to wait for a time |
-| [`gk-ring-contracts`](crates/gk-ring-contracts) | The traits, settings, errors and `SocketOptions` that the others share, without any dependency | for the options of sockets, and to plug in your own buffers, files or scheduler |
-| [`gk-ring-utils`](crates/gk-ring-utils) | `GkRingArc`, a smaller `Arc` | rarely |
-| [`gk-timer-wheel`](crates/gk-timer-wheel) | The timer wheel under both kinds of timers, with the standard library only | to build timers of your own |
+One crate, `adaptif-gatotkaca-iouring`. Each part is a Cargo feature and a module of the same name, and what you do not ask for is not
+compiled. All are on by default.
+
+| Feature | Module | What it is for | Brings in |
+|---|---|---|---|
+| `ring` | `ring`, `advanced`, `io_uring` | The ring, operations of your own, and the hooks for advanced features | `contracts` |
+| `fs` | `fs` | The operations on files | `ring` |
+| `net` | `net` | The operations on sockets | `ring` |
+| `scheduler` | `scheduler` | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down. Leave it out only if you write your own | `ring` |
+| `streams` | `streams` | The sockets of the standard library (`streams::net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | `fs`, `net`, `bytes`, `timers` |
+| `bytes` | `bytes`, `ring_bytes` | Lets `Bytes` and `BytesMut` be buffers of the ring. `bytes` is the crate of that name | `contracts` |
+| `timers` | `timers` | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | `contracts` |
+| `contracts` | `contracts` | The traits, settings, errors and `SocketOptions` that the others share: for the options of sockets, and to plug in your own buffers, files or scheduler | |
+| `utils` | `utils` | `GkRingArc`, a smaller `Arc` | |
+| `timer-wheel` | `timer_wheel` | The timer wheel under both kinds of timers, to build timers of your own | |
 
 ```text
 your tasks and executor
    │
-   ├── gk-ring-streams      sockets as in std, chunks from files, sockets and pipes
-   ├── gk-ring-core         fs, net, advanced, your own operations
+   ├── streams              sockets as in std, chunks from files, sockets and pipes
+   ├── fs, net, advanced    operations, and your own
    │
-gk-ring-scheduler           submit, park, extensions
+scheduler                   submit, park, extensions
    │
-gk-ring-core (ring)  ─────  the kernel
+ring  ────────────────────  the kernel
 ```
 
-The core only queues entries, hands them to the kernel when told, and takes completions off. Every decision about time and order is the
+The ring only queues entries, hands them to the kernel when told, and takes completions off. Every decision about time and order is the
 scheduler's. That is why you can replace either.
+
+Each part is a crate of its own in this repository (`crates/gk-*`), which the feature brings in.
 
 ## Install
 
 ```toml
 [dependencies]
-gk-ring-core = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-core" }
-gk-ring-scheduler = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-scheduler" }
-# For buffer traits, completions, socket options and settings by name; no crate names them for another:
-gk-ring-contracts = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-contracts" }
-# For sockets, BytesMut and streams:
-gk-ring-bytes = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-bytes" }
-gk-ring-streams = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-streams" }
-bytes = ">=1.9"
-# For sleep and timeout:
-gk-ring-timers = { path = "../adaptif-gatotkaca-iouring/crates/gk-ring-timers" }
-# For operations of your own, whose entries are of this crate:
-io-uring = ">=0.7.17"
+adaptif-gatotkaca-iouring = { path = "../adaptif-gatotkaca-iouring/crates/adaptif-gatotkaca-iouring" }
 ```
 
-These versions are minimums, and `cargo update` takes the newest. Ask for `bytes` and `io-uring` as here: their types go from your code to these crates, so
-both have to use the same version. `cargo tree -d` lists a crate that is there twice. `libc` stays with its stable versions (0.2.160 or newer).
+Or only what you use, here a ring that is driven, with the operations on sockets:
 
-`gk-ring-core` has the features `fs` and `net`, both on by default.
+```toml
+[dependencies]
+adaptif-gatotkaca-iouring = { path = "../adaptif-gatotkaca-iouring/crates/adaptif-gatotkaca-iouring", default-features = false, features = ["net", "scheduler"] }
+```
+
+`bytes` and `io-uring` come with it, as `adaptif_gatotkaca_iouring::bytes` and `adaptif_gatotkaca_iouring::io_uring`: their types go from your code to
+this crate, so both have to use the same version. If you depend on them yourself, ask for a minimum (`bytes = ">=1.9"`, `io-uring = ">=0.7.17"`);
+`cargo tree -d` lists a crate that is there twice. `libc` stays with its stable versions (0.2.160 or newer).
 
 The advanced hooks are compiled for the kernel of the machine that builds. For a program that runs elsewhere, name the oldest kernel it
 has to run on, such as `GK_RING_KERNEL=6.13`, in the environment or in `.cargo/config.toml`.
@@ -83,8 +85,11 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use gk_ring_core::{fs, ring::Handle};
-use gk_ring_scheduler::Scheduler;
+use adaptif_gatotkaca_iouring::{
+    fs,
+    ring::Handle,
+    scheduler::Scheduler,
+};
 
 /// Says that the task can go on.
 struct Ready(AtomicBool);
@@ -131,12 +136,15 @@ Two things to notice:
 
 ## Files
 
-`gk_ring_core::fs` has `open`, `read_at`, `read`, `write_at`, `write`, `fsync`, `fdatasync`, `statx` and `statx_path`.
+The module `fs` has `open`, `read_at`, `read`, `write_at`, `write`, `fsync`, `fdatasync`, `statx` and `statx_path`.
 
 ```rust
 use std::io;
 
-use gk_ring_core::{fs, ring::Handle};
+use adaptif_gatotkaca_iouring::{
+    fs,
+    ring::Handle,
+};
 
 async fn save(ring: &Handle, path: &str, bytes: Vec<u8>) -> io::Result<u64> {
     let options = fs::OpenOptions::new().write(true).create(true).truncate(true);
@@ -167,16 +175,18 @@ any `OwnedFd`, and `try_into_owned` gives it back if no other handle is left. Th
 
 ## Sockets
 
-`gk_ring_streams::net` has the sockets of the standard library, with the same names, methods, results and errors: `TcpListener`,
+`streams::net` has the sockets of the standard library, with the same names, methods, results and errors: `TcpListener`,
 `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`. What can wait is `async`. Where a socket is made the ring comes first, and
 for `bind` and `connect` its [options](#options-of-sockets) last: `&SocketOptions::new()` for none.
 
 ```rust
 use std::{io, time::Duration};
 
-use gk_ring_contracts::socket::SocketOptions;
-use gk_ring_core::ring::Handle;
-use gk_ring_streams::net::{TcpListener, TcpStream, UdpSocket};
+use adaptif_gatotkaca_iouring::{
+    contracts::socket::SocketOptions,
+    ring::Handle,
+    streams::net::{TcpListener, TcpStream, UdpSocket},
+};
 
 async fn sockets(ring: &Handle) -> io::Result<()> {
     let listener = TcpListener::bind(ring, "127.0.0.1:0", &SocketOptions::new())?;
@@ -229,15 +239,17 @@ The documentation of the module lists every difference.
 
 ### Options of sockets
 
-`SocketOptions` of `gk-ring-contracts` is a list of options for TCP, UDP and Unix sockets, which you set on as many sockets as you like. It has what
+`SocketOptions` of `contracts::socket` is a list of options for TCP, UDP and Unix sockets, which you set on as many sockets as you like. It has what
 the crate `socket2` has for them on Linux and a few more, without that dependency.
 
 ```rust
 use std::{io, time::Duration};
 
-use gk_ring_contracts::socket::SocketOptions;
-use gk_ring_core::ring::Handle;
-use gk_ring_streams::net::TcpListener;
+use adaptif_gatotkaca_iouring::{
+    contracts::socket::SocketOptions,
+    ring::Handle,
+    streams::net::TcpListener,
+};
 
 /// Each thread calls this with its own ring, and the kernel spreads the connections over them.
 fn listen(ring: &Handle) -> io::Result<TcpListener> {
@@ -265,7 +277,7 @@ fn listen(ring: &Handle) -> io::Result<TcpListener> {
 
 - **`bind` and `connect` set them before** the socket is bound or connected, which `reuse_port`, `only_v6` and a few others need. If one is refused, that is the
   error; with several addresses, the next one is tried.
-- **For any other socket there is `options.apply(&socket)`**: one of the standard library, of `gk_ring_streams::net`, or a `SharedFd`. `Refused::option` says
+- **For any other socket there is `options.apply(&socket)`**: one of the standard library, of `streams::net`, or a `SharedFd`. `Refused::option` says
   which option was refused.
 - **They are set in the order you name them.**
 - **With `apply`, set `recv_timeout` and `send_timeout` before `from_std`**, or use `set_read_timeout` afterwards: the ring keeps these limits, not the
@@ -276,13 +288,16 @@ fn listen(ring: &Handle) -> io::Result<TcpListener> {
 
 ### The operations themselves
 
-`gk_ring_core::net` has what these types are made of: `accept`, `connect`, `recv`, `send`, `recv_from`, `send_to`, `recv_vectored` and
+The module `net` has what these types are made of: `accept`, `connect`, `recv`, `send`, `recv_from`, `send_to`, `recv_vectored` and
 `send_vectored`. Make the socket with the standard library and hand it to `SharedFd`, the counted file handle that every operation takes.
 
 ```rust
 use std::{io, net::TcpListener};
 
-use gk_ring_core::{net, ring::{Handle, SharedFd}};
+use adaptif_gatotkaca_iouring::{
+    net,
+    ring::{Handle, SharedFd},
+};
 
 async fn answer_one(ring: &Handle, listener: TcpListener) -> io::Result<()> {
     let listener = SharedFd::new(listener);
@@ -307,8 +322,8 @@ send the rest again, as the server under [Streams](#streams-of-chunks) does.
 |---|---|---|
 | `Vec<u8>`, `Box<[u8]>`, `Box<[u8; N]>` | yes | yes |
 | `&'static [u8]`, `&'static [u8; N]`, `&'static str`, `Rc<[u8]>`, `Arc<[u8]>` | yes | |
-| `Bytes` (with `gk-ring-bytes`) | yes | |
-| `BytesMut` (with `gk-ring-bytes`) | yes | yes |
+| `Bytes` (with the feature `bytes`) | yes | |
+| `BytesMut` (with the feature `bytes`) | yes | yes |
 | your own | implement `IoBuf` | implement `IoBufMut` |
 
 A read starts at the front of the buffer and leaves it with exactly what came. To receive **behind** what is there already, use
@@ -317,10 +332,12 @@ A read starts at the front of the buffer and leaves it with exactly what came. T
 ```rust
 use std::io;
 
-use bytes::{Bytes, BytesMut};
-use gk_ring_bytes as _; // makes `BytesMut` a buffer of the ring
-use gk_ring_contracts::buf::IoBufMut;
-use gk_ring_core::{net, ring::{Handle, SharedFd}};
+use adaptif_gatotkaca_iouring::{
+    bytes::{Bytes, BytesMut},
+    contracts::buf::IoBufMut,
+    net,
+    ring::{Handle, SharedFd},
+};
 
 /// The next message that ends with a newline. What came behind it stays in `buf`.
 async fn next_line(ring: &Handle, socket: &SharedFd, buf: &mut BytesMut) -> io::Result<Bytes> {
@@ -341,11 +358,11 @@ async fn next_line(ring: &Handle, socket: &SharedFd, buf: &mut BytesMut) -> io::
 `into_slice(range)` and `into_slice_mut(range)` use a part of a buffer. If the range does not fit, the error hands the buffer back. A `Vec` or
 `BytesMut` can have more room than you asked for, so for `read_exact` say how much you want: `buf.into_slice_mut(..n)`.
 
-To plug in a buffer of your own, or one of another crate, see the documentation of `gk_ring_contracts::buf`.
+To plug in a buffer of your own, or one of another crate, see the documentation of `contracts::buf`.
 
 ## Streams of chunks
 
-`gk-ring-streams` brings a file or a connection as one `BytesMut` after another, each the memory the kernel wrote to.
+`streams` brings a file or a connection as one `BytesMut` after another, each the memory the kernel wrote to.
 
 | To read | Use | How it works |
 |---|---|---|
@@ -359,8 +376,11 @@ To plug in a buffer of your own, or one of another crate, see the documentation 
 ```rust
 use std::io;
 
-use gk_ring_core::{fs, ring::Handle};
-use gk_ring_streams::read_file;
+use adaptif_gatotkaca_iouring::{
+    fs,
+    ring::Handle,
+    streams::read_file,
+};
 
 async fn count_lines(ring: &Handle, path: &str) -> io::Result<usize> {
     let file = fs::open(ring, path, &fs::OpenOptions::new().read(true)).await?;
@@ -380,9 +400,12 @@ async fn count_lines(ring: &Handle, path: &str) -> io::Result<usize> {
 ```rust
 use std::io;
 
-use bytes::Buf;
-use gk_ring_core::{net, ring::{Handle, SharedFd}};
-use gk_ring_streams::Pool;
+use adaptif_gatotkaca_iouring::{
+    bytes::Buf,
+    net,
+    ring::{Handle, SharedFd},
+    streams::Pool,
+};
 
 async fn echo(ring: &Handle, pool: &Pool, socket: SharedFd) -> io::Result<()> {
     let mut chunks = pool.recv(&socket);
@@ -404,8 +427,10 @@ async fn echo(ring: &Handle, pool: &Pool, socket: SharedFd) -> io::Result<()> {
 ```rust
 use std::io;
 
-use gk_ring_core::ring::Handle;
-use gk_ring_streams::{Pool, net::UdpSocket};
+use adaptif_gatotkaca_iouring::{
+    ring::Handle,
+    streams::{Pool, net::UdpSocket},
+};
 
 /// Sends every message back to whom it is from.
 async fn echo_messages(ring: &Handle, server: UdpSocket) -> io::Result<()> {
@@ -427,7 +452,7 @@ Make the pool once for each ring, with a number no other group of buffers has: `
 
 ## Timers
 
-`gk_ring_timers` has `sleep`, `sleep_until`, `timeout` and `timeout_at`. The first argument says who keeps the timer, and you choose it each time:
+`timers` has `sleep`, `sleep_until`, `timeout` and `timeout_at`. The first argument says who keeps the timer, and you choose it each time:
 
 | | The ring (`&Handle`) | A `GlobalTimer` |
 |---|---|---|
@@ -438,8 +463,10 @@ Make the pool once for each ring, with a number no other group of buffers has: `
 ```rust
 use std::{io, time::Duration};
 
-use gk_ring_core::ring::Handle;
-use gk_ring_timers::{Deadline, GlobalTimer, sleep, timeout_at};
+use adaptif_gatotkaca_iouring::{
+    ring::Handle,
+    timers::{Deadline, GlobalTimer, sleep, timeout_at},
+};
 
 /// Runs on every thread, each with its own ring. All of them stop at the same time.
 async fn work(ring: &Handle, global: &GlobalTimer, end: Deadline) -> io::Result<()> {
@@ -478,9 +505,9 @@ full queue is submitted early.
 
 Dropping the `Scheduler` cancels what is in flight and waits for the kernel to let go of it, 2 seconds at most unless you set otherwise.
 
-**A scheduler of your own** drives a `Ring` of `gk-ring-core` directly. It implements `WorkQueue` of `gk-ring-contracts`, where the ring puts what
+**A scheduler of your own** drives a `Ring` of `ring` directly. It implements `WorkQueue` of `contracts::work`, where the ring puts what
 completions leave to do, and where it asks for room, for slots and for timers. Only `push` is a must; without the others an operation that finds no room
-is refused, and there are no timers. The documentation of `gk_ring_core` has a round by hand.
+is refused, and there are no timers. The documentation of the crate `gk-ring-core`, which the feature `ring` brings in, has a round by hand.
 
 Never wait with `std::thread::sleep` on the thread of a ring: it sleeps over completions. Use `park_timeout`.
 
@@ -491,7 +518,7 @@ Never wait with `std::thread::sleep` on the thread of a ring: it sleeps over com
 ```rust
 use std::{io, time::Duration};
 
-use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+use adaptif_gatotkaca_iouring::scheduler::{GkRingBuilder, Scheduler};
 
 fn for_many_connections() -> io::Result<Scheduler> {
     let settings = GkRingBuilder::new().entries(4096).completions(65_536).shutdown_wait(Duration::from_secs(30));
@@ -567,7 +594,7 @@ To turn it off:
 ```rust
 use std::io;
 
-use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+use adaptif_gatotkaca_iouring::scheduler::{GkRingBuilder, Scheduler};
 
 fn idle_sockets_keep_their_slot() -> io::Result<Scheduler> {
     let settings = GkRingBuilder::new().completions(8192).accept_multishot(true).stop_idle_multishot(false);
@@ -593,7 +620,7 @@ If you do not serve a network, and only make a ring to read something and drop i
 ```rust
 use std::io;
 
-use gk_ring_scheduler::{GkRingBuilder, Scheduler};
+use adaptif_gatotkaca_iouring::scheduler::{GkRingBuilder, Scheduler};
 
 fn for_a_short_job() -> io::Result<Scheduler> {
     Scheduler::build(&GkRingBuilder::new().register_ring_fd(false), ())
@@ -620,8 +647,10 @@ registered for the whole ring. It is a type parameter, so a method you leave out
 ```rust
 use std::{cell::Cell, io};
 
-use gk_ring_core::ring::Handle;
-use gk_ring_scheduler::{Extension, GkRingBuilder, Round, Scheduler};
+use adaptif_gatotkaca_iouring::{
+    ring::Handle,
+    scheduler::{Extension, GkRingBuilder, Round, Scheduler},
+};
 
 /// Counts what completed.
 #[derive(Default)]
@@ -658,7 +687,7 @@ The documentation of `Extension` lists which method serves which feature.
 
 ## Advanced features
 
-`gk_ring_core::advanced` has a ready-made hook for each. They are plumbing: you keep the memory they point to, and most are started with
+The module `advanced` has a ready-made hook for each. They are plumbing: you keep the memory they point to, and most are started with
 the `unsafe` function `Handle::start_entries`. For anything else the kernel offers, `Handle::with_submitter` gives you the `Submitter` of `io-uring`.
 
 What else a `Handle` has for this: `cancel` and `cancel_or_later` for what `start_entries` began, `open_inbox` and `close_inbox` for messages,
@@ -695,8 +724,11 @@ A hook exists only if the kernel [you build for](#install) has it: with `GK_RING
 ```rust
 use std::{cell::RefCell, io, rc::Rc, thread};
 
-use gk_ring_contracts::completion::{Completion, Completions};
-use gk_ring_core::{advanced::InboxAddress, ring::Handle};
+use adaptif_gatotkaca_iouring::{
+    advanced::InboxAddress,
+    contracts::completion::{Completion, Completions},
+    ring::Handle,
+};
 
 /// Hears of each message.
 #[derive(Default)]
@@ -723,9 +755,12 @@ the same way.
 ```rust
 use std::io;
 
-use gk_ring_contracts::target::AsTarget;
-use gk_ring_core::{ring::{Operation, SharedFd}, with_target};
-use io_uring::{opcode, squeue::Entry};
+use adaptif_gatotkaca_iouring::{
+    contracts::target::AsTarget,
+    io_uring::{opcode, squeue::Entry},
+    ring::{Operation, SharedFd},
+    with_target,
+};
 
 /// Set the length of a file.
 struct Truncate {
@@ -778,7 +813,10 @@ you ask for the result:
 ```rust
 use std::io;
 
-use gk_ring_core::{fs, ring::{Handle, Op, Operation, SharedFd, WhileAside}};
+use adaptif_gatotkaca_iouring::{
+    fs,
+    ring::{Handle, Op, Operation, SharedFd, WhileAside},
+};
 
 /// Reads while it asks for the size.
 async fn read_and_ask(ring: &Handle, file: &SharedFd) -> io::Result<(Vec<u8>, u64)> {
@@ -817,11 +855,11 @@ Errors of the kernel arrive as they are, with their errno. The crates add only t
 
 ## Building blocks
 
-Two crates are useful without a ring. Both need only the standard library, and their documentation has an example.
+Two parts are useful without a ring. Both need only the standard library, and their documentation has an example.
 
-- **`gk-timer-wheel`**: `Wheel` keeps any number of timers, and to add, move or remove one costs the same however many there are. It has no thread, lock
+- **`timer_wheel`** (feature `timer-wheel`): `Wheel` keeps any number of timers, and to add, move or remove one costs the same however many there are. It has no thread, lock
   or clock: you say what time it is, with `Ticks` for instance, and it hands out the wakers that are due.
-- **`gk-ring-utils`**: `GkRingArc` is an `Arc` of one `u64` count that lies in the value itself, without weak pointers. Declare the struct with
+- **`utils`**: `GkRingArc` is an `Arc` of one `u64` count that lies in the value itself, without weak pointers. Declare the struct with
   `gk_ring_arc_struct!` and make one with `gk_ring_arc!`.
 
 ## Measurements
@@ -891,8 +929,8 @@ Not measured yet: TCP over a real network, and a comparison with `monoio-gatotka
 - **Multishot receives can miss the end of a Unix stream**, if the peer sends much and closes right behind it (a bug of Linux 7.0,
   [GOTCHAS](docs/GOTCHAS.md)). `Pool` avoids it: it starts a new entry in time, and uses ordinary receives with `SqPoll`. With `recv_multi` of
   `advanced` do what its documentation says.
-- **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `gk_ring_core::net` a message that finds the peer full arrives
-  empty ([a bug of Linux 7.0](docs/KERNEL_BUG.md)). `UnixDatagram` of `gk-ring-streams` avoids it.
+- **A Unix datagram must not wait in the kernel.** With `send` or `send_to` of `net` a message that finds the peer full arrives
+  empty ([a bug of Linux 7.0](docs/KERNEL_BUG.md)). `UnixDatagram` of `streams::net` avoids it.
 - **A read or write that outlives its ring never ends**, if the shutdown gave up before the kernel was done with it (`shutdown_wait` was over). Its
   task is woken: ask `is_closed` of the handle there, and drop the future. That is safe, and leaks the buffer, to which the kernel may still write.
   What has no buffer of yours ends with `NotConnected` by itself: `accept`, `connect`, `open`, `fsync`, `statx`, `close`.

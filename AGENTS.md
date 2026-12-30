@@ -12,7 +12,8 @@ Correct a document of ours that lost because it had gone stale, in the same chan
 
 # Description
 
-A Cargo workspace of Rust libraries around `gk-ring-core`, a pure io_uring ring. The core is ported from the driver of
+A Cargo workspace of Rust libraries around `gk-ring-core`, a pure io_uring ring. Users depend on one crate, `adaptif-gatotkaca-iouring`,
+which brings each of the others in as a feature (`docs/QA.md` Q60). The core is ported from the driver of
 `monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at
 `../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays small and schedules nothing
 (`docs/QA.md` Q19), and advanced features go in crates on top of its hooks (Q3); a new dependency is asked for first
@@ -47,8 +48,8 @@ the same change as the code or decision.
 - `CHANGELOG.md`: the only history, newest first. An entry is written before a tag is created, in the same commit.
 - `PORTING.md`, `PARITY.md`: see "The source is a reference". `NOTES.md`: only what fits none of the above.
 - Repository organisation (layout, tooling) is recorded here, not in `QA.md`.
-- `README.md`: for users. What changes for them (a setting, an option, a hook, a method, an error) is changed there too. `gk-ring-streams` compiles its
-  examples as doctests.
+- `README.md`: for users. What changes for them (a setting, an option, a hook, a method, an error) is changed there too. Its examples use `adaptif-gatotkaca-iouring` alone, which
+  compiles them as doctests.
 - A new or renamed document is updated in this section, "Troubleshooting" and `docs/README.md`.
 - Say what was run: "builds", "type-checks" and "passes its tests" are different claims. A performance claim gives its
   numbers and how they were measured.
@@ -84,12 +85,14 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gk-ring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
 | `crates/gk-ring-utils/` | `GkRingArc` |
 | `crates/gk-timer-wheel/` | the timers as data: the wheel, with the standard library only |
+| `crates/adaptif-gatotkaca-iouring/` | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
-- Every crate name starts with `gk-` (`docs/QA.md` Q15). A new crate goes in `crates/gk-ring-<what>/`, takes its
+- Every crate name starts with `gk-` (`docs/QA.md` Q15), but that of the one library, which is the user's. A new crate becomes a feature
+  and a module of `adaptif-gatotkaca-iouring` in the same change (Q60), and a line in its table. It goes in `crates/gk-ring-<what>/`, takes its
   versions and lints from the root `Cargo.toml`, and gets an `AGENTS.md` with a `CLAUDE.md` beside it that holds only
   `@AGENTS.md`.
 - A crate that needs a feature of `gk-ring-core` gets a line of its own in `just check`: the workspace build hides a
-  missing one.
+  missing one. For the same reason `just check` builds `adaptif-gatotkaca-iouring` with each feature alone.
 - The helpers of the tests on a real ring are once, in `crates/gk-ring-core/tests/common/`; other crates include them by
   path.
 - The tests of a file share one ring (the user's rule): a test runs in `on_ring`. It builds its own only if it is about building or

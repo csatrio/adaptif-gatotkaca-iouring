@@ -12,6 +12,11 @@ A workspace of library crates for Linux 6.13 or newer:
 | `crates/gk-ring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gk-ring-contracts`, `gk-ring-utils`, `gk-timer-wheel`, `libc` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
 | `crates/gk-timer-wheel` | the timers as data | nothing |
+| `crates/adaptif-gatotkaca-iouring` | the one library for users: each crate above as a module behind a Cargo feature (Q60) | each of the above and `io-uring`, all optional |
+
+Users depend on the last one alone. Its `src/lib.rs` holds every gate, one `cfg` for each module, and no code but `with_target!`. A feature names the
+features whose modules its interface uses, so that each builds alone: `ring` (with `advanced` and the re-exported `io_uring`), `fs`, `net`, `scheduler`,
+`bytes` (with the re-exported `bytes`), `timers`, `streams`, `contracts`, `utils`, `timer-wheel`. All are on by default.
 
 The tests of the core use the scheduler to drive the ring; the core itself never does. One thread owns a ring and drives it;
 there is no executor and no global state. Only a `GlobalTimer`, for who makes one, has a thread.

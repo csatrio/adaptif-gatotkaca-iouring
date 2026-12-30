@@ -5,6 +5,11 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ## [Unreleased]
 
 ### Added
+- `adaptif-gatotkaca-iouring`: the one library to depend on (Q60). Each part is a Cargo feature and a module of it: `ring` (with `advanced`,
+  `io_uring` and `with_target!`), `fs`, `net`, `scheduler`, `bytes`, `timers`, `streams`, `contracts`, `utils`, `timer-wheel`. All are on by default, and
+  with `default-features = false` only what is named is compiled. The README and its examples use this crate alone. Breaking for who used the
+  `gk-*` crates by name: they are still there, and the paths are those of the modules now (`gk_ring_scheduler::Scheduler` is
+  `adaptif_gatotkaca_iouring::scheduler::Scheduler`, and what was in `gk_ring_core` is at the top).
 - A Cargo workspace: `gk-ring-core`, and `gk-ring-bytes` for the buffers of `bytes`.
 - `gk-ring-contracts`: the interfaces between the crates, without dependencies, and `GkRingBuilder`, which holds every setting.
 - `gk-ring-scheduler`: `Scheduler` drives a ring (submit, park, shutdown), with `Extension`.

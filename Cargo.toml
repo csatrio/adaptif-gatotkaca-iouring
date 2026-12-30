@@ -11,14 +11,14 @@ publish = false
 
 # Every version in one place. The standard library first: another dependency is the user's decision (docs/QA.md Q8).
 [workspace.dependencies]
-gk-ring-bytes = { path = "crates/gk-ring-bytes" }
-gk-ring-contracts = { path = "crates/gk-ring-contracts" }
-gk-ring-core = { path = "crates/gk-ring-core", default-features = false }
-gk-ring-scheduler = { path = "crates/gk-ring-scheduler" }
-gk-ring-streams = { path = "crates/gk-ring-streams" }
-gk-ring-timers = { path = "crates/gk-ring-timers" }
-gk-ring-utils = { path = "crates/gk-ring-utils" }
-gk-timer-wheel = { path = "crates/gk-timer-wheel" }
+gk-ring-bytes = { version = "0.1.0", path = "crates/gk-ring-bytes" }
+gk-ring-contracts = { version = "0.1.0", path = "crates/gk-ring-contracts" }
+gk-ring-core = { version = "0.1.0", path = "crates/gk-ring-core", default-features = false }
+gk-ring-scheduler = { version = "0.1.0", path = "crates/gk-ring-scheduler" }
+gk-ring-streams = { version = "0.1.0", path = "crates/gk-ring-streams" }
+gk-ring-timers = { version = "0.1.0", path = "crates/gk-ring-timers" }
+gk-ring-utils = { version = "0.1.0", path = "crates/gk-ring-utils" }
+gk-timer-wheel = { version = "0.1.0", path = "crates/gk-timer-wheel" }
 # A minimum each, the oldest with which everything builds and the tests pass, and nothing newer is shut out (docs/QA.md Q57).
 bytes = ">=1.9"
 io-uring = ">=0.7.17"

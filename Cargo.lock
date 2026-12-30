@@ -3,6 +3,21 @@
 version = 4
 
 [[package]]
+name = "adaptif-gatotkaca-iouring"
+version = "0.1.0"
+dependencies = [
+ "gk-ring-bytes",
+ "gk-ring-contracts",
+ "gk-ring-core",
+ "gk-ring-scheduler",
+ "gk-ring-streams",
+ "gk-ring-timers",
+ "gk-ring-utils",
+ "gk-timer-wheel",
+ "io-uring",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
