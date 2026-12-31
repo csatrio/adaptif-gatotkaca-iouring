@@ -27,17 +27,16 @@ net = ["ring", "gk-ring-core/net"]
 # What drives a ring: `Scheduler`, `Extension`.
 scheduler = ["ring", "dep:gk-ring-scheduler"]
 # `Bytes` and `BytesMut` as buffers, and the `bytes` crate.
-bytes = ["contracts", "dep:gk-ring-bytes"]
+bytes = ["contracts", "dep:gk-ring-streams"]
 # `sleep` and `timeout`. They need no ring: `GlobalTimer` has a thread of its own.
 timers = ["contracts", "dep:gk-ring-timers"]
 # The sockets of the standard library, and files and sockets as streams of chunks.
-streams = ["fs", "net", "bytes", "timers", "dep:gk-ring-streams"]
+streams = ["fs", "net", "bytes", "timers", "gk-ring-streams/io"]
 # `GkRingArc`, and the timer wheel: both with the standard library only.
 utils = ["dep:gk-ring-utils"]
 timer-wheel = ["dep:gk-timer-wheel"]
 
 [dependencies]
-gk-ring-bytes = { workspace = true, optional = true }
 gk-ring-contracts = { workspace = true, optional = true }
 gk-ring-core = { workspace = true, optional = true }
 gk-ring-scheduler = { workspace = true, optional = true }

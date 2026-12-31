@@ -9,8 +9,8 @@ use std::{
     task::Poll,
 };
 
+use crate::ring_bytes::ForBytes;
 use bytes::BytesMut;
-use gk_ring_bytes::ForBytes;
 use gk_ring_contracts::{buf::IoBufMut, errors::RingError, target::AsTarget};
 use gk_ring_core::{
     fs,

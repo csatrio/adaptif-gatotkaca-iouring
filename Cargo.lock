@@ -6,7 +6,6 @@ version = 4
 name = "adaptif-gatotkaca-iouring"
 version = "0.1.0"
 dependencies = [
- "gk-ring-bytes",
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-scheduler",
@@ -34,17 +33,6 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "gk-ring-bytes"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "gk-ring-contracts",
- "gk-ring-core",
- "gk-ring-scheduler",
- "io-uring",
-]
 
 [[package]]
 name = "gk-ring-contracts"
@@ -79,7 +67,6 @@ name = "gk-ring-streams"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "gk-ring-bytes",
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-scheduler",

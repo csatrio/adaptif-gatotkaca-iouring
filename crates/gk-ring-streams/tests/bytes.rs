@@ -7,7 +7,7 @@ use bytes::{Bytes, BytesMut};
 use common::Test;
 use gk_ring_contracts::buf::{IoBuf, IoBufMut};
 // All that a program needs which takes the types from `bytes` itself.
-use gk_ring_bytes as _;
+use gk_ring_streams as _;
 
 /// Write `bytes` the way the kernel would. Generic over the implementation, as the operations are.
 fn fill<B: IoBufMut<By>, By>(buf: &mut B, bytes: &[u8]) {

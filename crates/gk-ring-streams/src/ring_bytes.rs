@@ -1,11 +1,11 @@
 //! The buffers of the [`bytes`] crate for the gk-ring crates: a [`Bytes`] can be sent, and a [`BytesMut`] received into, without
-//! a copy.
+//! a copy. This is the one shared adapter: no other crate implements the buffer traits for these two.
 //!
-//! The crate has nothing to call. Rust looks at a crate only if the program names it, so take the types from here, or write
-//! `use gk_ring_bytes as _;` once:
+//! There is nothing to call. Rust looks at a crate only if the program names it, so take the types from here, or write
+//! `use gk_ring_streams as _;` once:
 //!
 //! ```
-//! use gk_ring_bytes::bytes::BytesMut;
+//! use gk_ring_streams::ring_bytes::bytes::BytesMut;
 //! use gk_ring_contracts::buf::IoBufMut;
 //!
 //! // To receive behind what a buffer holds already, hand in the rest of its room.

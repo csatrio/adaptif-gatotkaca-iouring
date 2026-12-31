@@ -2,6 +2,13 @@
 
 Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with the version as the git tag.
 
+## [Unreleased]
+
+### Changed
+- Breaking for who used the crate by name: `gk-ring-bytes` is gone (Q61). What it held is `gk_ring_streams::ring_bytes`, which without the
+  default feature `io` needs no ring. The paths of `adaptif-gatotkaca-iouring` and its features are the same.
+- Retired part of Q15 and Q40 (`gk-ring-bytes` as a crate of its own, without a dependency on the core): replaced by Q61.
+
 ## [0.1.0] - 2026-12-30
 
 The first tag, and the first version on crates.io: `adaptif-gatotkaca-iouring`, and the `gk-*` crates it is made of.

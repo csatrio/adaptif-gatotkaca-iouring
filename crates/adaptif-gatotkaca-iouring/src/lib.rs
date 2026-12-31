@@ -20,12 +20,6 @@
 
 // Central on purpose: every feature is gated here and nowhere else in this crate, one `cfg` for each module.
 
-/// What makes `Bytes` and `BytesMut` buffers of the ring.
-#[cfg(feature = "bytes")]
-pub use gk_ring_bytes as ring_bytes;
-/// The crate `bytes`, in the version of the buffers.
-#[cfg(feature = "bytes")]
-pub use gk_ring_bytes::bytes;
 /// The traits and plain data that the other parts share: buffers, settings, errors, the options of sockets.
 #[cfg(feature = "contracts")]
 pub use gk_ring_contracts as contracts;
@@ -47,6 +41,12 @@ pub use gk_ring_scheduler as scheduler;
 /// The sockets of the standard library, and files and sockets as streams of chunks.
 #[cfg(feature = "streams")]
 pub use gk_ring_streams as streams;
+/// The crate `bytes`, in the version of the buffers.
+#[cfg(feature = "bytes")]
+pub use gk_ring_streams::bytes;
+/// What makes `Bytes` and `BytesMut` buffers of the ring.
+#[cfg(feature = "bytes")]
+pub use gk_ring_streams::ring_bytes;
 /// `sleep` and `timeout`.
 #[cfg(feature = "timers")]
 pub use gk_ring_timers as timers;

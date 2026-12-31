@@ -7,8 +7,7 @@ A workspace of library crates for Linux 6.13 or newer:
 | `crates/gk-ring-contracts` | the interfaces between the crates | nothing |
 | `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc` |
 | `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core`, `gk-timer-wheel` |
-| `crates/gk-ring-bytes` | `Bytes` and `BytesMut` as buffers of the ring | `gk-ring-contracts`, `bytes` |
-| `crates/gk-ring-streams` | the sockets of the standard library, and files and sockets as streams of chunks in `BytesMut` | `gk-ring-contracts`, `gk-ring-core`, `gk-ring-bytes`, `gk-ring-timers`, `bytes`, `libc` |
+| `crates/gk-ring-streams` | the sockets of the standard library, files and sockets as streams of chunks in `BytesMut`, and `Bytes` and `BytesMut` as buffers (`ring_bytes`, all that is built without the feature `io`) | `gk-ring-contracts`, `bytes`; with `io`: `gk-ring-core`, `gk-ring-timers`, `io-uring`, `libc` |
 | `crates/gk-ring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gk-ring-contracts`, `gk-ring-utils`, `gk-timer-wheel`, `libc` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
 | `crates/gk-timer-wheel` | the timers as data | nothing |
@@ -23,7 +22,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 
 | File | Holds |
 |---|---|
-| `gk-ring-contracts/src/buf/` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `gk-ring-bytes` does |
+| `gk-ring-contracts/src/buf/` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `ring_bytes` of `gk-ring-streams` does |
 | `gk-ring-contracts/src/target/` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion/` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work/` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |

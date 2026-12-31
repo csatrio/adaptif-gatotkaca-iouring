@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-streams`
 
 Scope: `crates/gk-ring-streams/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51, Q54.
+Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51, Q54, Q61; for `ring_bytes` Q13 and Q57.
 
 ## What the crate is
 The sockets of the standard library on the ring (`src/net/`), and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gk-ring-core`. `src/file.rs`: `read_file`, for files with an end.
@@ -9,7 +9,16 @@ The sockets of the standard library on the ring (`src/net/`), and files and sock
 both is the task. There is no executor.
 
 ## Dependencies
-`gk-ring-contracts`, `gk-ring-core` (with `fs` and `net`), `gk-ring-bytes`, `gk-ring-timers`, `bytes` and `libc`. The scheduler is only for the tests.
+`gk-ring-contracts` and `bytes`, and with the feature `io` (on by default) `gk-ring-core` (with `fs` and `net`), `gk-ring-timers`, `io-uring` and `libc`.
+The scheduler is only for the tests. `bytes` has a minimum and no upper limit (Q57): it must be the same crate as that of the callers.
+
+## `ring_bytes`
+`src/ring_bytes.rs`: the buffer traits of `gk-ring-contracts`, implemented for `Bytes` and `BytesMut`, the one shared adapter. It builds without `io`
+and needs no ring: keep it so.
+- `ForBytes` is the type every implementation there takes as `By`. Do not add a second one.
+- `BytesMut::as_mut_ptr` may not be used past the initialized bytes: `write_ptr` takes the pointer of the spare room (`docs/GOTCHAS.md` G7).
+- `set_init` sets the length, also to a smaller one, as for `Vec` (G6).
+- `tests/bytes.rs`: rows P57 to P59. All but the last test also run under miri, which checks the pointers: `just miri-fast p58`.
 
 ## Invariants
 - `buffers.rs` makes no system call, so that miri can run it. The entries of the ring are written through raw pointers: the kernel reads the

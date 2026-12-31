@@ -29,7 +29,7 @@
 //! ```
 //!
 //! A caller does not see it: `send(&ring, &socket, bytes, 0)` finds the implementation by itself, as long as there is one
-//! for that type. For `bytes` it exists: the crate `gk-ring-bytes`. The buffers of the standard library are implemented here,
+//! for that type. For `bytes` it exists: the module `ring_bytes` of `gk-ring-streams`. The buffers of the standard library are implemented here,
 //! with `By` left at `()`.
 
 mod io_buf;

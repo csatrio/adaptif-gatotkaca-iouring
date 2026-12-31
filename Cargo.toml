@@ -12,11 +12,10 @@ repository = "https://github.com/csatrio/adaptif-gatotkaca-iouring"
 
 # Every version in one place. The standard library first: another dependency is the user's decision (docs/QA.md Q8).
 [workspace.dependencies]
-gk-ring-bytes = { version = "0.1.0", path = "crates/gk-ring-bytes" }
 gk-ring-contracts = { version = "0.1.0", path = "crates/gk-ring-contracts" }
 gk-ring-core = { version = "0.1.0", path = "crates/gk-ring-core", default-features = false }
 gk-ring-scheduler = { version = "0.1.0", path = "crates/gk-ring-scheduler" }
-gk-ring-streams = { version = "0.1.0", path = "crates/gk-ring-streams" }
+gk-ring-streams = { version = "0.1.0", path = "crates/gk-ring-streams", default-features = false }
 gk-ring-timers = { version = "0.1.0", path = "crates/gk-ring-timers" }
 gk-ring-utils = { version = "0.1.0", path = "crates/gk-ring-utils" }
 gk-timer-wheel = { version = "0.1.0", path = "crates/gk-timer-wheel" }

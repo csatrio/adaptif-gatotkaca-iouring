@@ -10,8 +10,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use crate::ring_bytes::ForBytes;
 use bytes::{Buf, BytesMut};
-use gk_ring_bytes::ForBytes;
 use gk_ring_contracts::{
     buf::IoBufMut,
     builder::SqPoll,

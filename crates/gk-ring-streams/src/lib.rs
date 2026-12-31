@@ -69,17 +69,25 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+// Without the feature `io` only the buffers of `bytes` are built, which need no ring.
+#[cfg(feature = "io")]
 mod buffers;
+#[cfg(feature = "io")]
 mod file;
+#[cfg(feature = "io")]
 pub mod net;
+#[cfg(feature = "io")]
 mod pool;
+pub mod ring_bytes;
 
 pub use bytes::{self, BytesMut};
 
+#[cfg(feature = "io")]
 pub use self::{
     file::{FileReader, read_file},
     pool::{MESSAGE_HEAD, Messages, Pool, Receiver},
 };
 
 /// Memory with room for one chunk and no more: a `BytesMut` can have more than it was asked for.
-type Room = gk_ring_contracts::buf::Slice<BytesMut, gk_ring_bytes::ForBytes>;
+#[cfg(feature = "io")]
+type Room = gk_ring_contracts::buf::Slice<BytesMut, ring_bytes::ForBytes>;

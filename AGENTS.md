@@ -80,8 +80,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gk-ring-contracts/` | what crosses crates: traits and plain data |
 | `crates/gk-ring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
 | `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
-| `crates/gk-ring-bytes/` | the buffers of `bytes` |
-| `crates/gk-ring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers |
+| `crates/gk-ring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
 | `crates/gk-ring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
 | `crates/gk-ring-utils/` | `GkRingArc` |
 | `crates/gk-timer-wheel/` | the timers as data: the wheel, with the standard library only |
