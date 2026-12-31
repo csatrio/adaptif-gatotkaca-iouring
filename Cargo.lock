@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adaptif-gatotkaca-iouring"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gk-ring-contracts",
  "gk-ring-core",
@@ -40,11 +40,11 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "gk-ring-contracts"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "gk-ring-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adaptif-gatotkaca-timers",
  "gk-ring-contracts",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "gk-ring-scheduler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adaptif-gatotkaca-timers",
  "gk-ring-contracts",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "gk-ring-streams"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "gk-ring-contracts",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "gk-ring-timers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adaptif-gatotkaca-timers",
  "gk-ring-contracts",

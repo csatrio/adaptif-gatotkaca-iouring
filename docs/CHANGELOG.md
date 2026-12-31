@@ -4,24 +4,31 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+Fewer crates: `gk-ring-bytes`, `gk-ring-utils` and `gk-timer-wheel` are gone, and the timers are those of `adaptif-gatotkaca-timers`. All crates
+are 0.2.0. The 0.1.0 of the three stays on crates.io, where the 0.1.0 of the others needs it, and gets no further versions.
+
 ### Changed
-- Breaking: `gk-ring-utils` is gone, with `GkRingArc`, the feature `utils` and the module `utils` of the one library (Q63). Use `Arc`.
-- Retired Q17 (`GkRingArc` in place of `Arc`): replaced by Q63.
-- The timers are those of the crate `adaptif-gatotkaca-timers` 0.1.0 (Q62), a new dependency of `gk-ring-core`, `gk-ring-scheduler` and
-  `gk-ring-timers`. Breaking:
+- Breaking: the timers are those of the crate `adaptif-gatotkaca-timers` 0.1.0 (Q62), a new dependency of `gk-ring-core`, `gk-ring-scheduler` and
+  `gk-ring-timers`.
   - `Sleep` and `Timeout` have to be pinned (`std::pin::pin!` or `Box::pin`) to be polled by hand, and `Sleep::reset` takes `Pin<&mut Self>`. `.await`
     is as before.
   - `Deadline`, `Timers`, `TimerFuture` and `TimerError` are those of that crate, at `gk_ring_timers` and `adaptif_gatotkaca_iouring::timers`.
-    `Timers` makes a future (`timer(end)`); `poll_timer`, `move_timer`, `drop_timer`, `Timer`, `NoTimers` and `gk_ring_contracts::timer` are gone, as
-    is `RingError::NoTimers`.
-  - `gk-timer-wheel` is gone, and with it the feature `timer-wheel` and the module `timer_wheel` of the one library.
+    `Timers` makes a future (`timer(end)`).
   - `WorkQueue::timers` returns `&dyn Any`.
   - A waker of a timer of a ring that panics no longer leaves the other due ones for the next round: they are woken, and then the panic goes on.
   - `Sleep::reset` to a time that the timers are past wakes the task within the call.
-- Retired Q45 (a wheel of our own, linked by numbers): replaced by Q62.
-- Breaking for who used the crate by name: `gk-ring-bytes` is gone (Q61). What it held is `gk_ring_streams::ring_bytes`, which without the
-  default feature `io` needs no ring. The paths of `adaptif-gatotkaca-iouring` and its features are the same.
-- Retired part of Q15 and Q40 (`gk-ring-bytes` as a crate of its own, without a dependency on the core): replaced by Q61.
+- What `gk-ring-bytes` held is `gk_ring_streams::ring_bytes` (Q61), which without the default feature `io` needs no ring. The paths of
+  `adaptif-gatotkaca-iouring` and its feature `bytes` are the same.
+- What threads share is in an `Arc` (Q63).
+
+### Removed
+All breaking.
+- The crate `gk-ring-bytes`.
+- The crate `gk-ring-utils` with `GkRingArc`, and the feature `utils` and the module `utils` of the one library. Use `Arc`.
+- The crate `gk-timer-wheel`, and the feature `timer-wheel` and the module `timer_wheel` of the one library.
+- `poll_timer`, `move_timer`, `drop_timer`, `Timer`, `NoTimers`, `gk_ring_contracts::timer` and `RingError::NoTimers`.
 
 ## [0.1.0] - 2026-12-30
 
@@ -126,6 +133,9 @@ The first tag, and the first version on crates.io: `adaptif-gatotkaca-iouring`, 
 
 ## Retired decisions
 
+- Q17 (2026-12-28, user): `GkRingArc` in place of `Arc`, in `gk-ring-utils`. Replaced by Q63.
+- Q45 (a wheel of our own, linked by numbers). Replaced by Q62.
+- Part of Q15 and Q40 (`gk-ring-bytes` as a crate of its own, without a dependency on the core). Replaced by Q61.
 - A part of Q34 (2026-12-28, agent): the descriptor of the ring is registered only by a call. Replaced by Q35 the same day.
 - Q28 (2026-12-28, user; the design: agent): the table is built for the ordinary operation, in a `Vec` that grows, without `unsafe`.
   Replaced by Q30 the same day.

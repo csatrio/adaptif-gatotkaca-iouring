@@ -54,14 +54,14 @@ Each part is a crate of its own (`crates/gk-*` in the repository, and under the 
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = "0.1"
+adaptif-gatotkaca-iouring = "0.2"
 ```
 
 Or only what you use, here a ring that is driven, with the operations on sockets:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.1", default-features = false, features = ["net", "scheduler"] }
+adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["net", "scheduler"] }
 ```
 
 `bytes` and `io-uring` come with it, as `adaptif_gatotkaca_iouring::bytes` and `adaptif_gatotkaca_iouring::io_uring`: their types go from your code to
