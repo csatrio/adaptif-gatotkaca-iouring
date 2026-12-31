@@ -8,7 +8,7 @@
 # dependency of the tests would be if it moved among the others.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-allowed='bitflags|bytes|cfg-if|io-uring|libc'
+allowed='adaptif-gatotkaca-timers|bitflags|bytes|cfg-if|io-uring|libc'
 if (($# > 0)); then files=("$@"); else
     files=()
     while IFS= read -r -d '' file; do

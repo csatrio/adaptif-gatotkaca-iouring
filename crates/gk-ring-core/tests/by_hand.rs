@@ -3,12 +3,14 @@
 
 mod common;
 
+use adaptif_gatotkaca_timers::contracts::{Deadline, TimerError, Timers};
 use std::{
     cell::{Cell, RefCell},
     io,
     os::fd::{AsRawFd, OwnedFd},
+    pin::{Pin, pin},
     rc::Rc,
-    task::{Poll, Waker},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -18,7 +20,6 @@ use gk_ring_contracts::{
     builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun},
     completion::Ends,
     errors::RingError,
-    timer::{Deadline, Timer, Timers},
     work::{Missed, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Ring, SharedFd};
@@ -376,10 +377,7 @@ fn entries_for_an_inbox_need_no_slot_and_nobody_waits_for_them() -> Test {
 #[test]
 fn a_ring_nobody_keeps_timers_for_refuses_them() -> Test {
     let (ring, _list) = ring()?;
-    let mut timer = Timer::New;
-    let answer = ring.poll_timer(&mut timer, Deadline::Never, Waker::noop());
-    assert_eq!(answer, Poll::Ready(Err(RingError::NoTimers)));
-    ring.move_timer(&mut timer, Deadline::after(Duration::ZERO));
-    ring.drop_timer(timer);
+    let mut timer = pin!(ring.timer(Deadline::Never));
+    assert_eq!(Pin::as_mut(&mut timer).poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Err(TimerError::Unsupported)));
     Ok(())
 }

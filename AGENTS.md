@@ -83,7 +83,6 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gk-ring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
 | `crates/gk-ring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
 | `crates/gk-ring-utils/` | `GkRingArc` |
-| `crates/gk-timer-wheel/` | the timers as data: the wheel, with the standard library only |
 | `crates/adaptif-gatotkaca-iouring/` | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
 - Every crate name starts with `gk-` (`docs/QA.md` Q15), but that of the one library, which is the user's. A new crate becomes a feature

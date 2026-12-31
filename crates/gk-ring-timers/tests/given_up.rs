@@ -104,16 +104,16 @@ impl Drop for Inner {
 /// Each moment at which a timer can be given up. `pass` lets the time go by, as these timers need it.
 fn moments<T: Timers + Clone + Unpin>(timers: &T, pass: &dyn Fn(Duration) -> Test) -> Test {
     // Never polled.
-    drop(sleep(timers, HOUR));
-    drop(sleep(timers, Duration::MAX));
-    let mut never_polled = sleep(timers, HOUR);
-    never_polled.reset(Instant::now() + ms(1));
-    never_polled.reset(Deadline::Never);
+    drop(Box::pin(sleep(timers, HOUR)));
+    drop(Box::pin(sleep(timers, Duration::MAX)));
+    let mut never_polled = Box::pin(sleep(timers, HOUR));
+    never_polled.as_mut().reset(Instant::now() + ms(1));
+    never_polled.as_mut().reset(Deadline::Never);
     drop(never_polled);
 
     // Registered.
     for time in [ms(50), HOUR, Duration::from_secs(86_400 * 365 * 30), Duration::MAX] {
-        let ((woken, waker), mut waits) = (task(), sleep(timers, time));
+        let ((woken, waker), mut waits) = (task(), Box::pin(sleep(timers, time)));
         assert!(poll(&mut waits, &waker).is_pending());
         drop(waker);
         assert_eq!(Arc::strong_count(&woken), 2);
@@ -122,7 +122,7 @@ fn moments<T: Timers + Clone + Unpin>(timers: &T, pass: &dyn Fn(Duration) -> Tes
     }
 
     // Due, and woken or not, but not polled again.
-    let ((woken, waker), mut waits) = (task(), sleep(timers, ms(2)));
+    let ((woken, waker), mut waits) = (task(), Box::pin(sleep(timers, ms(2))));
     assert!(poll(&mut waits, &waker).is_pending());
     drop(waker);
     thread::sleep(ms(6));
@@ -132,7 +132,7 @@ fn moments<T: Timers + Clone + Unpin>(timers: &T, pass: &dyn Fn(Duration) -> Tes
 
     // Over: woken once, and then given up without a look, or with one.
     for look in [false, true] {
-        let ((woken, waker), mut waits) = (task(), sleep(timers, ms(2)));
+        let ((woken, waker), mut waits) = (task(), Box::pin(sleep(timers, ms(2))));
         assert!(poll(&mut waits, &waker).is_pending());
         assert!(until(pass, || woken.0.load(SeqCst) > 0)?, "never woken");
         assert!(until(pass, || Arc::strong_count(&woken) == 2)?, "its waker is kept after it was woken");
@@ -148,7 +148,7 @@ fn moments<T: Timers + Clone + Unpin>(timers: &T, pass: &dyn Fn(Duration) -> Tes
 
     // Another task takes it over: the first waker goes at once and is not woken, the second once.
     let ((first, first_waker), (second, second_waker)) = (task(), task());
-    let mut waits = sleep(timers, ms(20));
+    let mut waits = Box::pin(sleep(timers, ms(20)));
     assert!(poll(&mut waits, &first_waker).is_pending());
     assert!(poll(&mut waits, &second_waker).is_pending());
     assert_eq!((Arc::strong_count(&first), Arc::strong_count(&second)), (2, 3));
@@ -160,31 +160,31 @@ fn moments<T: Timers + Clone + Unpin>(timers: &T, pass: &dyn Fn(Duration) -> Tes
     drop(waits);
 
     // Moved: to sooner it wakes without being polled; over, it has to be polled; back and forth, and given up there.
-    let ((woken, waker), mut waits) = (task(), sleep(timers, HOUR));
+    let ((woken, waker), mut waits) = (task(), Box::pin(sleep(timers, HOUR)));
     assert!(poll(&mut waits, &waker).is_pending());
-    waits.reset(Instant::now() + HOUR * 2);
-    waits.reset(Deadline::Never);
-    waits.reset(Instant::now() + ms(3));
+    waits.as_mut().reset(Instant::now() + HOUR * 2);
+    waits.as_mut().reset(Deadline::Never);
+    waits.as_mut().reset(Instant::now() + ms(3));
     assert_eq!(Arc::strong_count(&woken), 3);
     assert!(until(pass, || woken.0.load(SeqCst) > 0)?, "moved to sooner, and never woken");
     assert!(until(pass, || Arc::strong_count(&woken) == 2)?);
-    waits.reset(Instant::now() + HOUR);
+    waits.as_mut().reset(Instant::now() + HOUR);
     assert!(poll(&mut waits, &waker).is_pending());
     assert_eq!(Arc::strong_count(&woken), 3);
     for _ in 0..50 {
-        waits.reset(Instant::now() + ms(40));
-        waits.reset(Instant::now() + HOUR);
-        waits.reset(Deadline::Never);
+        waits.as_mut().reset(Instant::now() + ms(40));
+        waits.as_mut().reset(Instant::now() + HOUR);
+        waits.as_mut().reset(Deadline::Never);
     }
     // Into the past and away again: due, and woken or not. If it was, it has to be polled anew.
-    waits.reset(Instant::now() - ms(5));
-    waits.reset(Instant::now() + HOUR);
+    waits.as_mut().reset(Instant::now() - ms(5));
+    waits.as_mut().reset(Instant::now() + HOUR);
     pass(ms(3))?;
     let before = woken.0.load(SeqCst);
     assert!((1..=2).contains(&before));
     assert!(poll(&mut waits, &waker).is_pending());
     assert_eq!(Arc::strong_count(&woken), 3);
-    waits.reset(Instant::now() - ms(5));
+    waits.as_mut().reset(Instant::now() - ms(5));
     assert!(until(pass, || woken.0.load(SeqCst) == before + 1)?, "moved into the past, and never woken");
     drop(waits);
     assert!(until(pass, || Arc::strong_count(&woken) == 2)?, "its waker is kept");
@@ -224,9 +224,9 @@ fn a_timer_of_a_thread_given_up_at_any_moment_leaves_nothing() -> Test {
         moments(&global, &pass)?;
     }
     // Given up on another thread, and with the last handle.
-    let ((woken, waker), mut waits) = (task(), sleep(&global, HOUR));
+    let ((woken, waker), mut waits) = (task(), Box::pin(sleep(&global, HOUR)));
     assert!(poll(&mut waits, &waker).is_pending());
-    let mut last = sleep(&global, ms(3));
+    let mut last = Box::pin(sleep(&global, ms(3)));
     assert!(poll(&mut last, &waker).is_pending());
     drop(global);
     join(thread::spawn(move || drop(waits)))?;
@@ -248,7 +248,7 @@ fn a_timer_of_a_ring_given_up_at_any_moment_leaves_nothing() -> Test {
     }
     // The ring goes while timers wait, are due and are over: each is woken, and gives its waker back when it is polled or dropped.
     let tasks: Vec<_> = (0..4).map(|_| task()).collect();
-    let mut sleeps: Vec<Sleep<Handle>> = [HOUR, ms(1), ms(1), Duration::MAX].map(|time| sleep(&handle, time)).into();
+    let mut sleeps: Vec<Pin<Box<Sleep<Handle>>>> = [HOUR, ms(1), ms(1), Duration::MAX].map(|time| Box::pin(sleep(&handle, time))).into();
     for (waits, (_, waker)) in sleeps.iter_mut().zip(&tasks) {
         assert!(poll(waits, waker).is_pending());
     }
@@ -260,12 +260,12 @@ fn a_timer_of_a_ring_given_up_at_any_moment_leaves_nothing() -> Test {
     let mut ends = Vec::new();
     for ((waits, (woken, waker)), again) in sleeps.iter_mut().zip(&tasks).zip([true, true, false, false]) {
         if again {
-            waits.reset(Instant::now() + HOUR);
+            waits.as_mut().reset(Instant::now() + HOUR);
             ends.push(match poll(waits, waker) {
                 Poll::Ready(result) => kind(result),
                 Poll::Pending => panic!("nobody drives it"),
             });
-            waits.reset(Instant::now() + HOUR);
+            waits.as_mut().reset(Instant::now() + HOUR);
         }
         assert_eq!(Arc::strong_count(woken), 2, "a closed ring keeps a waker");
     }
@@ -285,12 +285,12 @@ fn threads_and_files() -> Test<(usize, usize)> {
 fn rounds_of<T: Timers + Clone + Unpin>(timers: &T, rounds: usize, waker: &Waker) {
     let far = [ms(70), HOUR, HOUR * 24 * 20, HOUR * 24 * 365 * 3, Duration::MAX];
     for round in 0..rounds {
-        let mut waits = sleep(timers, far[round % far.len()]);
+        let mut waits = Box::pin(sleep(timers, far[round % far.len()]));
         assert!(poll(&mut waits, waker).is_pending());
         if round % 2 == 0 {
-            waits.reset(Instant::now() + far[(round / 2) % 4]);
-            waits.reset(Instant::now() - ms(1));
-            waits.reset(Instant::now() + HOUR);
+            waits.as_mut().reset(Instant::now() + far[(round / 2) % 4]);
+            waits.as_mut().reset(Instant::now() - ms(1));
+            waits.as_mut().reset(Instant::now() + HOUR);
         }
         if round % 3 == 0 {
             let limited = timeout(timers, far[round % 4], pending::<()>());
@@ -302,7 +302,7 @@ fn rounds_of<T: Timers + Clone + Unpin>(timers: &T, rounds: usize, waker: &Waker
         }
         if round % 7 == 0 {
             // Over at once with a thread. A ring that looked at its wheel long ago registers it, and wakes the task in its next round.
-            let _ = poll(&mut sleep_until(timers, Instant::now() - ms(1)), waker);
+            let _ = poll(&mut Box::pin(sleep_until(timers, Instant::now() - ms(1))), waker);
         }
     }
 }
@@ -311,7 +311,7 @@ fn rounds_of<T: Timers + Clone + Unpin>(timers: &T, rounds: usize, waker: &Waker
 fn rounds_of_due<T: Timers + Clone + Unpin>(timers: &T, rounds: usize, pass: &dyn Fn(Duration) -> Test) -> Test {
     for _ in 0..rounds {
         let (woken, waker) = task();
-        let mut sleeps: Vec<_> = (0..16).map(|at| sleep(timers, ms(1 + at % 2))).collect();
+        let mut sleeps: Vec<_> = (0..16).map(|at| Box::pin(sleep(timers, ms(1 + at % 2)))).collect();
         assert!(sleeps.iter_mut().all(|waits| poll(waits, &waker).is_pending()));
         sleeps.truncate(12);
         assert!(until(pass, || woken.0.load(SeqCst) >= 12)?, "never woken");
@@ -372,7 +372,7 @@ fn timers_come_and_go(rounds: usize) -> Test {
     for round in 0..rounds {
         let global = GlobalTimer::new()?;
         let (woken, waker) = task();
-        let mut sleeps: Vec<_> = [ms(1), HOUR, Duration::MAX, ms(30)].map(|time| sleep(&global, time)).into();
+        let mut sleeps: Vec<_> = [ms(1), HOUR, Duration::MAX, ms(30)].map(|time| Box::pin(sleep(&global, time))).into();
         assert!(sleeps.iter_mut().all(|waits| poll(waits, &waker).is_pending()));
         let clone = global.clone();
         let threads: Vec<_> = match round % 4 {
@@ -466,9 +466,9 @@ fn the_thread_sleeps_while_nothing_is_due() -> Test {
     let (woken, waker) = task();
     // Far ones in every wheel, one for never, one that was moved away from the next moment, and one that is over and not looked at.
     let mut sleeps: Vec<_> =
-        [ms(400), HOUR, HOUR * 24 * 30, HOUR * 24 * 365 * 5, Duration::MAX, ms(3), ms(2)].map(|time| sleep(&global, time)).into();
+        [ms(400), HOUR, HOUR * 24 * 30, HOUR * 24 * 365 * 5, Duration::MAX, ms(3), ms(2)].map(|time| Box::pin(sleep(&global, time))).into();
     assert!(sleeps.iter_mut().all(|waits| poll(waits, &waker).is_pending()));
-    sleeps[5].reset(Instant::now() + HOUR);
+    sleeps[5].as_mut().reset(Instant::now() + HOUR);
     thread::sleep(ms(30));
     assert_eq!(woken.0.load(SeqCst), 1);
     let before = runs_of_the_thread()?;

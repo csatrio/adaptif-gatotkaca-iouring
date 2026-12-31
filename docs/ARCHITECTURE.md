@@ -5,17 +5,16 @@ A workspace of library crates for Linux 6.13 or newer:
 | Crate | Holds | Depends on |
 |---|---|---|
 | `crates/gk-ring-contracts` | the interfaces between the crates | nothing |
-| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc` |
-| `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core`, `gk-timer-wheel` |
+| `crates/gk-ring-core` | the ring, its hooks, and the features `fs` and `net` | `gk-ring-contracts`, `io-uring`, `libc`, `adaptif-gatotkaca-timers` |
+| `crates/gk-ring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gk-ring-contracts`, `gk-ring-core`, `adaptif-gatotkaca-timers` |
 | `crates/gk-ring-streams` | the sockets of the standard library, files and sockets as streams of chunks in `BytesMut`, and `Bytes` and `BytesMut` as buffers (`ring_bytes`, all that is built without the feature `io`) | `gk-ring-contracts`, `bytes`; with `io`: `gk-ring-core`, `gk-ring-timers`, `io-uring`, `libc` |
-| `crates/gk-ring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gk-ring-contracts`, `gk-ring-utils`, `gk-timer-wheel`, `libc` |
+| `crates/gk-ring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gk-ring-contracts`, `gk-ring-utils`, `adaptif-gatotkaca-timers`, `libc` |
 | `crates/gk-ring-utils` | `GkRingArc`, a pointer to a value that counts its own owners | nothing |
-| `crates/gk-timer-wheel` | the timers as data | nothing |
 | `crates/adaptif-gatotkaca-iouring` | the one library for users: each crate above as a module behind a Cargo feature (Q60) | each of the above and `io-uring`, all optional |
 
 Users depend on the last one alone. Its `src/lib.rs` holds every gate, one `cfg` for each module, and no code but `with_target!`. A feature names the
 features whose modules its interface uses, so that each builds alone: `ring` (with `advanced` and the re-exported `io_uring`), `fs`, `net`, `scheduler`,
-`bytes` (with the re-exported `bytes`), `timers`, `streams`, `contracts`, `utils`, `timer-wheel`. All are on by default.
+`bytes` (with the re-exported `bytes`), `timers`, `streams`, `contracts`, `utils`. All are on by default.
 
 The tests of the core use the scheduler to drive the ring; the core itself never does. One thread owns a ring and drives it;
 there is no executor and no global state. Only a `GlobalTimer`, for who makes one, has a thread.
@@ -26,7 +25,6 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-contracts/src/target/` | `AsTarget`, `Target`: how an operation names its file |
 | `gk-ring-contracts/src/completion/` | `Completion`, `Completions`, `Ends` |
 | `gk-ring-contracts/src/work/` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
-| `gk-ring-contracts/src/timer/` | `Deadline`; `Timers`, who keeps timers; `Timer`, how far one is |
 | `gk-ring-contracts/src/errors/` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gk-ring-contracts/src/builder/` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
 | `gk-ring-contracts/src/socket/` | `SocketOptions`: options of sockets and the call that sets them. `options.rs` the list, `general.rs`, `ip.rs`, `tcp.rs`, `udp.rs` and `unix.rs` a table each, `value.rs` how values are written, `sys.rs` the call |
@@ -35,6 +33,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-core/src/ring/aside.rs` | an operation whose result nobody waits for at the moment (`Op::set_aside`) |
 | `gk-ring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
 | `gk-ring-core/src/ring/uring.rs` | the ring of `io-uring` with its one `Submitter`, which knows the registered descriptor |
+| `gk-ring-core/src/ring/timer.rs` | `RingTimer`, a timer of a ring as who waits sees it: `Timers` for `Handle` |
 | `gk-ring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
 | `gk-ring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `mod.rs` the entries, `register.rs` what is registered, `address.rs` messages to an inbox, `alarm.rs` a timer that stays |
 | `gk-ring-core/build.rs` | sets `cfg(kernel = "...")` for each version that brought a feature, up to that of the kernel |
@@ -48,7 +47,6 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gk-ring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 | `gk-ring-timers/src/lib.rs` | `sleep`, `timeout` and their futures, for any `Timers` |
 | `gk-ring-timers/src/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
-| `gk-timer-wheel/src/wheel.rs`, `ticks.rs` | the wheel; time as it counts it |
 | `gk-ring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gk-ring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
 | `gk-ring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
@@ -141,13 +139,17 @@ missed again is not kept at all. `tests/memory.rs` counts the bytes that many ca
 
 ## Timers
 
-Who waits for a time chooses who keeps the timer (QA.md Q45 to Q47): the ring, through its `Handle`, or a `GlobalTimer`. Both are `Timers`, and
-both keep them in a `Wheel`: six wheels of 64 slots, where registering, moving and taking back cost the same however many there are.
-Times are counted in ticks (`timer_tick`), rounded up: a timer is late by up to a tick, and never early.
+Who waits for a time chooses who keeps the timer (QA.md Q46, Q47, Q62): the ring, through its `Handle`, or a `GlobalTimer`. Both are `Timers` of
+the crate `adaptif-gatotkaca-timers`, and both keep their timers in its hierarchical wheel: six levels of 64 slots, where registering, moving and
+taking back cost the same however many there are. A timer lies inside of the future that waits (`Sleep`, which has to be pinned), so nothing is
+allocated for it. Times are counted in ticks (`timer_tick`), rounded up: a timer is late by up to a tick, and never early.
 
-**Of a ring.** `Wakeups` in the scheduler, reached through `WorkQueue::timers`. It costs no lock and mostly no entry:
+**Of a ring.** `Wakeups` in the scheduler holds a `TimerLocalWheel`, which takes no lock. `WorkQueue::timers` hands out a handle of it, as `&dyn Any`
+because the contracts depend on nothing. It costs mostly no entry:
 
-- Registering lowers a bound, `next`: nothing is due before. After each round one comparison says whether to look at the clock.
+- `Wakeups` keeps `next`, before which nothing is due. A timer that is set for before all that the wheel told of wakes the waker of the wheel,
+  which sets a flag: then the wheel is asked again. After each round one comparison says whether to look at the clock.
+- A waker that panics does not keep the others from being woken: the panic goes on once they are.
 - When `park` is about to sleep, the kernel has to know of the next timer. `Alarm` is one multishot timeout, whose completions go to an inbox: the
   inbox is the slot that is kept for it. It is moved (`TIMEOUT_UPDATE`, without a completion) only if it would go off too late. As most
   limits are taken back before they are due, that is seldom: once for each time that the kernel's timer runs out.
@@ -159,12 +161,14 @@ Times are counted in ticks (`timer_tick`), rounded up: a timer is late by up to 
 - If there is no such slot, or it is a matter of less than a tick, the sleep itself is limited. That is also the way out when the kernel refuses or
   ends its timer. With `SqPoll` there is none, because the kernel could read the time while it is written, and with
   `TaskRun::Immediate` and `Cooperative` neither, because it would add a completion each time it goes off while the thread is busy.
-- When the scheduler goes, tasks that wait are woken and get `NotConnected`, also if something panics meanwhile.
+- When the scheduler goes, it stops the wheel: tasks that wait are woken and get `NotConnected`, also if something panics meanwhile. A timer whose
+  time is over by then is over.
 
-**Global.** One lock around a wheel, and a thread that wakes what is due and sleeps until `next` in `epoll_pwait2`, which takes nanoseconds. Who
-registers something earlier than the thread would look (`looks_at`) writes to an `eventfd`. That is watched at the edge, so nobody has to read it: a
-sleep and a notification are one system call each. The kernel may end such a wait a thousandth late (measured: 4 ms after 4 s), so a long one is done in
-two or three steps, each shorter by a factor of 256.
+**Global.** A `TimerWheel` of the crate, whose lock is the only one, and a thread that owns it and drives it: `poll_timers`, then a sleep in
+`epoll_pwait2`, which takes nanoseconds, until the time that told. The waker of the wheel writes to an `eventfd`, so that an earlier timer ends
+the sleep. That is watched at the edge, so nobody has to read it: a sleep and a notification are one system call each. The kernel may end such a
+wait a thousandth late (measured: 4 ms after 4 s), so a long one is done in two or three steps, each shorter by a factor of 256. A `GlobalTimer`
+is no `TimerDrive`: a wheel keeps the waker of one driver, which is that of the thread.
 
 ## The hooks
 
@@ -277,6 +281,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
   1000 in flight at once 126 against 142, one at a time 376 against 386; entries with an owner 122 against 125, where the ranges
   overlap. The bare `io-uring` crate takes 92 (medians of five alternating runs of 9 rounds of 320,000). A cache line of its own
   for each slot (64 bytes) made no difference.
+- The timers of `adaptif-gatotkaca-timers` (QA.md Q62) against the wheel before, 2027-01-01, one pinned core, medians of 9 rounds of 200,000 in
+  three alternating runs: a NOP with `block_on` took 447 to 458 ns before and 448 to 454 after, and the same with a timer that waits; a limit of
+  5 s that is started, polled once and dropped 52 to 53 ns against 51 to 53; that with a NOP 521 to 525 against 514 to 515. No change that shows.
+  A `GlobalTimer` was not measured.
 - Errors as constants (QA.md Q29): to refuse an operation because the ring is closed took 8 ns against 48, because too much is in
   flight 10 against 49; the instructions went from 651 to 99 and from 688 to 142. A full queue took 15 against 11, as the way to
   ask for room is out of line now. What succeeds is the same: a NOP 129 ns against 130, an owner 122 against 120, within noise

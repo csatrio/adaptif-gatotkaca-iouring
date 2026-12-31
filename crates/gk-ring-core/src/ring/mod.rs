@@ -9,11 +9,14 @@
 //! | entries that come and go in one slot, which is kept for them | [`Handle::start_for_inbox`] |
 //! | the same with ready-made entries, there only if the kernel has the feature | [`advanced`](crate::advanced) |
 //! | a scheduler: when to enter, try again, wait and do the work of completions | [`WorkQueue`], the methods of [`Ring`] |
+//!
+//! A [`Handle`] makes the timers of its ring, [`RingTimer`], through the trait `Timers` of `adaptif-gatotkaca-timers`.
 
 mod aside;
 mod fd;
 mod op;
 mod slots;
+mod timer;
 mod uring;
 
 use std::{
@@ -22,7 +25,6 @@ use std::{
     ops::Deref,
     os::fd::{AsRawFd, RawFd},
     rc::{Rc, Weak},
-    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -30,7 +32,6 @@ use gk_ring_contracts::{
     builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun},
     completion::{Completions, Ends},
     errors::{self, RingError},
-    timer::{Deadline, Timer, Timers},
     work::{Backlog, Idle, Missed, Place, Reaped, Steps, Wait, WorkQueue},
 };
 use io_uring::{
@@ -46,6 +47,7 @@ pub use self::{
     fd::{Close, SharedFd},
     op::{Op, Operation},
     slots::Token,
+    timer::RingTimer,
 };
 use self::{
     slots::{MAX_ENTRIES, Slots, Vacant, cancel_user_data, entry_user_data},
@@ -477,21 +479,6 @@ impl Handle {
     pub fn with_submitter<R>(&self, f: impl FnOnce(&mut Submitter<'_>) -> R) -> io::Result<R> {
         let mut core = self.shared.core.borrow_mut();
         Ok(f(core.uring()?.submitter()))
-    }
-}
-
-/// The timers of the ring, which whoever drives it keeps ([`WorkQueue::timers`]). `gk-ring-timers` has the futures.
-impl Timers for Handle {
-    fn poll_timer(&self, timer: &mut Timer, end: Deadline, waker: &Waker) -> Poll<Result<(), RingError>> {
-        self.shared.queue.timers().poll_timer(timer, end, waker)
-    }
-
-    fn move_timer(&self, timer: &mut Timer, end: Deadline) {
-        self.shared.queue.timers().move_timer(timer, end);
-    }
-
-    fn drop_timer(&self, timer: Timer) {
-        self.shared.queue.timers().drop_timer(timer);
     }
 }
 

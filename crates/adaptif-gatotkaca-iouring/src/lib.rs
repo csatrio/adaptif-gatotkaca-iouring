@@ -14,7 +14,6 @@
 //! | `timers` | `timers` | `sleep` and `timeout`, on a ring or on a `GlobalTimer` | `contracts` |
 //! | `streams` | `streams` | the sockets of the standard library; files and sockets as streams of chunks | `fs`, `net`, `bytes`, `timers` |
 //! | `utils` | `utils` | `GkRingArc` | |
-//! | `timer-wheel` | `timer_wheel` | the timer wheel, as data | |
 //!
 //! A ring that somebody drives is `ring` with `scheduler`. The README has an example for each part.
 
@@ -53,9 +52,6 @@ pub use gk_ring_timers as timers;
 /// `GkRingArc`, a smaller `Arc`.
 #[cfg(feature = "utils")]
 pub use gk_ring_utils as utils;
-/// The timer wheel under the timers.
-#[cfg(feature = "timer-wheel")]
-pub use gk_timer_wheel as timer_wheel;
 /// The crate `io-uring`, in the version of the ring: an operation of your own builds its entry with it.
 #[cfg(feature = "ring")]
 pub use io_uring;
@@ -83,6 +79,6 @@ macro_rules! with_target {
 }
 
 /// The examples of the README, which use this crate with all its features.
-#[cfg(all(doctest, feature = "streams", feature = "scheduler", feature = "utils", feature = "timer-wheel"))]
+#[cfg(all(doctest, feature = "streams", feature = "scheduler", feature = "utils"))]
 #[doc = include_str!("../../../README.md")]
 struct Readme;

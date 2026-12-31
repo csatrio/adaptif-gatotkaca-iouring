@@ -7,7 +7,7 @@ Decisions: `docs/QA.md` Q20, Q21, Q23, Q25, Q29, Q46, Q52 and Q53.
 The interfaces between the gk-ring crates: traits, and the plain data that goes through them. One module per subject, which is a directory:
 `mod.rs` says what it is about and names what is public, and each file beside it holds one part and is private. The modules: `buf`
 (buffers), `target` (how an operation names its file), `completion` (what the kernel answered, and who is told), `work` (what
-completions leave to do, and where the ring puts it), `timer` (until when, and who keeps the timers), `errors` (`RingError`, why a ring refuses something), `socket` (`SocketOptions`), `builder` (`GkRingBuilder`, every setting and its default).
+completions leave to do, and where the ring puts it), `errors` (`RingError`, why a ring refuses something), `socket` (`SocketOptions`), `builder` (`GkRingBuilder`, every setting and its default).
 
 ## Dependencies
 None, of any kind: not even a dev-dependency or another crate of this workspace. `just check` refuses one.

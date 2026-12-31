@@ -70,7 +70,7 @@ async fn both<T: Timers + Clone + Unpin>(timers: &T) -> Test {
     }
     sleep_until(timers, Instant::now() - ms(5)).await?;
     // The first of two, registered last.
-    let (mut long, mut short) = (sleep(timers, ms(3_600_000)), sleep(timers, ms(5)));
+    let (mut long, mut short) = (Box::pin(sleep(timers, ms(3_600_000))), Box::pin(sleep(timers, ms(5))));
     poll_fn(|cx| {
         assert!(Pin::new(&mut long).poll(cx).is_pending());
         Pin::new(&mut short).poll(cx)
@@ -81,10 +81,10 @@ async fn both<T: Timers + Clone + Unpin>(timers: &T) -> Test {
     // By now whoever drives them sleeps until the long one.
     thread::sleep(ms(10));
     let start = Instant::now();
-    long.reset(start + ms(5));
+    long.as_mut().reset(start + ms(5));
     assert_eq!(long.deadline(), Deadline::At(start + ms(5)));
     long.await?;
-    short.reset(start + ms(12));
+    short.as_mut().reset(start + ms(12));
     short.await?;
     assert!(start.elapsed() >= ms(12));
 
@@ -157,7 +157,7 @@ struct Nosy(GlobalTimer, mpsc::Sender<()>);
 
 impl Nosy {
     fn look(&self) {
-        assert!(poll_once(&mut sleep(&self.0, ms(1))).is_pending());
+        assert!(poll_once(&mut Box::pin(sleep(&self.0, ms(1)))).is_pending());
         let _ = self.1.send(());
     }
 }
@@ -174,7 +174,7 @@ impl Drop for Nosy {
     }
 }
 
-fn register(sleep: &mut Sleep<GlobalTimer>, waker: impl Wake + Send + Sync + 'static) -> bool {
+fn register(sleep: &mut Pin<Box<Sleep<GlobalTimer>>>, waker: impl Wake + Send + Sync + 'static) -> bool {
     Pin::new(sleep).poll(&mut Context::from_waker(&Waker::from(Arc::new(waker)))).is_pending()
 }
 
@@ -182,7 +182,7 @@ fn register(sleep: &mut Sleep<GlobalTimer>, waker: impl Wake + Send + Sync + 'st
 fn wakers_may_panic_and_use_the_timers() -> Test {
     let global = GlobalTimer::new()?;
     let (sender, looks) = mpsc::channel();
-    let mut sleeps: Vec<_> = (0..3).map(|_| sleep(&global, ms(5))).collect();
+    let mut sleeps: Vec<_> = (0..3).map(|_| Box::pin(sleep(&global, ms(5)))).collect();
     assert!(register(&mut sleeps[0], Panics));
     assert!(register(&mut sleeps[1], Nosy(global.clone(), sender.clone())));
     // The second waker takes the place of the first, which is dropped.
@@ -193,7 +193,7 @@ fn wakers_may_panic_and_use_the_timers() -> Test {
     }
     assert!(sleeps.iter_mut().all(|sleep| poll_once(sleep).is_ready()));
     let ring = Scheduler::new(8)?;
-    run(&ring, sleep(&global, ms(2)))??;
+    run(&ring, Box::pin(sleep(&global, ms(2))))??;
     Ok(())
 }
 
@@ -202,7 +202,7 @@ fn a_timer_that_is_dropped_lets_go_of_its_waker() -> Test {
     let (ring, global) = (Scheduler::new(8)?, GlobalTimer::new()?);
     fn check<T: Timers + Clone + Unpin>(timers: &T) {
         let flag = Arc::new(Flag::default());
-        let mut sleep = sleep(timers, ms(60_000));
+        let mut sleep = Box::pin(sleep(timers, ms(60_000)));
         let waker = Waker::from(flag.clone());
         assert!(Pin::new(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
         drop(waker);
@@ -218,7 +218,7 @@ fn a_timer_that_is_dropped_lets_go_of_its_waker() -> Test {
 #[test]
 fn a_timer_that_fires_while_the_next_waker_is_made_is_over() -> Test {
     let global = GlobalTimer::new()?;
-    let mut sleep = sleep(&global, ms(5));
+    let mut sleep = Box::pin(sleep(&global, ms(5)));
     assert!(poll_once(&mut sleep).is_pending());
     // Its first waker is woken meanwhile, and the new one will not be.
     let waker = on_clone(|| thread::sleep(ms(40)));
@@ -242,7 +242,7 @@ fn the_thread_ends_with_the_last_handle_and_not_before() -> Test {
         Ok(names.filter(|name| name.trim() == "gk-timer").count())
     };
     let global = GlobalTimer::new()?;
-    let waits = sleep(&global.clone(), Duration::MAX);
+    let waits = Box::pin(sleep(&global.clone(), Duration::MAX));
     drop(global);
     thread::sleep(ms(20));
     assert_eq!(count()?, 1, "a future is a handle too");
@@ -262,7 +262,7 @@ fn a_tick_is_as_long_as_it_was_set() -> Test {
     for (tick, at_least) in [(ms(80), ms(60)), (Duration::from_micros(10), ms(1))] {
         let global = GlobalTimer::build(&GkRingBuilder::new().timer_tick(tick))?;
         let start = Instant::now();
-        run(&ring, sleep(&global, ms(1)))??;
+        run(&ring, Box::pin(sleep(&global, ms(1))))??;
         assert!(start.elapsed() >= at_least && start.elapsed() < at_least + ms(100), "{tick:?}: {:?}", start.elapsed());
     }
     Ok(())
@@ -285,7 +285,7 @@ fn many_threads_share_the_timers() -> Test {
     // UNWRAP: does not panic. Without the variable, or with something else in it, the usual number.
     let rounds: u64 = std::env::var("TIMER_ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(400);
     let global = GlobalTimer::build(&GkRingBuilder::new().timer_tick(Duration::from_micros(50)))?;
-    let (sender, receiver) = mpsc::channel::<Sleep<GlobalTimer>>();
+    let (sender, receiver) = mpsc::channel::<Pin<Box<Sleep<GlobalTimer>>>>();
     let receiver = Arc::new(std::sync::Mutex::new(receiver));
     let threads: Vec<_> = (0..THREADS)
         .map(|number| {
@@ -306,11 +306,11 @@ fn many_threads_share_the_timers() -> Test {
                     let mut timer = match receiver.try_lock().ok().and_then(|other| other.try_recv().ok()) {
                         // Another thread polled it, and maybe it is over.
                         Some(timer) if roll(2) == 0 => timer,
-                        _ => sleep(&global, Duration::from_micros(roll(700))),
+                        _ => Box::pin(sleep(&global, Duration::from_micros(roll(700)))),
                     };
                     let mut ended = Pin::new(&mut timer).poll(context).is_ready();
                     if roll(3) == 0 {
-                        timer.reset(Deadline::after(Duration::from_micros(roll(700))));
+                        timer.as_mut().reset(Deadline::after(Duration::from_micros(roll(700))));
                         // It can have been over: then it has to be polled.
                         ended = Pin::new(&mut timer).poll(context).is_ready();
                     }

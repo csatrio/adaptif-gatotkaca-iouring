@@ -5,6 +5,18 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ## [Unreleased]
 
 ### Changed
+- The timers are those of the crate `adaptif-gatotkaca-timers` 0.1.0 (Q62), a new dependency of `gk-ring-core`, `gk-ring-scheduler` and
+  `gk-ring-timers`. Breaking:
+  - `Sleep` and `Timeout` have to be pinned (`std::pin::pin!` or `Box::pin`) to be polled by hand, and `Sleep::reset` takes `Pin<&mut Self>`. `.await`
+    is as before.
+  - `Deadline`, `Timers`, `TimerFuture` and `TimerError` are those of that crate, at `gk_ring_timers` and `adaptif_gatotkaca_iouring::timers`.
+    `Timers` makes a future (`timer(end)`); `poll_timer`, `move_timer`, `drop_timer`, `Timer`, `NoTimers` and `gk_ring_contracts::timer` are gone, as
+    is `RingError::NoTimers`.
+  - `gk-timer-wheel` is gone, and with it the feature `timer-wheel` and the module `timer_wheel` of the one library.
+  - `WorkQueue::timers` returns `&dyn Any`.
+  - A waker of a timer of a ring that panics no longer leaves the other due ones for the next round: they are woken, and then the panic goes on.
+  - `Sleep::reset` to a time that the timers are past wakes the task within the call.
+- Retired Q45 (a wheel of our own, linked by numbers): replaced by Q62.
 - Breaking for who used the crate by name: `gk-ring-bytes` is gone (Q61). What it held is `gk_ring_streams::ring_bytes`, which without the
   default feature `io` needs no ring. The paths of `adaptif-gatotkaca-iouring` and its features are the same.
 - Retired part of Q15 and Q40 (`gk-ring-bytes` as a crate of its own, without a dependency on the core): replaced by Q61.

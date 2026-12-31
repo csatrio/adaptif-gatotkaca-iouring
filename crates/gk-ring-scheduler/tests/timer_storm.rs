@@ -53,7 +53,7 @@ fn micros(micros: u64) -> Duration {
 }
 
 struct Task {
-    sleep: Sleep<Handle>,
+    sleep: Pin<Box<Sleep<Handle>>>,
     flag: Arc<Flag>,
 }
 
@@ -108,13 +108,13 @@ fn storm(seed: u64) -> Test<Duration> {
         let index = dice.roll(tasks.len().max(1) as u64) as usize;
         match dice.roll(14) {
             0..4 => {
-                let mut task = Task { sleep: sleep(&*ring, dice.time()), flag: Arc::default() };
+                let mut task = Task { sleep: Box::pin(sleep(&*ring, dice.time())), flag: Arc::default() };
                 if task.poll() {
                     tasks.push(task);
                 }
             }
             4 if index < tasks.len() => {
-                tasks[index].sleep.reset(Deadline::after(dice.time()));
+                tasks[index].sleep.as_mut().reset(Deadline::after(dice.time()));
                 if !tasks[index].poll() {
                     tasks.swap_remove(index);
                 }

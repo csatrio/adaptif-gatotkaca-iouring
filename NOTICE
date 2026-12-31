@@ -7,8 +7,6 @@ which is licensed under "MIT OR Apache-2.0". Its MIT license notice follows; its
 - `crates/gk-ring-core/` is adapted from the io_uring driver of Monoio (`monoio/src/driver`): the operation that owns its buffer and
   its file until the kernel is done with them, the shared descriptor, and the operations on files and sockets.
 - `crates/gk-ring-contracts/src/buf/` is adapted from the buffer traits of Monoio (`monoio/src/buf`).
-- `crates/gk-timer-wheel/` is adapted from the time driver of Monoio (`monoio/src/time/driver/wheel`), which has it from Tokio,
-  <https://github.com/tokio-rs/tokio>, Copyright (c) Tokio Contributors, under the MIT license.
 - Monoio itself holds code derived from Mio, Tokio, Tokio-uring, Futures-rs and Slab. Their notices, as Monoio carries them, are in
   `LICENSE-THIRD-PARTY`.
 

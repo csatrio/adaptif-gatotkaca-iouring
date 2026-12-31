@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-core`
 
 Scope: `crates/gk-ring-core/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35, Q39, Q46 and Q59. Behaviours: `docs/PARITY.md`.
+Decisions: `docs/QA.md` Q2 to Q4, Q7, Q9, Q10, Q18, Q19, Q21 to Q27, Q29 to Q31, Q33 to Q35, Q39, Q46, Q59 and Q62. Behaviours: `docs/PARITY.md`.
 
 ## What the crate is
 One io_uring ring for one thread, with hooks for operations. It queues entries, enters the kernel when told, takes completions
@@ -22,12 +22,13 @@ of completions is done, or how long a shutdown waits: that is `gk-ring-scheduler
 - `gk-ring-scheduler` is a dev-dependency, to drive the ring in the tests, and never more.
 
 ## Dependencies
-`gk-ring-contracts`, `io-uring`, `libc`. Another is the user's decision (Q8).
+`gk-ring-contracts`, `io-uring`, `libc`, and `adaptif-gatotkaca-timers` for its `Timers`, which only this crate can implement for `Handle` (Q62). Another is
+the user's decision (Q8).
 Nothing of them is re-exported (Q52): `just check` refuses it. A crate that names a buffer, a setting or an entry depends on `gk-ring-contracts` or
 `io-uring` itself; `with_target!` names both by their crate.
 
 ## Layout
-- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `aside.rs`, `slots.rs`, `uring.rs`, `fd.rs`. `src/fs.rs`, `src/net.rs`: the features.
+- `src/ring/`: `mod.rs` (`Ring`, `Handle`), `op.rs`, `aside.rs`, `slots.rs`, `uring.rs`, `fd.rs`, `timer.rs` (`RingTimer`; its unit tests run under miri). `src/fs.rs`, `src/net.rs`: the features.
 - `src/advanced/`: the hooks for advanced features. `build.rs`: which of them exist.
 - A new operation goes in `fs` or `net` if it is basic (Q3, Q4); an advanced feature gets a crate of its own on the hooks.
 - A new hook in `advanced` has `#[cfg(kernel = "<version>")]` (Q33), with a version of the list in `build.rs`, a line in the table of its

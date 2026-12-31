@@ -17,7 +17,6 @@ fmt: fmt-shell
 check: check-shell
     cargo fmt --all -- --check -l
     @[[ "$(cargo tree -q -p gk-ring-contracts -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-ring-contracts has a dependency (docs/QA.md Q20)"; exit 1; }
-    @[[ "$(cargo tree -q -p gk-timer-wheel -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-timer-wheel has a dependency (docs/QA.md Q45)"; exit 1; }
     @! cargo tree -q --workspace -e all --target all --prefix none | grep -E '^libc v[^ ]*-' || { echo "libc is not a stable version (docs/QA.md Q57)"; exit 1; }
     scripts/check_unwrap.sh
     scripts/check_option.sh
@@ -38,8 +37,8 @@ check: check-shell
     cargo clippy -q -p gk-ring-scheduler --lib --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-timers --lib --message-format=short -- -D warnings
     @# The one library, with each feature alone and with none: a feature that lacks another it needs shows only so (docs/QA.md Q60).
-    @for feature in "" contracts ring fs net scheduler bytes timers streams utils timer-wheel; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
-    @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' crates/adaptif-gatotkaca-iouring/Cargo.toml | grep -cE '^[a-z-]+ = ')" == 11 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }
+    @for feature in "" contracts ring fs net scheduler bytes timers streams utils; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
+    @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' crates/adaptif-gatotkaca-iouring/Cargo.toml | grep -cE '^[a-z-]+ = ')" == 10 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }
 
 # The done gate: run before declaring work finished.
 verify: check test miri-fast

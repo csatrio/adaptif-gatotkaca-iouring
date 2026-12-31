@@ -12,9 +12,14 @@ dependencies = [
  "gk-ring-streams",
  "gk-ring-timers",
  "gk-ring-utils",
- "gk-timer-wheel",
  "io-uring",
 ]
+
+[[package]]
+name = "adaptif-gatotkaca-timers"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "607f1a4cdf58453bca62bc9aace561798eb36247626705b5a015112c9dcd455a"
 
 [[package]]
 name = "bitflags"
@@ -42,6 +47,7 @@ version = "0.1.0"
 name = "gk-ring-core"
 version = "0.1.0"
 dependencies = [
+ "adaptif-gatotkaca-timers",
  "gk-ring-contracts",
  "gk-ring-scheduler",
  "io-uring",
@@ -52,12 +58,12 @@ dependencies = [
 name = "gk-ring-scheduler"
 version = "0.1.0"
 dependencies = [
+ "adaptif-gatotkaca-timers",
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-streams",
  "gk-ring-timers",
  "gk-ring-utils",
- "gk-timer-wheel",
  "io-uring",
  "libc",
 ]
@@ -79,21 +85,17 @@ dependencies = [
 name = "gk-ring-timers"
 version = "0.1.0"
 dependencies = [
+ "adaptif-gatotkaca-timers",
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-scheduler",
  "gk-ring-utils",
- "gk-timer-wheel",
  "io-uring",
  "libc",
 ]
 
 [[package]]
 name = "gk-ring-utils"
-version = "0.1.0"
-
-[[package]]
-name = "gk-timer-wheel"
 version = "0.1.0"
 
 [[package]]

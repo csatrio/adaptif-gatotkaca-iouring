@@ -1,12 +1,9 @@
 //! Where the ring puts it all.
 
-use std::{io, rc::Weak, task::Waker};
+use std::{any::Any, io, rc::Weak, task::Waker};
 
 use super::{Idle, Missed, Place, Steps, Work};
-use crate::{
-    errors::RingError,
-    timer::{NoTimers, Timers},
-};
+use crate::errors::RingError;
 
 /// What the ring hands on: the work it finds, and what to do when the submission queue is full or every slot is in use. A scheduler
 /// implements it, and does the work later, in the order it came.
@@ -65,9 +62,10 @@ pub trait WorkQueue {
         let _ = place;
     }
 
-    /// The timers of the ring, for tasks on its thread. There are none unless implemented. Used while the ring's state is free.
-    fn timers(&self) -> &dyn Timers {
-        &NoTimers
+    /// The timers of the ring, for tasks on its thread: a `TimerLocalHandle` of the crate `adaptif-gatotkaca-timers`, which this one
+    /// cannot name, as it has no dependencies. Anything else, as unless implemented, is no timers. Used while the ring's state is free.
+    fn timers(&self) -> &dyn Any {
+        &()
     }
 
     /// Whether anything waits in line. While it does, a new operation goes behind it and takes no slot.

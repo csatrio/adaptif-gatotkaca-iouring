@@ -111,7 +111,7 @@ use std::{
     mem::{self, ManuallyDrop},
     net::SocketAddr,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    pin::Pin,
+    pin::{Pin, pin},
     rc::Rc,
     task::Poll,
     time::Duration,
@@ -517,7 +517,7 @@ async fn within<O: Operation>(ring: &Handle, end: Deadline, why: RingError, star
     if end == Deadline::Never {
         return (start(ring).await, Stopped::No);
     }
-    let mut timer = sleep_until(ring, end);
+    let mut timer = pin!(sleep_until(ring, end));
     let mut operation = start(ring);
     let mut stopped = Stopped::No;
     poll_fn(|cx| {
@@ -528,7 +528,7 @@ async fn within<O: Operation>(ring: &Handle, end: Deadline, why: RingError, star
             if let Stopped::Because(_) = stopped {
                 return Poll::Pending;
             }
-            match Pin::new(&mut timer).poll(cx) {
+            match timer.as_mut().poll(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => stopped = Stopped::Because(error),
                 Poll::Ready(Ok(())) => stopped = Stopped::Because(why.into()),

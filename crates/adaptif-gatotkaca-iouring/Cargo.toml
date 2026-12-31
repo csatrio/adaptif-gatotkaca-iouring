@@ -16,7 +16,7 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 # The one library that users depend on (docs/QA.md Q60). It has no code of its own but `with_target!`: each feature brings one of the
 # gk-* crates in, and `src/lib.rs` names it as a module. A feature lists every other feature whose module its own interface names.
 [features]
-default = ["fs", "net", "scheduler", "streams", "timers", "bytes", "utils", "timer-wheel"]
+default = ["fs", "net", "scheduler", "streams", "timers", "bytes", "utils"]
 # The traits and plain data all others share: buffers, settings, errors, socket options.
 contracts = ["dep:gk-ring-contracts"]
 # The ring, its operation hooks and `advanced`, and the `io-uring` crate, whose entries an operation is made of.
@@ -32,9 +32,8 @@ bytes = ["contracts", "dep:gk-ring-streams"]
 timers = ["contracts", "dep:gk-ring-timers"]
 # The sockets of the standard library, and files and sockets as streams of chunks.
 streams = ["fs", "net", "bytes", "timers", "gk-ring-streams/io"]
-# `GkRingArc`, and the timer wheel: both with the standard library only.
+# `GkRingArc`, with the standard library only.
 utils = ["dep:gk-ring-utils"]
-timer-wheel = ["dep:gk-timer-wheel"]
 
 [dependencies]
 gk-ring-contracts = { workspace = true, optional = true }
@@ -43,7 +42,6 @@ gk-ring-scheduler = { workspace = true, optional = true }
 gk-ring-streams = { workspace = true, optional = true }
 gk-ring-timers = { workspace = true, optional = true }
 gk-ring-utils = { workspace = true, optional = true }
-gk-timer-wheel = { workspace = true, optional = true }
 io-uring = { workspace = true, optional = true }
 
 [lints]

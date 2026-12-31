@@ -19,7 +19,7 @@ use std::{
     io, mem,
     ops::Deref,
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
-    pin::Pin,
+    pin::pin,
     rc::Rc,
     task::{Context, Poll, Waker},
 };
@@ -176,7 +176,7 @@ impl<S: AsFd, K: Source> Fed<S, K> {
     /// then ends with `WouldBlock`.
     pub(super) async fn next<T>(&self, end: Deadline, take: impl Fn(&mut VecDeque<K::Item>) -> Option<T>) -> io::Result<Next<T, K>> {
         let mut waiter = Waiter { socket: self.std.as_fd(), feed: &self.users.0, place: 0 };
-        let mut timer = sleep_until(&self.users.0.ring, end);
+        let mut timer = pin!(sleep_until(&self.users.0.ring, end));
         poll_fn(|cx| {
             if let Poll::Ready(next) = waiter.poll(cx, &take) {
                 return Poll::Ready(next);
@@ -184,7 +184,7 @@ impl<S: AsFd, K: Source> Fed<S, K> {
             if end == Deadline::Never {
                 return Poll::Pending;
             }
-            Pin::new(&mut timer).poll(cx).map(|over| match over {
+            timer.as_mut().poll(cx).map(|over| match over {
                 Ok(()) => Err(RingError::WouldBlock.into()),
                 Err(closed) => Err(closed),
             })

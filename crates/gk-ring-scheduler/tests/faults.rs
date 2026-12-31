@@ -8,6 +8,7 @@ mod faults;
 
 use std::{
     cell::{Cell, RefCell},
+    pin::Pin,
     rc::Rc,
     sync::{Arc, atomic::Ordering::SeqCst},
     task::{Context, Waker},
@@ -98,7 +99,7 @@ fn ms(millis: u64) -> Duration {
 }
 
 /// Drive `ring`, whatever it answers, until `sleep` is over. Returns when that was, from `start` on.
-fn until_over<X: Extension>(ring: &Scheduler<X>, sleep: &mut Sleep<Handle>, start: Instant, park: bool) -> Duration {
+fn until_over<X: Extension>(ring: &Scheduler<X>, sleep: &mut Pin<Box<Sleep<Handle>>>, start: Instant, park: bool) -> Duration {
     while poll_once(sleep).is_pending() && start.elapsed() < ms(2000) {
         let _ = if park { ring.park_timeout(ms(500)) } else { ring.submit() };
     }
@@ -120,7 +121,7 @@ fn a_timer_is_on_time_though_the_kernel_was_told_late() -> Test {
     // Refused once, for want of memory; and left in the queue, behind an entry with which the kernel stops.
     for submit_all in [true, false] {
         let ring = Scheduler::build(&GkRingBuilder::new().entries(8).submit_all(submit_all), Count::default())?;
-        let (start, mut timer) = (Instant::now(), sleep(&*ring, ms(100)));
+        let (start, mut timer) = (Instant::now(), Box::pin(sleep(&*ring, ms(100))));
         assert!(poll_once(&mut timer).is_pending());
         if submit_all {
             faults::refuse(1, libc::EAGAIN);
@@ -149,7 +150,7 @@ fn a_timer_is_on_time_while_the_kernel_takes_nothing() -> Test {
     // Before the kernel was told of it, and after.
     for (told, park) in [(false, true), (true, true), (false, false), (true, false)] {
         let ring = Scheduler::new(8)?;
-        let (start, mut sleep) = (Instant::now(), sleep(&*ring, ms(30)));
+        let (start, mut sleep) = (Instant::now(), Box::pin(sleep(&*ring, ms(30))));
         assert!(poll_once(&mut sleep).is_pending());
         if told {
             ring.park_timeout(ms(1))?;
@@ -169,7 +170,7 @@ fn a_timer_is_on_time_while_the_kernel_takes_nothing() -> Test {
 #[test]
 fn a_timer_is_on_time_when_the_kernel_stops_at_what_it_refuses() -> Test {
     let ring = Scheduler::build(&GkRingBuilder::new().entries(8).submit_all(false), ())?;
-    let mut sleep = sleep(&*ring, ms(20));
+    let mut sleep = Box::pin(sleep(&*ring, ms(20)));
     assert!(poll_once(&mut sleep).is_pending());
     ring.park_timeout(ms(1))?;
     for _ in 0..3 {

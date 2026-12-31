@@ -34,7 +34,6 @@ compiled. All are on by default.
 | `timers` | `timers` | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | `contracts` |
 | `contracts` | `contracts` | The traits, settings, errors and `SocketOptions` that the others share: for the options of sockets, and to plug in your own buffers, files or scheduler | |
 | `utils` | `utils` | `GkRingArc`, a smaller `Arc` | |
-| `timer-wheel` | `timer_wheel` | The timer wheel under both kinds of timers, to build timers of your own | |
 
 ```text
 your tasks and executor
@@ -487,7 +486,11 @@ When the time of `timeout` or `timeout_at` is over, the result is an error of th
 
 - **Prefer the ring.** For a socket, `set_read_timeout` is better still: it loses no data.
 - **A timer is never early**, and up to a tick late (`timer_tick`, 1 ms).
-- **`Sleep::reset` moves a timer** for next to nothing: the way to have a limit that begins anew whenever something happens.
+- **The timers are those of [`adaptif-gatotkaca-timers`](https://crates.io/crates/adaptif-gatotkaca-timers)**, and so are `Deadline`, `Timers`,
+  `TimerFuture` and `TimerError`. `sleep` takes whatever implements `Timers`, so also a wheel of that crate which you drive yourself.
+- **A `Sleep` is pinned**, as its timer lies inside of it. `.await` sees to that; to poll or `reset` one, keep it with `std::pin::pin!` or `Box::pin`.
+- **`Sleep::reset` moves a timer** for next to nothing: the way to have a limit that begins anew whenever something happens. To a time that
+  has passed it can wake the task within the call: hold nothing across it that the waker takes.
 - **One slot of the ring is kept for timers**, whatever their number (`timer_slot`).
 
 ## Driving the ring
@@ -855,10 +858,8 @@ Errors of the kernel arrive as they are, with their errno. The crates add only t
 
 ## Building blocks
 
-Two parts are useful without a ring. Both need only the standard library, and their documentation has an example.
+One part is useful without a ring. It needs only the standard library, and its documentation has an example.
 
-- **`timer_wheel`** (feature `timer-wheel`): `Wheel` keeps any number of timers, and to add, move or remove one costs the same however many there are. It has no thread, lock
-  or clock: you say what time it is, with `Ticks` for instance, and it hands out the wakers that are due.
 - **`utils`**: `GkRingArc` is an `Arc` of one `u64` count that lies in the value itself, without weak pointers. Declare the struct with
   `gk_ring_arc_struct!` and make one with `gk_ring_arc!`.
 
@@ -967,7 +968,7 @@ about io_uring, we learned from reading it and running it, with great joy and ad
 contributors: <https://github.com/monoio-rs/monoio>.
 
 Every entry here is built, and every completion read, with the [`io-uring`](https://github.com/tokio-rs/io-uring) crate of the Tokio
-team, and the timer wheel descends from Tokio's as well. It is a pleasure to build on work this careful. Thank you to the Tokio team:
+team, and the timer wheel of `adaptif-gatotkaca-timers` descends from Tokio's as well. It is a pleasure to build on work this careful. Thank you to the Tokio team:
 <https://github.com/tokio-rs/io-uring>.
 
 ## License

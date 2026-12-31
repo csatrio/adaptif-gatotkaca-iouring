@@ -9,6 +9,7 @@ use std::{
     io::ErrorKind,
     os::fd::AsRawFd,
     panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
     pin::pin,
     rc::Rc,
     sync::Arc,
@@ -63,7 +64,7 @@ fn timers_end_the_sleep_in_order_on_every_kind_of_ring() -> Test {
         let (start, order) = (Instant::now(), RefCell::new(Vec::new()));
         // The next is registered while the ring waits for a later one, too.
         let times = [70, 3, 20, 21, 0, 45];
-        let mut sleeps: Vec<_> = times.iter().map(|time| Some(sleep(&*ring, ms(*time)))).collect();
+        let mut sleeps: Vec<_> = times.iter().map(|time| Some(Box::pin(sleep(&*ring, ms(*time))))).collect();
         block_on(
             &ring,
             std::future::poll_fn(|cx| {
@@ -93,12 +94,12 @@ fn the_kernel_is_told_seldom_and_a_ring_without_timers_sleeps_quietly() -> Test 
     let ring = Scheduler::build(&GkRingBuilder::new(), Rounds::default())?;
     let handle: &Handle = &ring;
     // Taken back before they are due, as most limits are.
-    let mut keeps = sleep(handle, ms(20));
+    let mut keeps = Box::pin(sleep(handle, ms(20)));
     assert!(poll_once(&mut keeps).is_pending());
     ring.park_timeout(ms(1))?;
     assert_eq!(ring.backlog().entries, 0);
     for _ in 0..1000 {
-        assert!(poll_once(&mut sleep(handle, ms(500))).is_pending());
+        assert!(poll_once(&mut Box::pin(sleep(handle, ms(500)))).is_pending());
         ring.submit()?;
         assert_eq!(ring.backlog().entries, 0, "nothing to tell");
     }
@@ -123,7 +124,7 @@ fn a_ring_that_never_sleeps_has_timers_too() -> Test {
         // Before the kernel was told of them, and after.
         for park_first in [false, true] {
             let ring = Scheduler::build(&GkRingBuilder::new().task_run(task_run), ())?;
-            let mut sleep = sleep(&*ring, ms(10));
+            let mut sleep = Box::pin(sleep(&*ring, ms(10)));
             assert!(poll_once(&mut sleep).is_pending());
             if park_first {
                 ring.park_timeout(ms(1))?;
@@ -142,7 +143,7 @@ fn a_ring_that_never_sleeps_has_timers_too() -> Test {
 fn timers_go_on_when_that_of_the_kernel_is_ended() -> Test {
     let ring = Scheduler::new(8)?;
     for time in [5, 30] {
-        let mut sleep = sleep(&*ring, ms(time));
+        let mut sleep = Box::pin(sleep(&*ring, ms(time)));
         assert!(poll_once(&mut sleep).is_pending());
         ring.park_timeout(ms(1))?;
         // Somebody cancels everything on the ring.
@@ -163,23 +164,23 @@ fn a_timer_that_moves_keeps_its_task() -> Test {
         for (first, second) in [(500, 10), (10, 40)] {
             let flag = Arc::new(Flag::default());
             let waker = Waker::from(flag.clone());
-            let (start, mut sleep) = (Instant::now(), sleep(&**ring, ms(first)));
+            let (start, mut sleep) = (Instant::now(), Box::pin(sleep(&**ring, ms(first))));
             assert!(pin!(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
             // The kernel knows of the first.
             ring.park_timeout(ms(1))?;
-            sleep.reset(Deadline::At(start + ms(second)));
+            sleep.as_mut().reset(Deadline::At(start + ms(second)));
             while !flag.0.load(std::sync::atomic::Ordering::SeqCst) {
                 assert!(start.elapsed() < ms(400));
                 ring.park_timeout(ms(400))?;
             }
             assert!(start.elapsed() >= ms(second));
             // Woken, and moved again before it was polled.
-            sleep.reset(Deadline::after(ms(5)));
+            sleep.as_mut().reset(Deadline::after(ms(5)));
             assert!(poll_once(&mut sleep).is_pending());
             block_on(ring, &mut sleep)?;
             // Ended, and used again.
             let again = Instant::now();
-            sleep.reset(again + ms(5));
+            sleep.as_mut().reset(again + ms(5));
             block_on(ring, &mut sleep)?;
             assert!(again.elapsed() >= ms(5));
         }
@@ -193,7 +194,7 @@ fn a_ring_that_goes_wakes_those_that_sleep_and_says_so() -> Test {
     let handle = (*ring).clone();
     let (flag, start) = (Arc::new(Flag::default()), Instant::now());
     let waker = Waker::from(flag.clone());
-    let mut sleeps = [ms(3), ms(3_600_000), Duration::MAX].map(|time| sleep(&handle, time));
+    let mut sleeps = [ms(3), ms(3_600_000), Duration::MAX].map(|time| Box::pin(sleep(&handle, time)));
     for sleep in &mut sleeps {
         assert!(pin!(sleep).poll(&mut Context::from_waker(&waker)).is_pending());
     }
@@ -207,8 +208,8 @@ fn a_ring_that_goes_wakes_those_that_sleep_and_says_so() -> Test {
         Poll::Pending => panic!("nobody would wake it"),
     });
     assert_eq!(ended, [None, Some(ErrorKind::NotConnected), Some(ErrorKind::NotConnected)], "the first was over");
-    sleeps[1].reset(Deadline::after(ms(1)));
-    let Poll::Ready(result) = poll_once(&mut sleep(&handle, ms(50))) else { panic!("nobody would wake it") };
+    sleeps[1].as_mut().reset(Deadline::after(ms(1)));
+    let Poll::Ready(result) = poll_once(&mut Box::pin(sleep(&handle, ms(50)))) else { panic!("nobody would wake it") };
     assert_eq!(kind(result), Some(ErrorKind::NotConnected));
     Ok(())
 }
@@ -227,7 +228,7 @@ impl Nosy {
             && LOOKS.get() < 100
         {
             LOOKS.set(LOOKS.get() + 1);
-            assert!(poll_once(&mut sleep(&**ring, ms(1))).is_pending());
+            assert!(poll_once(&mut Box::pin(sleep(&**ring, ms(1)))).is_pending());
             let _ = ring.park_timeout(Duration::from_micros(10));
         }
     }
@@ -249,8 +250,8 @@ impl Drop for Nosy {
 fn the_code_of_a_task_may_use_the_timers() -> Test {
     let ring = Rc::new(Scheduler::new(8)?);
     RING.set(Some(ring.clone()));
-    let mut sleeps: Vec<_> = (0..4).map(|time| sleep(&**ring, ms(60 + time))).collect();
-    let nosy = |sleep: &mut Sleep<Handle>| pin!(sleep).poll(&mut Context::from_waker(&Waker::from(Arc::new(Nosy)))).is_pending();
+    let mut sleeps: Vec<_> = (0..4).map(|time| Box::pin(sleep(&**ring, ms(60 + time)))).collect();
+    let nosy = |sleep: &mut Pin<Box<Sleep<Handle>>>| pin!(sleep).poll(&mut Context::from_waker(&Waker::from(Arc::new(Nosy)))).is_pending();
     for sleep in &mut sleeps {
         // The second waker takes the place of the first.
         assert!(nosy(sleep) && nosy(sleep));
@@ -266,7 +267,7 @@ fn the_code_of_a_task_may_use_the_timers() -> Test {
     // Registered for a time that is over: let go at once.
     let past = Instant::now();
     ring.park_timeout(ms(2))?;
-    let _ = nosy(&mut sleep_until(&**ring, past));
+    let _ = nosy(&mut Box::pin(sleep_until(&**ring, past)));
     RING.set(None);
     Ok(())
 }
@@ -275,7 +276,7 @@ fn the_code_of_a_task_may_use_the_timers() -> Test {
 fn a_timer_that_fires_while_the_next_waker_is_made_is_over() -> Test {
     let ring = Rc::new(Scheduler::new(8)?);
     RING.set(Some(ring.clone()));
-    let mut sleep = sleep(&**ring, ms(3));
+    let mut sleep = Box::pin(sleep(&**ring, ms(3)));
     assert!(poll_once(&mut sleep).is_pending());
     let waker = on_clone(|| {
         std::thread::sleep(ms(6));
@@ -298,7 +299,7 @@ fn a_busy_thread_finds_at_most_one_completion_of_the_timer() -> Test {
         let readable = opcode::PollAdd::new(Fd(reader.as_raw_fd()), libc::POLLIN as u32).multi(true).build();
         // SAFETY: it points to nothing, and the pipe is open until the ring is gone.
         unsafe { ring.start_entries([readable], Ends::Each, log.clone()) }?;
-        let mut sleep = sleep(&*ring, ms(4));
+        let mut sleep = Box::pin(sleep(&*ring, ms(4)));
         assert!(poll_once(&mut sleep).is_pending());
         // The time that the kernel is told is what goes off again and again.
         ring.park_timeout(Duration::from_micros(200))?;
@@ -322,7 +323,7 @@ fn the_timer_of_the_kernel_is_not_set_for_a_moment() -> Test {
     // To limit the sleep is cheaper. The ticks are long, so that each time is a moment.
     let settings = GkRingBuilder::new().timer_tick(ms(40));
     let ring = Scheduler::build(&settings, Rounds::default())?;
-    let mut sleep = sleep(&*ring, ms(1));
+    let mut sleep = Box::pin(sleep(&*ring, ms(1)));
     assert!(poll_once(&mut sleep).is_pending());
     ring.park_timeout(Duration::from_micros(100))?;
     std::thread::sleep(ms(50));
@@ -341,19 +342,49 @@ impl Wake for Panics {
 }
 
 #[test]
-fn a_panic_in_a_waker_leaves_the_others_for_the_next_call() -> Test {
+fn a_panic_in_a_waker_goes_on_once_the_others_are_woken() -> Test {
     let ring = Scheduler::new(8)?;
     let flag = Arc::new(Flag::default());
     let wakers = [Waker::from(Arc::new(Panics)), Waker::from(flag.clone())];
-    let mut sleeps = [ms(2), ms(2)].map(|time| sleep(&*ring, time));
+    let mut sleeps = [ms(2), ms(2)].map(|time| Box::pin(sleep(&*ring, time)));
     for (sleep, waker) in sleeps.iter_mut().zip(&wakers) {
         assert!(pin!(sleep).poll(&mut Context::from_waker(waker)).is_pending());
     }
     std::thread::sleep(ms(4));
     assert!(catch_unwind(AssertUnwindSafe(|| ring.park())).is_err());
+    assert!(flag.0.load(std::sync::atomic::Ordering::SeqCst), "the other one was not woken");
+    // And the ring keeps time as before.
     let start = Instant::now();
-    ring.park()?;
-    assert!(flag.0.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < ms(500), "it did not sleep over it");
+    block_on(&ring, sleep(&*ring, ms(5)))?;
+    assert!((ms(5)..ms(500)).contains(&start.elapsed()), "{:?}", start.elapsed());
+    Ok(())
+}
+
+#[test]
+fn of_several_panics_the_first_goes_on_as_it_was() -> Test {
+    let ring = Scheduler::new(8)?;
+    let mut sleeps = [ms(2), ms(2)].map(|time| Box::pin(sleep(&*ring, time)));
+    let panics = Waker::from(Arc::new(Panics));
+    for sleep in &mut sleeps {
+        assert!(sleep.as_mut().poll(&mut Context::from_waker(&panics)).is_pending());
+    }
+    std::thread::sleep(ms(4));
+    let Err(panic) = catch_unwind(AssertUnwindSafe(|| ring.park())) else { panic!("both are due") };
+    assert!(panic.is::<()>(), "not what the waker panicked with");
+    Ok(())
+}
+
+#[test]
+fn a_reset_to_a_time_that_has_passed_wakes_within_the_call() -> Test {
+    // Taken before the wheel was made: it is past it, however long ago it was driven.
+    let start = Instant::now();
+    let ring = Scheduler::new(8)?;
+    let flag = Arc::new(Flag::default());
+    let mut sleep = Box::pin(sleep(&*ring, ms(3_600_000)));
+    assert!(sleep.as_mut().poll(&mut Context::from_waker(&Waker::from(flag.clone()))).is_pending());
+    sleep.as_mut().reset(start);
+    assert!(flag.0.load(std::sync::atomic::Ordering::SeqCst), "whoever resets has to expect it");
+    assert!(poll_once(&mut sleep).is_ready());
     Ok(())
 }
 
@@ -361,7 +392,7 @@ fn a_panic_in_a_waker_leaves_the_others_for_the_next_call() -> Test {
 fn a_timer_that_goes_off_before_the_sleep_ends_it() -> Test {
     // The sleep asks for more than the one completion that the kernel's timer is, and that was there before it began.
     let ring = Scheduler::build(&GkRingBuilder::new().wait(Wait { completions: 5, at_most: Duration::ZERO }), ())?;
-    let (start, mut sleep) = (Instant::now(), sleep(&*ring, ms(200)));
+    let (start, mut sleep) = (Instant::now(), Box::pin(sleep(&*ring, ms(200))));
     assert!(poll_once(&mut sleep).is_pending());
     ring.park_timeout(ms(1))?;
     std::thread::sleep(ms(210));
@@ -407,9 +438,9 @@ fn a_panic_as_the_ring_goes_leaves_no_task_waiting() -> Test {
         let wakers = [Waker::from(first.clone()), Waker::from(Arc::new(Panics)), Waker::from(second.clone())];
         // Those that wait for a time, and those that wait for a slot.
         HANDLE.set(Some(handle.clone()));
-        let mut last = sleep(&handle, ms(3_600_000));
+        let mut last = Box::pin(sleep(&handle, ms(3_600_000)));
         assert!(pin!(&mut last).poll(&mut Context::from_waker(&Waker::from(Arc::new(Starts)))).is_pending());
-        let mut sleeps = [(); 3].map(|()| sleep(&handle, ms(3_600_000)));
+        let mut sleeps = [(); 3].map(|()| Box::pin(sleep(&handle, ms(3_600_000))));
         let mut line = [(); 3].map(|()| ring.start(Nop));
         for ((sleep, nop), waker) in sleeps.iter_mut().zip(&mut line).zip(&wakers) {
             let context = &mut Context::from_waker(waker);
@@ -435,7 +466,7 @@ fn a_panic_as_the_ring_goes_leaves_no_task_waiting() -> Test {
 #[test]
 fn the_timers_of_a_closed_ring_keep_no_task() -> Test {
     let ring = Scheduler::new(8)?;
-    let (flag, mut sleep) = (Arc::new(Flag::default()), sleep(&*ring, ms(3_600_000)));
+    let (flag, mut sleep) = (Arc::new(Flag::default()), Box::pin(sleep(&*ring, ms(3_600_000))));
     let waker = Waker::from(flag.clone());
     assert!(pin!(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
     drop(ring);

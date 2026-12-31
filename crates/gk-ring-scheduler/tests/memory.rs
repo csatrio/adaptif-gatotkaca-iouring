@@ -355,13 +355,13 @@ fn timers_and_time_limits_that_are_given_up_leave_nothing() -> Test {
         let handle: &Handle = &ring;
         let grown = growth(|round| {
             let mut sleeps: Vec<_> =
-                (0..8).map(|which| sleep(handle, Duration::from_millis(1 + (which + round as u64) % 3 * 500))).collect();
+                (0..8).map(|which| Box::pin(sleep(handle, Duration::from_millis(1 + (which + round as u64) % 3 * 500)))).collect();
             for (which, sleep) in sleeps.iter_mut().enumerate() {
                 if which % 4 != 0 {
                     assert!(poll_once(sleep).is_pending());
                 }
                 if which % 3 == 0 {
-                    sleep.reset(Instant::now() + Duration::from_millis(which as u64 * 700));
+                    sleep.as_mut().reset(Instant::now() + Duration::from_millis(which as u64 * 700));
                 }
             }
             if round % 2 == 0 {

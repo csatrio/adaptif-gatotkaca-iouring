@@ -1,28 +1,32 @@
-//! The timers that a thread of their own keeps.
+//! The timers that a thread of their own keeps: a shared wheel of the crate `adaptif-gatotkaca-timers`, whose lock is the only one.
 
 use std::{
-    fmt, io,
-    panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Mutex, MutexGuard, PoisonError},
-    task::{Poll, Waker},
+    fmt,
+    future::Future,
+    io,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    task::{Context, Poll, Wake, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use gk_ring_contracts::{
-    builder::GkRingBuilder,
-    errors::RingError,
-    timer::{Deadline, Timer, Timers},
+use adaptif_gatotkaca_timers::{
+    Timer, TimerHandle, TimerWheel,
+    contracts::{Deadline, TimerDrive, TimerError, TimerFuture, Timers},
 };
+use gk_ring_contracts::builder::GkRingBuilder;
 use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
-use gk_timer_wheel::{Check, Key, NEVER, Ticks, Wheel};
 
 use crate::poller::Poller;
 
 /// Timers for tasks on every thread, for a deadline that holds for several rings. It has a thread that does nothing else.
 ///
 /// It is made once and handed to every thread that needs it: a clone is another handle of the same timers. There is none that everybody finds by
-/// itself. The thread ends when the last handle is gone; each future that waits has one.
+/// itself. The thread ends when the last handle is gone; each timer is one.
 ///
 /// A task is woken from the thread of the timers. So its waker has to work from there, and to wake a ring that sleeps: with a message
 /// to it (`InboxAddress` of `gk-ring-core`), say.
@@ -32,119 +36,36 @@ pub struct GlobalTimer(GkRingArc<Owner>);
 gk_ring_arc_struct! {
     /// What the handles share: gone with the last of them.
     struct Owner {
-        shared: GkRingArc<Shared>,
+        wheel: TimerHandle,
+        signal: Arc<Signal>,
     }
 }
 
-gk_ring_arc_struct! {
-    /// What they share with the thread.
-    struct Shared {
-        state: Mutex<State>,
-        poller: Poller,
-        ticks: Ticks,
-    }
-}
-
-struct State {
-    wheel: Wheel,
-    /// The thread looks at the wheel by itself at this tick, or before. 0 while it is awake: it looks before it sleeps.
-    looks_at: u64,
+/// What ends the sleep of the thread. It is the waker of who drives the wheel.
+struct Signal {
+    poller: Poller,
     /// The last handle is gone.
-    ended: bool,
+    ended: AtomicBool,
 }
 
-// Cloning, waking and dropping a waker is code of an executor, which can use these timers: done while the state is not locked.
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // UNWRAP: does not panic. If a thread did with the lock, the state is as good as before.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.poller.notify();
     }
+}
 
-    /// The timers changed so that something happens at `when`. Lets go of the lock.
-    fn sooner(&self, mut state: MutexGuard<'_, State>, when: u64) {
-        let wake = when < state.looks_at;
-        if wake {
-            // Who comes with a later one until the thread is awake needs not wake it again.
-            state.looks_at = when;
-        }
-        drop(state);
-        if wake {
-            self.poller.notify();
-        }
-    }
-
-    fn tick(&self, end: Deadline) -> u64 {
-        match end {
-            Deadline::At(time) => self.ticks.at_or_after(time),
-            Deadline::Never => NEVER,
-        }
-    }
-
-    fn register(&self, end: Deadline, waker: &Waker) -> Timer {
-        let when = self.tick(end);
-        if when <= self.ticks.now() {
-            return Timer::Over;
-        }
-        let waker = waker.clone();
-        let mut state = self.lock();
-        let key = state.wheel.insert(when, waker);
-        self.sooner(state, when);
-        Timer::Number(key.into_bits())
-    }
-
-    /// Whether a registered timer is over. It is taken out then.
-    fn is_over(&self, number: u64, waker: &Waker) -> bool {
-        let key = Key::from_bits(number);
-        let check = self.lock().wheel.check(&key, waker);
-        match check {
-            Check::Waits => return false,
-            Check::NeedsWaker => {
-                let new = waker.clone();
-                let mut state = self.lock();
-                let old = state.wheel.set_waker(&key, new);
-                // The time can have come since.
-                let over = state.wheel.check(&key, waker) == Check::Fired;
-                drop(state);
-                drop(old);
-                if !over {
-                    return false;
-                }
-            }
-            Check::Fired => {}
-        }
-        self.forget(key);
-        true
-    }
-
-    fn forget(&self, key: Key) {
-        let waker = self.lock().wheel.remove(key);
-        drop(waker);
-    }
-
-    /// What the thread does, until the last handle is gone.
-    fn run(&self) {
-        let mut due = Vec::new();
-        loop {
-            let mut state = self.lock();
-            if state.ended {
-                return;
-            }
-            let now = self.ticks.now();
-            while let Some(waker) = state.wheel.advance(now) {
-                due.push(waker);
-            }
-            let next = state.wheel.next();
-            state.looks_at = if due.is_empty() { next } else { 0 };
-            drop(state);
-            if due.is_empty() {
-                // An error is not to be expected: the same call worked when the poller was made. Then it looks again.
-                let _ = self.poller.wait(first_step(self.ticks.until(next)));
-            }
-            for waker in due.drain(..) {
-                // Each is of another task, and the thread is for all: a panic in one must not end it. The hook has reported it.
-                let _ = catch_unwind(AssertUnwindSafe(|| waker.wake()));
-            }
-        }
+/// What the thread does, until the last handle is gone. It owns the wheel: if it ends in any other way, who waits is told.
+fn run(wheel: TimerWheel, signal: Arc<Signal>) {
+    let waker = Waker::from(signal.clone());
+    while !signal.ended.load(SeqCst) {
+        let next = match wheel.poll_timers(Instant::now(), &waker) {
+            Ok(next) => next,
+            // Wakers panicked, each of another task, and the thread is for all: it goes on. The hook has reported them.
+            Err(_) => wheel.next_wake(),
+        };
+        let left = next.map_or(Duration::MAX, |next| next.saturating_duration_since(Instant::now()));
+        // An error is not to be expected: the same call worked when the poller was made. Then it looks again.
+        let _ = signal.poller.wait(first_step(left));
     }
 }
 
@@ -158,8 +79,8 @@ fn first_step(left: Duration) -> Duration {
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        self.shared.lock().ended = true;
-        self.shared.poller.notify();
+        self.signal.ended.store(true, SeqCst);
+        self.signal.poller.notify();
     }
 }
 
@@ -171,50 +92,81 @@ impl GlobalTimer {
 
     /// Start the thread. Of the settings it takes [`timer_tick`](GkRingBuilder#structfield.timer_tick).
     pub fn build(settings: &GkRingBuilder) -> io::Result<Self> {
-        let ticks = Ticks::new(settings.timer_tick);
-        let state = Mutex::new(State { wheel: Wheel::new(ticks.now()), looks_at: 0, ended: false });
-        let shared = gk_ring_arc!(Shared { state, poller: Poller::new()?, ticks });
-        let thread = shared.clone();
-        thread::Builder::new().name("gk-timer".into()).spawn(move || thread.run())?;
-        Ok(Self(gk_ring_arc!(Owner { shared })))
+        let wheel = TimerWheel::with_tick(Instant::now(), settings.timer_tick);
+        let handle = wheel.handle();
+        let signal = Arc::new(Signal { poller: Poller::new()?, ended: AtomicBool::new(false) });
+        let thread = signal.clone();
+        thread::Builder::new().name("gk-timer".into()).spawn(move || run(wheel, thread))?;
+        Ok(Self(gk_ring_arc!(Owner { wheel: handle, signal })))
     }
 }
 
 impl Timers for GlobalTimer {
-    fn poll_timer(&self, timer: &mut Timer, end: Deadline, waker: &Waker) -> Poll<Result<(), RingError>> {
-        let shared = &self.0.shared;
-        match *timer {
-            Timer::New => *timer = shared.register(end, waker),
-            Timer::Number(number) if shared.is_over(number, waker) => *timer = Timer::Over,
-            Timer::Number(_) | Timer::Over => {}
-        }
-        if *timer == Timer::Over { Poll::Ready(Ok(())) } else { Poll::Pending }
+    type Timer = GlobalTimerFuture;
+
+    fn timer(&self, end: Deadline) -> GlobalTimerFuture {
+        GlobalTimerFuture { timer: self.0.wheel.timer(end), timers: self.clone() }
+    }
+}
+
+/// One timer of a [`GlobalTimer`], which it keeps running. It has to be pinned: the wheel links it where it is.
+///
+/// Its output is an error of the kind [`TimerError::Stopped`] only if the thread of the timers is gone.
+#[must_use = "it waits only while it is polled"]
+pub struct GlobalTimerFuture {
+    // In this order: the timer leaves the wheel before its handle of the timers goes.
+    timer: Timer<TimerHandle>,
+    /// The handle that keeps the thread.
+    #[allow(dead_code, reason = "held for what its drop does")]
+    timers: GlobalTimer,
+}
+
+impl GlobalTimerFuture {
+    fn timer(self: Pin<&mut Self>) -> Pin<&mut Timer<TimerHandle>> {
+        // SAFETY: nothing moves the timer out: there is no `Drop` of this type, and it is `Unpin` only if the timer is.
+        unsafe { self.map_unchecked_mut(|this| &mut this.timer) }
+    }
+}
+
+impl Future for GlobalTimerFuture {
+    type Output = Result<(), TimerError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.timer().poll(cx)
+    }
+}
+
+impl TimerFuture for GlobalTimerFuture {
+    fn reset(self: Pin<&mut Self>, end: Deadline) {
+        self.timer().reset(end);
     }
 
-    fn move_timer(&self, timer: &mut Timer, end: Deadline) {
-        let shared = &self.0.shared;
-        if let Timer::Number(number) = *timer {
-            let (when, key) = (shared.tick(end), Key::from_bits(number));
-            let mut state = shared.lock();
-            if state.wheel.reset(&key, when) {
-                return shared.sooner(state, when);
-            }
-            drop(state);
-            shared.forget(key);
-        }
-        *timer = Timer::New;
+    fn disarm(self: Pin<&mut Self>) {
+        self.timer().disarm();
     }
 
-    fn drop_timer(&self, timer: Timer) {
-        if let Timer::Number(number) = timer {
-            self.0.shared.forget(Key::from_bits(number));
-        }
+    fn deadline(&self) -> Deadline {
+        self.timer.deadline()
+    }
+
+    fn is_armed(&self) -> bool {
+        self.timer.is_armed()
+    }
+
+    fn is_elapsed(&self) -> bool {
+        self.timer.is_elapsed()
     }
 }
 
 impl fmt::Debug for GlobalTimer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GlobalTimer").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for GlobalTimerFuture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GlobalTimerFuture").field("timer", &self.timer).finish_non_exhaustive()
     }
 }
 

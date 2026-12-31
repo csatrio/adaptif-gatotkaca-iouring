@@ -45,6 +45,7 @@ mod line;
 mod timers;
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::VecDeque,
     fmt, io,
@@ -61,7 +62,6 @@ pub use extension::{Entered, Extension, Round};
 pub use gk_ring_contracts::builder::{GkRingBuilder, IoPoll, SqPoll, TaskRun};
 use gk_ring_contracts::{
     errors::RingError,
-    timer::Timers,
     work::{Idle, Missed, Place, Reaped, Steps, Wait, Work, WorkQueue},
 };
 use gk_ring_core::ring::{Handle, Ring};
@@ -142,8 +142,8 @@ impl<X: Extension> WorkQueue for Pending<X> {
         self.offers.withdraw(place);
     }
 
-    fn timers(&self) -> &dyn Timers {
-        &*self.timers
+    fn timers(&self) -> &dyn Any {
+        self.timers.handle()
     }
 
     fn has_line(&self) -> bool {
@@ -524,9 +524,8 @@ impl<X: Extension> Drop for Farewell<'_, X> {
         for _ in 0..pending.line.len() {
             keep(catch_unwind(AssertUnwindSafe(|| pending.line.wake(1))));
         }
-        for waker in pending.timers.close() {
-            keep(catch_unwind(AssertUnwindSafe(|| waker.wake())));
-        }
+        // It wakes all, also behind one that panics, and what that panicked with is handed on as the others are.
+        keep(catch_unwind(AssertUnwindSafe(|| pending.timers.close())));
         // The first is the one that would have come without the others.
         if let Some(first) = panics.into_iter().next()
             && !std::thread::panicking()

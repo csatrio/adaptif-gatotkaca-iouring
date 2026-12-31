@@ -18,8 +18,8 @@ gk-ring-scheduler = { version = "0.1.0", path = "crates/gk-ring-scheduler" }
 gk-ring-streams = { version = "0.1.0", path = "crates/gk-ring-streams", default-features = false }
 gk-ring-timers = { version = "0.1.0", path = "crates/gk-ring-timers" }
 gk-ring-utils = { version = "0.1.0", path = "crates/gk-ring-utils" }
-gk-timer-wheel = { version = "0.1.0", path = "crates/gk-timer-wheel" }
 # A minimum each, the oldest with which everything builds and the tests pass, and nothing newer is shut out (docs/QA.md Q57).
+adaptif-gatotkaca-timers = ">=0.1.0"
 bytes = ">=1.9"
 io-uring = ">=0.7.17"
 # Stable versions only, which are those of 0.2: 1.0 is an alpha, with which this does not build.

@@ -11,6 +11,7 @@ repository.workspace = true
 exclude = ["AGENTS.md", "CLAUDE.md"]
 
 [dependencies]
+adaptif-gatotkaca-timers.workspace = true
 gk-ring-contracts.workspace = true
 io-uring.workspace = true
 libc.workspace = true

@@ -35,6 +35,10 @@
 //! ```
 //!
 //! No timer is early. Each is late by up to a tick, the setting `timer_tick`, and by as long as the thread that has to notice it is busy.
+//!
+//! The timers are those of the crate [`adaptif-gatotkaca-timers`](adaptif_gatotkaca_timers), and so are the traits: whatever implements its
+//! [`Timers`] can be waited on here, also a wheel of that crate that you drive yourself. A timer lives inside of its future, so a [`Sleep`]
+//! has to be pinned, with `std::pin::pin!` or `Box::pin`.
 
 mod global;
 mod poller;
@@ -46,23 +50,25 @@ use std::{
     time::Duration,
 };
 
-pub use gk_ring_contracts::timer::{Deadline, Timers};
-use gk_ring_contracts::{errors::RingError, timer::Timer};
+/// The crate of the timers, in the version of these.
+pub use adaptif_gatotkaca_timers;
+pub use adaptif_gatotkaca_timers::contracts::{Deadline, TimerError, TimerFuture, Timers};
+use gk_ring_contracts::errors::RingError;
 
-pub use self::global::GlobalTimer;
+pub use self::global::{GlobalTimer, GlobalTimerFuture};
 
 /// Wait for `time`, from now on: `Duration::MAX` is for ever.
-pub fn sleep<T: Timers + Clone>(timers: &T, time: Duration) -> Sleep<T> {
+pub fn sleep<T: Timers>(timers: &T, time: Duration) -> Sleep<T> {
     sleep_until(timers, Deadline::after(time))
 }
 
 /// Wait until `end`, a [`Deadline`] or an `Instant`.
-pub fn sleep_until<T: Timers + Clone>(timers: &T, end: impl Into<Deadline>) -> Sleep<T> {
-    Sleep { timers: timers.clone(), timer: Timer::New, end: end.into() }
+pub fn sleep_until<T: Timers>(timers: &T, end: impl Into<Deadline>) -> Sleep<T> {
+    Sleep { timer: timers.timer(end.into()) }
 }
 
 /// Run `future`, but not for longer than `limit`, from now on. See [`timeout_at`].
-pub fn timeout<T: Timers + Clone, F: Future>(timers: &T, limit: Duration, future: F) -> Timeout<T, F> {
+pub fn timeout<T: Timers, F: Future>(timers: &T, limit: Duration, future: F) -> Timeout<T, F> {
     timeout_at(timers, Deadline::after(limit), future)
 }
 
@@ -70,57 +76,51 @@ pub fn timeout<T: Timers + Clone, F: Future>(timers: &T, limit: Duration, future
 ///
 /// So what it was doing is lost: of an operation of a ring that is the buffer, and what was received or accepted just then. A socket of
 /// `gk_ring_streams::net` has `set_read_timeout` and `set_write_timeout`, which lose nothing.
-pub fn timeout_at<T: Timers + Clone, F: Future>(timers: &T, end: impl Into<Deadline>, future: F) -> Timeout<T, F> {
+pub fn timeout_at<T: Timers, F: Future>(timers: &T, end: impl Into<Deadline>, future: F) -> Timeout<T, F> {
     Timeout { sleep: sleep_until(timers, end), future }
 }
 
-/// Ends when its time has come. Its timer is registered when it is first polled, and taken back when it is dropped.
+/// Ends when its time has come. Its timer is in the wheel from when it is first polled until it is dropped, and lies in this future: nothing
+/// is allocated, and it has to be pinned.
 ///
 /// The result is an error if nobody drives the timers: `Unsupported` if a ring has none, and `NotConnected` once it is closed. With a
 /// [`GlobalTimer`] there is none.
 #[must_use = "it waits only while it is polled"]
 pub struct Sleep<T: Timers> {
-    timers: T,
-    timer: Timer,
-    end: Deadline,
+    timer: T::Timer,
 }
 
 impl<T: Timers> Sleep<T> {
+    fn timer(self: Pin<&mut Self>) -> Pin<&mut T::Timer> {
+        // SAFETY: nothing moves the timer out: there is no `Drop` of this type, and it is `Unpin` only if the timer is.
+        unsafe { self.map_unchecked_mut(|this| &mut this.timer) }
+    }
+
     /// Until when it waits.
     pub fn deadline(&self) -> Deadline {
-        self.end
+        self.timer.deadline()
     }
 
     /// Wait until `end` instead. To a later time this costs next to nothing: the way to have a limit that begins anew each time something
     /// happens.
     ///
     /// If it was polled and waits, its task is woken at the new time. Otherwise, also if it ended before, it has to be polled for that.
-    pub fn reset(&mut self, end: impl Into<Deadline>) {
-        self.end = end.into();
-        self.timers.move_timer(&mut self.timer, self.end);
+    pub fn reset(self: Pin<&mut Self>, end: impl Into<Deadline>) {
+        self.timer().reset(end.into());
     }
 }
 
-impl<T: Timers + Unpin> Future for Sleep<T> {
+impl<T: Timers> Future for Sleep<T> {
     type Output = io::Result<()>;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let Self { timers, timer, end } = &mut *self;
-        timers.poll_timer(timer, *end, cx.waker()).map_err(io::Error::from)
-    }
-}
-
-impl<T: Timers> Drop for Sleep<T> {
-    fn drop(&mut self) {
-        if let timer @ Timer::Number(_) = std::mem::take(&mut self.timer) {
-            self.timers.drop_timer(timer);
-        }
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.timer().poll(cx).map_err(io::Error::from)
     }
 }
 
 impl<T: Timers> fmt::Debug for Sleep<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sleep").field("deadline", &self.end).finish_non_exhaustive()
+        f.debug_struct("Sleep").field("deadline", &self.deadline()).finish_non_exhaustive()
     }
 }
 
@@ -131,26 +131,26 @@ pub struct Timeout<T: Timers, F> {
     future: F,
 }
 
-impl<T: Timers + Unpin, F: Future> Future for Timeout<T, F> {
+impl<T: Timers, F: Future> Future for Timeout<T, F> {
     type Output = io::Result<F::Output>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: `future` is not moved: it is pinned again at once, and dropped where it is. `sleep` can move.
+        // SAFETY: neither field is moved: each is pinned again at once, and dropped where it is, as there is no `Drop` of this type.
         let (sleep, future) = unsafe {
             let this = self.get_unchecked_mut();
-            (&mut this.sleep, Pin::new_unchecked(&mut this.future))
+            (Pin::new_unchecked(&mut this.sleep), Pin::new_unchecked(&mut this.future))
         };
         // The future first: what is done counts, also if the time is over as well.
         if let Poll::Ready(output) = future.poll(cx) {
             return Poll::Ready(Ok(output));
         }
-        ready!(Pin::new(sleep).poll(cx))?;
+        ready!(sleep.poll(cx))?;
         Poll::Ready(Err(RingError::TimedOut.into()))
     }
 }
 
 impl<T: Timers, F> fmt::Debug for Timeout<T, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Timeout").field("deadline", &self.sleep.end).finish_non_exhaustive()
+        f.debug_struct("Timeout").field("deadline", &self.sleep.deadline()).finish_non_exhaustive()
     }
 }

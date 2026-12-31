@@ -114,7 +114,7 @@ unsafe impl Operation for Accept {
 }
 
 enum Any {
-    Sleep(Sleep<Handle>),
+    Sleep(Pin<Box<Sleep<Handle>>>),
     Accept(Op<Accept>),
     Close(Op<Close>),
     Read(Op<Read<SharedFd, Quarantined>>, u8),
@@ -348,7 +348,7 @@ impl World {
 
     fn sleep(self: &Rc<Self>) {
         let task = Task {
-            op: Any::Sleep(sleep(&self.ring, self.time())),
+            op: Any::Sleep(Box::pin(sleep(&self.ring, self.time()))),
             flag: Arc::new(Flag(AtomicBool::new(true))),
             nosy: self.dice.roll(2) == 0,
         };
@@ -358,10 +358,12 @@ impl World {
     /// Move a timer, which can have been polled or not. Who waits for it is not told.
     fn move_one(&self) {
         let end = Deadline::after(self.time());
-        let index = self.dice.roll(self.tasks.borrow().len().max(1));
-        if let Some(Task { op: Any::Sleep(sleep), .. }) = self.tasks.borrow_mut().get_mut(index) {
-            sleep.reset(end);
+        // Taken out: to a time that has passed, `reset` wakes within the call, and the waker uses the list.
+        let Some(mut task) = self.take_task() else { return };
+        if let Any::Sleep(sleep) = &mut task.op {
+            sleep.as_mut().reset(end);
         }
+        self.tasks.borrow_mut().push(task);
     }
 
     fn start(self: &Rc<Self>) {

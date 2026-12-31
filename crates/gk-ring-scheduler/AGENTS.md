@@ -1,7 +1,7 @@
 # AGENTS.md: `gk-ring-scheduler`
 
 Scope: `crates/gk-ring-scheduler/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 to Q39, Q46 and Q51.
+Decisions: `docs/QA.md` Q19, Q21, Q25, Q26, Q31, Q32, Q34, Q36 to Q39, Q46, Q51 and Q62.
 
 ## What the crate is
 All that decides about time and order for a ring of `gk-ring-core`: when to enter the kernel, whether to try again, how to make
@@ -9,7 +9,7 @@ room in a full queue, how long to sleep, when what completions leave to do is do
 code at fixed points of it. It is no executor: it wakes tasks and never polls one.
 
 ## Dependencies
-`gk-ring-contracts`, `gk-ring-core` without its features, and `gk-timer-wheel`. `gk-ring-core` never depends on this crate.
+`gk-ring-contracts`, `gk-ring-core` without its features, and `adaptif-gatotkaca-timers`. `gk-ring-core` never depends on this crate.
 
 ## Invariants
 - A completion is taken off the ring, or work out of the queue, before the work runs, and nothing is borrowed meanwhile: the work may
@@ -32,7 +32,9 @@ code at fixed points of it. It is no executor: it wakes tasks and never polls on
 - The next timer ends every sleep of `park`: the kernel was told of it (`Told::At`), or the sleep is limited, as it always is with a `Wait` for several completions. Told is what the kernel took, not what is queued: `entered` comes directly behind every enter of `park` and `submit`. `before_sleep` comes behind every
   hook that can register one. Whatever goes wrong with the kernel's timer (refused, ended, changed as it went off) leads to `Told::Nothing` or
   `Told::WentOff`, never to a time that does not hold.
-- `Wakeups::next` is never later than the first timer. It is set only after all that are due were woken, so that a panic leaves the rest due.
+- `Wakeups::next` is never later than the first timer: a timer that is set for before all that the wheel told of sets the flag `Sooner`, and every read
+  of `next` looks at it. The wheel keeps the one waker that `Wakeups::new` gave it, so nothing else may call `poll_timers`.
+- A panic of a waker of a timer goes on as the task raised it (`go_on`), not as `TimerPanics`.
 - The fields of `Scheduler` are dropped in order: the ring closes before the extension goes, also after a panic. Memory
   registered with the kernel can so live in the extension. If the ring closed with something in flight, the extension is leaked
   (`Closing`), also after a panic.

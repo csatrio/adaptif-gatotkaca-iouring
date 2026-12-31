@@ -1,23 +1,27 @@
-//! The timers of the ring, in a wheel.
+//! The timers of the ring, in a wheel of the crate `adaptif-gatotkaca-timers`: one of a single thread, which takes no lock.
 //!
 //! What is to happen next has to end the sleep of the ring. For that a timer of the kernel lies in a slot that is kept for it (`Alarm`): it is
 //! set only when the ring is about to sleep, and only if it would come too late, so that many timers that come and go cost one entry now and
 //! then. Without that slot, and when it is a matter of less than a tick, the sleep itself is limited.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
+    panic::resume_unwind,
     rc::Rc,
-    task::{Poll, Waker},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    task::{Wake, Waker},
+    time::{Duration, Instant},
 };
 
-use gk_ring_contracts::{
-    completion::{Completion, Completions},
-    errors::RingError,
-    timer::{Deadline, Timer, Timers},
+use adaptif_gatotkaca_timers::{
+    TimerLocalHandle, TimerLocalWheel,
+    contracts::{Deadline, TimerDrive, TimerPanics},
 };
+use gk_ring_contracts::completion::{Completion, Completions};
 use gk_ring_core::{advanced::Alarm, ring::Handle};
-use gk_timer_wheel::{Check, Key, NEVER, Ticks, Wheel};
 
 /// What is done when the time of the next timer has come.
 pub(crate) enum Bell {
@@ -32,25 +36,38 @@ pub(crate) enum Bell {
 enum Told {
     /// Nothing that holds.
     Nothing,
-    /// To go off at this tick, but that is still in the queue: it counts the time that is left from when the kernel takes it.
-    Queued(u64),
+    /// To go off at this time, but that is still in the queue: it counts the time that is left from when the kernel takes it.
+    Queued(Deadline),
     /// The kernel did not take it, so it goes off at a wrong time. Not told again while it can be there, or it would fill the queue.
     Refused,
-    /// To go off at this tick, or not before it has to be told anew: `NEVER`.
-    At(u64),
+    /// To go off at this time, or not before it has to be told anew: `Never`.
+    At(Deadline),
     /// It went off, and does so again after the same time.
     WentOff,
 }
 
+/// The waker of who drives the wheel: it notes that a timer was set that is due before all that the wheel told of.
+#[derive(Default)]
+struct Sooner(AtomicBool);
+
+// The wheel is of one thread, so the flag is only ever seen there. A waker has to be `Send`, hence the atomic.
+impl Wake for Sooner {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Relaxed);
+    }
+}
+
 pub(crate) struct Wakeups {
-    wheel: RefCell<Wheel>,
-    ticks: Ticks,
-    /// Nothing is due before this tick: looked at in every round, where the wheel would show. It can be too early, as taking a timer back
+    wheel: TimerLocalWheel,
+    /// What the ring hands to who waits.
+    handle: TimerLocalHandle,
+    /// How long a tick of the wheel is.
+    tick: Duration,
+    /// Nothing is due before this: looked at in every round, where asking the wheel would show. It can be too early, as taking a timer back
     /// leaves it, and is exact again after each look at the wheel.
-    next: Cell<u64>,
+    next: Cell<Deadline>,
+    sooner: Arc<Sooner>,
     told: Cell<Told>,
-    /// Nobody drives the ring any more.
-    closed: Cell<bool>,
 }
 
 /// The kernel's timer went off, or ended.
@@ -60,12 +77,36 @@ impl Completions for Wakeups {
     }
 }
 
-// Cloning, waking and dropping a waker is code of the executor: done while the wheel is not borrowed.
+/// Go on with the panic of a waker: with what the first one panicked with, as it was, if there were several. The hook has told of each.
+fn go_on(panics: TimerPanics) {
+    if let Some(first) = panics.into_payloads().into_iter().next() {
+        resume_unwind(first);
+    }
+}
+
+/// How long until `end`.
+fn until(end: Deadline) -> Duration {
+    match end {
+        Deadline::At(time) => time.saturating_duration_since(Instant::now()),
+        Deadline::Never => Duration::MAX,
+    }
+}
+
 impl Wakeups {
     pub(crate) fn new(tick: Duration) -> Self {
-        let ticks = Ticks::new(tick);
-        let wheel = RefCell::new(Wheel::new(ticks.now()));
-        Self { wheel, ticks, next: Cell::new(NEVER), told: Cell::new(Told::Nothing), closed: Cell::new(false) }
+        let wheel = TimerLocalWheel::with_tick(Instant::now(), tick);
+        let sooner = Arc::new(Sooner::default());
+        // The wheel keeps the waker from here on: the calls that drive it leave it. An error is a panic of a waker, and there is none yet.
+        if let Err(panics) = wheel.poll_timers(Instant::now(), &Waker::from(sooner.clone())) {
+            panics.resume();
+        }
+        let handle = wheel.handle();
+        Self { wheel, handle, tick, next: Cell::new(Deadline::Never), sooner, told: Cell::new(Told::Nothing) }
+    }
+
+    /// The timers, for who waits on them.
+    pub(crate) fn handle(&self) -> &TimerLocalHandle {
+        &self.handle
     }
 
     /// Take the slot of the ring, if `wanted`. There has to be another one: the ring is for something else.
@@ -80,14 +121,29 @@ impl Wakeups {
         }
     }
 
+    /// When the next timer is due, or before that.
+    #[inline]
+    fn next(&self) -> Deadline {
+        if self.sooner.0.load(Relaxed) {
+            self.look();
+        }
+        self.next.get()
+    }
+
+    /// Ask the wheel.
+    fn look(&self) {
+        self.sooner.0.store(false, Relaxed);
+        self.next.set(self.wheel.next_wake().into());
+    }
+
     /// The ring is about to sleep, until so many `completions` are there: see to it that the next timer ends that. Returns how long the sleep
     /// may last at most.
     #[inline]
     pub(crate) fn before_sleep(&self, bell: &Bell, completions: u32) -> Duration {
-        match (self.next.get(), self.told.get()) {
+        match (self.next(), self.told.get()) {
             // The timer of the kernel is one completion. If it went off before the sleep began, that would wait for the others.
-            (next, _) if completions > 1 => self.ticks.until(next),
-            (NEVER, Told::Nothing) => Duration::MAX,
+            (next, _) if completions > 1 => until(next),
+            (Deadline::Never, Told::Nothing) => Duration::MAX,
             (next, Told::At(at)) if at <= next => Duration::MAX,
             (next, _) => self.tell(bell, next),
         }
@@ -95,10 +151,10 @@ impl Wakeups {
 
     #[cold]
     #[inline(never)]
-    fn tell(&self, bell: &Bell, next: u64) -> Duration {
-        let left = self.ticks.until(next);
+    fn tell(&self, bell: &Bell, next: Deadline) -> Duration {
+        let left = until(next);
         // Not for a moment only: to limit the sleep costs no entry and no completion.
-        if left >= self.ticks.length()
+        if left >= self.tick
             && !matches!(self.told.get(), Told::Refused)
             && let Bell::Alarm(alarm) = bell
             && alarm.set(left).is_ok()
@@ -125,135 +181,33 @@ impl Wakeups {
     /// The end of a round: wake the tasks whose time has come.
     #[inline]
     pub(crate) fn after_round(&self) {
-        let next = self.next.get();
-        if next == NEVER || matches!(self.told.get(), Told::At(at) if at <= next) {
+        let next = self.next();
+        let Deadline::At(time) = next else { return };
+        if matches!(self.told.get(), Told::At(at) if at <= next) {
             return;
         }
-        let now = self.ticks.now();
-        if now >= next {
-            self.wake(now);
+        if Instant::now() >= time {
+            self.wake();
         }
     }
 
-    /// Wake those that are due at the tick `now`. One at a time, so that a panic leaves the others: `next` is not touched before all are woken,
-    /// and the next call goes on.
+    /// Wake those that are due. A panic of a waker goes on, once the others are woken.
     #[cold]
     #[inline(never)]
-    fn wake(&self, now: u64) {
-        loop {
-            let mut wheel = self.wheel.borrow_mut();
-            let Some(waker) = wheel.advance(now) else {
-                self.next.set(wheel.next());
-                return;
-            };
-            drop(wheel);
-            waker.wake();
+    fn wake(&self) {
+        let fired = self.wheel.fire_due(Instant::now());
+        self.look();
+        if let Err(panics) = fired {
+            go_on(panics);
         }
     }
 
-    /// Nobody drives the ring any more. Returns the tasks that wait: once woken, they find that out.
-    pub(crate) fn close(&self) -> Vec<Waker> {
-        self.closed.set(true);
-        self.next.set(NEVER);
-        self.wheel.borrow_mut().take_wakers()
-    }
-
-    /// What a timer of a closed ring tells.
-    fn at_the_end(end: Deadline) -> Result<(), RingError> {
-        if end.is_over() { Ok(()) } else { Err(RingError::Closed) }
-    }
-
-    fn tick(&self, end: Deadline) -> u64 {
-        match end {
-            Deadline::At(time) => self.ticks.at_or_after(time),
-            Deadline::Never => NEVER,
-        }
-    }
-
-    /// Something is to happen at `tick`.
-    fn sooner(&self, tick: u64) {
-        self.next.set(self.next.get().min(tick));
-    }
-
-    /// Register a timer for the task of `waker`.
-    fn register(&self, end: Deadline, waker: &Waker) -> Result<Timer, RingError> {
-        let (when, waker) = (self.tick(end), waker.clone());
-        let mut wheel = self.wheel.borrow_mut();
-        if when <= wheel.now() {
-            drop(wheel);
-            // Here, and not while the wheel is borrowed.
-            drop(waker);
-            return Ok(Timer::Over);
-        }
-        if self.closed.get() {
-            drop(wheel);
-            drop(waker);
-            return Self::at_the_end(end).map(|()| Timer::Over);
-        }
-        let key = wheel.insert(when, waker);
-        self.sooner(when);
-        Ok(Timer::Number(key.into_bits()))
-    }
-
-    /// Whether a registered timer is over. It is taken out then.
-    fn is_over(&self, number: u64, waker: &Waker) -> bool {
-        let key = Key::from_bits(number);
-        let check = self.wheel.borrow().check(&key, waker);
-        match check {
-            Check::Waits => return false,
-            Check::NeedsWaker => {
-                let new = waker.clone();
-                let old = self.wheel.borrow_mut().set_waker(&key, new);
-                drop(old);
-                // That code can have driven the ring.
-                if self.wheel.borrow().check(&key, waker) != Check::Fired {
-                    return false;
-                }
-            }
-            Check::Fired => {}
-        }
-        self.forget(key);
-        true
-    }
-
-    fn forget(&self, key: Key) {
-        let waker = self.wheel.borrow_mut().remove(key);
-        drop(waker);
-    }
-}
-
-impl Timers for Wakeups {
-    fn poll_timer(&self, timer: &mut Timer, end: Deadline, waker: &Waker) -> Poll<Result<(), RingError>> {
-        match *timer {
-            Timer::New => *timer = self.register(end, waker)?,
-            Timer::Number(number) if self.is_over(number, waker) => *timer = Timer::Over,
-            // Taken out, so that the wheel keeps no task: a task holds its timers, and they hold the wheel.
-            Timer::Number(number) if self.closed.get() => {
-                *timer = Timer::New;
-                self.forget(Key::from_bits(number));
-                return Poll::Ready(Self::at_the_end(end));
-            }
-            Timer::Number(_) | Timer::Over => {}
-        }
-        if *timer == Timer::Over { Poll::Ready(Ok(())) } else { Poll::Pending }
-    }
-
-    fn move_timer(&self, timer: &mut Timer, end: Deadline) {
-        if let Timer::Number(number) = *timer {
-            let (when, key) = (self.tick(end), Key::from_bits(number));
-            let moved = self.wheel.borrow_mut().reset(&key, when);
-            if moved {
-                self.sooner(when);
-                return;
-            }
-            self.forget(key);
-        }
-        *timer = Timer::New;
-    }
-
-    fn drop_timer(&self, timer: Timer) {
-        if let Timer::Number(number) = timer {
-            self.forget(Key::from_bits(number));
+    /// Nobody drives the ring any more: wake the tasks that wait, which find that out.
+    /// A panic of a waker goes on, once all are woken.
+    pub(crate) fn close(&self) {
+        self.next.set(Deadline::Never);
+        if let Err(panics) = self.wheel.stop() {
+            go_on(panics);
         }
     }
 }
