@@ -9,7 +9,7 @@ re-exported. `src/global.rs`: `GlobalTimer`, its shared wheel with a thread of i
 are not here but in `gk-ring-scheduler/src/timers.rs`, and `gk-ring-core/src/ring/timer.rs`.
 
 ## Dependencies
-`adaptif-gatotkaca-timers`, `gk-ring-contracts`, `gk-ring-utils` and `libc`. The core and the scheduler are only for the tests.
+`adaptif-gatotkaca-timers`, `gk-ring-contracts` and `libc`. The core and the scheduler are only for the tests.
 
 ## Invariants
 - Who waits chooses the timers, as the first argument. There is no default and no global instance (`docs/QA.md` Q9).

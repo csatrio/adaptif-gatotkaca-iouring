@@ -13,7 +13,6 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 [dependencies]
 adaptif-gatotkaca-timers.workspace = true
 gk-ring-contracts.workspace = true
-gk-ring-utils.workspace = true
 libc.workspace = true
 
 [dev-dependencies]

@@ -15,7 +15,7 @@ Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) n
 **Contents:** [Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Files](#files) · [Sockets](#sockets) ·
 [Buffers](#buffers) · [Streams](#streams-of-chunks) · [Timers](#timers) · [Driving the ring](#driving-the-ring) · [Settings](#settings) ·
 [Extensions](#extensions) · [Advanced features](#advanced-features) · [Cancelling and errors](#cancelling-and-errors) ·
-[Building blocks](#building-blocks) · [Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development) ·
+[Measurements](#measurements) · [Good to know](#good-to-know) · [Development](#development) ·
 [Credits](#credits) · [License](#license)
 
 ## Features
@@ -33,7 +33,6 @@ compiled. All are on by default.
 | `bytes` | `bytes`, `ring_bytes` | Lets `Bytes` and `BytesMut` be buffers of the ring. `bytes` is the crate of that name | `contracts` |
 | `timers` | `timers` | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | `contracts` |
 | `contracts` | `contracts` | The traits, settings, errors and `SocketOptions` that the others share: for the options of sockets, and to plug in your own buffers, files or scheduler | |
-| `utils` | `utils` | `GkRingArc`, a smaller `Arc` | |
 
 ```text
 your tasks and executor
@@ -855,13 +854,6 @@ Errors of the kernel arrive as they are, with their errno. The crates add only t
 | `ErrorKind::Unsupported` | the kernel is too old for a ring, or whoever drives the ring keeps no timers |
 
 `SocketOptions::apply` has an error of its own, `Refused`, which names the option. It turns into the `io::Error` of the kernel with `?`.
-
-## Building blocks
-
-One part is useful without a ring. It needs only the standard library, and its documentation has an example.
-
-- **`utils`**: `GkRingArc` is an `Arc` of one `u64` count that lies in the value itself, without weak pointers. Declare the struct with
-  `gk_ring_arc_struct!` and make one with `gk_ring_arc!`.
 
 ## Measurements
 

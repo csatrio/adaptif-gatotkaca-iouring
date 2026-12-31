@@ -11,7 +11,6 @@ dependencies = [
  "gk-ring-scheduler",
  "gk-ring-streams",
  "gk-ring-timers",
- "gk-ring-utils",
  "io-uring",
 ]
 
@@ -63,7 +62,6 @@ dependencies = [
  "gk-ring-core",
  "gk-ring-streams",
  "gk-ring-timers",
- "gk-ring-utils",
  "io-uring",
  "libc",
 ]
@@ -89,14 +87,9 @@ dependencies = [
  "gk-ring-contracts",
  "gk-ring-core",
  "gk-ring-scheduler",
- "gk-ring-utils",
  "io-uring",
  "libc",
 ]
-
-[[package]]
-name = "gk-ring-utils"
-version = "0.1.0"
 
 [[package]]
 name = "io-uring"

@@ -13,9 +13,6 @@ which is licensed under "MIT OR Apache-2.0". Its MIT license notice follows; its
 Every entry is built, and every completion read, with the `io-uring` crate of the Tokio team, <https://github.com/tokio-rs/io-uring>,
 licensed under "MIT OR Apache-2.0". It is a dependency: none of its source is copied here.
 
-`crates/gk-ring-utils/src/arc.rs` is adapted from adaptif-gatotkaca-threadpool, Copyright (c) 2026 PT Adaptif Sinergi Dinamis
-(<https://adaptif.co.id/>), under the same "MIT OR Apache-2.0" terms.
-
 ===============================================================================
 
 Monoio

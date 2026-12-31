@@ -82,7 +82,6 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
 | `crates/gk-ring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
 | `crates/gk-ring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
-| `crates/gk-ring-utils/` | `GkRingArc` |
 | `crates/adaptif-gatotkaca-iouring/` | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
 - Every crate name starts with `gk-` (`docs/QA.md` Q15), but that of the one library, which is the user's. A new crate becomes a feature
@@ -209,7 +208,7 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
     assertion is fine: it fails the build. Do not swallow an error to satisfy the rule.
   - A test returns `Test` (`tests/common/`), so that `?` notes the line. `assert!`, and `panic!` in a `let ... else`, stay the
     way a test says what is wrong.
-  - Every other call with `unwrap` in its name (`Rc::try_unwrap`, `GkRingArc::try_unwrap`, `unwrap_or`, `unwrap_or_else`,
+  - Every other call with `unwrap` in its name (`Rc::try_unwrap`, `Arc::try_unwrap`, `unwrap_or`, `unwrap_or_else`,
     `unwrap_or_default`) never panics, and is used only with a comment directly above it, in tests too: `// UNWRAP: <why>`,
     which says what happens when there is no value. `just check` (`scripts/check_unwrap.sh`) refuses one without it.
 - **Hard rule: no `std::thread::sleep`** (Q38, the user's rule). In no crate, for no reason and no time, however short: only tests may.

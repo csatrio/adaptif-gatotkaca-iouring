@@ -5,6 +5,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ## [Unreleased]
 
 ### Changed
+- Breaking: `gk-ring-utils` is gone, with `GkRingArc`, the feature `utils` and the module `utils` of the one library (Q63). Use `Arc`.
+- Retired Q17 (`GkRingArc` in place of `Arc`): replaced by Q63.
 - The timers are those of the crate `adaptif-gatotkaca-timers` 0.1.0 (Q62), a new dependency of `gk-ring-core`, `gk-ring-scheduler` and
   `gk-ring-timers`. Breaking:
   - `Sleep` and `Timeout` have to be pinned (`std::pin::pin!` or `Box::pin`) to be polled by hand, and `Sleep::reset` takes `Pin<&mut Self>`. `.await`

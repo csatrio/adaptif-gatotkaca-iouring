@@ -14,8 +14,6 @@ use adaptif_gatotkaca_iouring::scheduler::Scheduler;
 use adaptif_gatotkaca_iouring::streams::{Pool, net::TcpStream};
 #[cfg(feature = "timers")]
 use adaptif_gatotkaca_iouring::timers::GlobalTimer;
-#[cfg(feature = "utils")]
-use adaptif_gatotkaca_iouring::utils::GkRingArc;
 #[cfg(feature = "ring")]
 use adaptif_gatotkaca_iouring::{
     advanced,

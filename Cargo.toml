@@ -17,7 +17,6 @@ gk-ring-core = { version = "0.1.0", path = "crates/gk-ring-core", default-featur
 gk-ring-scheduler = { version = "0.1.0", path = "crates/gk-ring-scheduler" }
 gk-ring-streams = { version = "0.1.0", path = "crates/gk-ring-streams", default-features = false }
 gk-ring-timers = { version = "0.1.0", path = "crates/gk-ring-timers" }
-gk-ring-utils = { version = "0.1.0", path = "crates/gk-ring-utils" }
 # A minimum each, the oldest with which everything builds and the tests pass, and nothing newer is shut out (docs/QA.md Q57).
 adaptif-gatotkaca-timers = ">=0.1.0"
 bytes = ">=1.9"

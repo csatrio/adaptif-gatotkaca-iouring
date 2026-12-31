@@ -37,8 +37,8 @@ check: check-shell
     cargo clippy -q -p gk-ring-scheduler --lib --message-format=short -- -D warnings
     cargo clippy -q -p gk-ring-timers --lib --message-format=short -- -D warnings
     @# The one library, with each feature alone and with none: a feature that lacks another it needs shows only so (docs/QA.md Q60).
-    @for feature in "" contracts ring fs net scheduler bytes timers streams utils; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
-    @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' crates/adaptif-gatotkaca-iouring/Cargo.toml | grep -cE '^[a-z-]+ = ')" == 10 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }
+    @for feature in "" contracts ring fs net scheduler bytes timers streams; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
+    @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' crates/adaptif-gatotkaca-iouring/Cargo.toml | grep -cE '^[a-z-]+ = ')" == 9 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }
 
 # The done gate: run before declaring work finished.
 verify: check test miri-fast

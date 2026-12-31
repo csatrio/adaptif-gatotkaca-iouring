@@ -32,7 +32,6 @@ use gk_ring_core::{
     ring::{Handle, Ring},
 };
 use gk_ring_scheduler::{Extension, Round, Scheduler};
-use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 use io_uring::{cqueue, types::BufRingEntry};
 
 /// A provided buffer ring: four buffers of 16 bytes. Buffers given back are published in one go, before the kernel is entered.
@@ -302,15 +301,13 @@ fn read_with<X: Extension>(ring: &Scheduler<X>, registered: fn(&X) -> &Registere
     Ok(())
 }
 
-gk_ring_arc_struct! {
-    /// What the threads share: the wakers to wake, and what ends the sleep.
-    struct Mailbox {
-        wakers: Mutex<Vec<Waker>>,
-        /// One while there are wakers.
-        word: AtomicU32,
-        /// The address of the ring, if it is told by message. Gone once the ring shuts down.
-        address: Mutex<Option<InboxAddress>>,
-    }
+/// What the threads share: the wakers to wake, and what ends the sleep.
+struct Mailbox {
+    wakers: Mutex<Vec<Waker>>,
+    /// One while there are wakers.
+    word: AtomicU32,
+    /// The address of the ring, if it is told by message. Gone once the ring shuts down.
+    address: Mutex<Option<InboxAddress>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -319,8 +316,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Mailbox {
-    fn new() -> GkRingArc<Self> {
-        gk_ring_arc!(Mailbox { wakers: Mutex::default(), word: AtomicU32::new(0), address: Mutex::default() })
+    fn new() -> Arc<Self> {
+        Arc::new(Mailbox { wakers: Mutex::default(), word: AtomicU32::new(0), address: Mutex::default() })
     }
 
     /// Hand `waker` to the thread of the ring, and end its sleep.
@@ -358,7 +355,7 @@ struct ByFutex(Rc<Armed>);
 /// The wait.
 struct Armed {
     on: Cell<bool>,
-    shared: GkRingArc<Mailbox>,
+    shared: Arc<Mailbox>,
 }
 
 impl Completions for Armed {
@@ -385,7 +382,7 @@ impl Extension for ByFutex {
 /// Wakes from other threads by message: nothing is in flight for it.
 struct ByMessage(Rc<Inbox>);
 
-struct Inbox(GkRingArc<Mailbox>);
+struct Inbox(Arc<Mailbox>);
 
 impl Completions for Inbox {
     fn completed(&self, _completion: Completion) {
@@ -406,13 +403,13 @@ impl Extension for ByMessage {
     }
 }
 
-fn by_message() -> (ByMessage, GkRingArc<Mailbox>) {
+fn by_message() -> (ByMessage, Arc<Mailbox>) {
     let shared = Mailbox::new();
     (ByMessage(Rc::new(Inbox(shared.clone()))), shared)
 }
 
 /// Another thread wakes a task of `ring` a few times while that sleeps.
-fn wake_from_another_thread<X: Extension>(ring: &Scheduler<X>, shared: &GkRingArc<Mailbox>) -> Test {
+fn wake_from_another_thread<X: Extension>(ring: &Scheduler<X>, shared: &Arc<Mailbox>) -> Test {
     for _ in 0..3 {
         // The task shares only a flag with the thread, never the ring.
         let done = Arc::new(Flag::default());

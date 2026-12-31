@@ -19,7 +19,6 @@ use adaptif_gatotkaca_timers::{
     contracts::{Deadline, TimerDrive, TimerError, TimerFuture, Timers},
 };
 use gk_ring_contracts::builder::GkRingBuilder;
-use gk_ring_utils::{GkRingArc, gk_ring_arc, gk_ring_arc_struct};
 
 use crate::poller::Poller;
 
@@ -31,14 +30,12 @@ use crate::poller::Poller;
 /// A task is woken from the thread of the timers. So its waker has to work from there, and to wake a ring that sleeps: with a message
 /// to it (`InboxAddress` of `gk-ring-core`), say.
 #[derive(Clone)]
-pub struct GlobalTimer(GkRingArc<Owner>);
+pub struct GlobalTimer(Arc<Owner>);
 
-gk_ring_arc_struct! {
-    /// What the handles share: gone with the last of them.
-    struct Owner {
-        wheel: TimerHandle,
-        signal: Arc<Signal>,
-    }
+/// What the handles share: gone with the last of them.
+struct Owner {
+    wheel: TimerHandle,
+    signal: Arc<Signal>,
 }
 
 /// What ends the sleep of the thread. It is the waker of who drives the wheel.
@@ -97,7 +94,7 @@ impl GlobalTimer {
         let signal = Arc::new(Signal { poller: Poller::new()?, ended: AtomicBool::new(false) });
         let thread = signal.clone();
         thread::Builder::new().name("gk-timer".into()).spawn(move || run(wheel, thread))?;
-        Ok(Self(gk_ring_arc!(Owner { wheel: handle, signal })))
+        Ok(Self(Arc::new(Owner { wheel: handle, signal })))
     }
 }
 
