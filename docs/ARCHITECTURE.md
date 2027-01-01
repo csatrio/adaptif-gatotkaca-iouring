@@ -9,7 +9,7 @@ A workspace of library crates for Linux 6.13 or newer:
 | `crates/gatotkaca-iouring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gatotkaca-iouring-contracts`, `gatotkaca-iouring-core`, `adaptif-gatotkaca-timers` |
 | `crates/gatotkaca-iouring-streams` | the sockets of the standard library, files and sockets as streams of chunks in `BytesMut`, and `Bytes` and `BytesMut` as buffers (`ring_bytes`, all that is built without the feature `io`) | `gatotkaca-iouring-contracts`, `bytes`; with `io`: `gatotkaca-iouring-core`, `gatotkaca-iouring-timers`, `io-uring`, `libc` |
 | `crates/gatotkaca-iouring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gatotkaca-iouring-contracts`, `adaptif-gatotkaca-timers`, `libc` |
-| `crates/adaptif-gatotkaca-iouring` | the one library for users: each crate above as a module behind a Cargo feature (Q60) | each of the above and `io-uring`, all optional |
+| `adaptif-gatotkaca-iouring` (root, `src/`) | the one library for users: each crate above as a module behind a Cargo feature (Q60) | each of the above and `io-uring`, all optional |
 
 Users depend on the last one alone. Its `src/lib.rs` holds every gate, one `cfg` for each module, and no code but `with_target!`. A feature names the
 features whose modules its interface uses, so that each builds alone: `ring` (with `advanced` and the re-exported `io_uring`), `fs`, `net`, `scheduler`,

@@ -9,6 +9,8 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
   page crates.io shows for it, and its examples are doctests of `adaptif-gatotkaca-iouring`.
 
 ### Changed
+- The root package is `adaptif-gatotkaca-iouring` itself: its `Cargo.toml`, `src/` and `tests/` are at the root, and the
+  `gatotkaca-iouring-*` crates stay under `crates/`. Nothing changes for who depends on it.
 - Breaking: the crates that had the `gk-ring-*` prefix are named `gatotkaca-iouring-*` (Q64), and their Cargo packages and
   Rust crate names follow: `gatotkaca_iouring_contracts`, `gatotkaca_iouring_core`, `gatotkaca_iouring_scheduler`,
   `gatotkaca_iouring_streams`, `gatotkaca_iouring_timers`. The paths through `adaptif-gatotkaca-iouring` do not change.

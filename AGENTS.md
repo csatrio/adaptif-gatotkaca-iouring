@@ -75,7 +75,8 @@ outlives the work moves to `docs/QA.md`, naming the plan by file name.
 
 # Layout
 
-Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each file holds: `docs/ARCHITECTURE.md`.
+Each crate's files, dependencies and rules are in its own `AGENTS.md`; the root package, `adaptif-gatotkaca-iouring`, is described below. What each
+file holds: `docs/ARCHITECTURE.md`.
 
 | Crate | Holds |
 |---|---|
@@ -84,7 +85,7 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 | `crates/gatotkaca-iouring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
 | `crates/gatotkaca-iouring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
 | `crates/gatotkaca-iouring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
-| `crates/adaptif-gatotkaca-iouring/` | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
+| `src/` (root package `adaptif-gatotkaca-iouring`) | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
 - Every crate name starts with `gatotkaca-iouring-` (`docs/QA.md` Q64), but that of the one library, which is the user's. A new crate becomes a feature
   and a module of `adaptif-gatotkaca-iouring` in the same change (Q60), and a line in its table. It goes in `crates/gatotkaca-iouring-<what>/`, takes its
@@ -102,7 +103,44 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
   `scripts/check_unwrap.sh`, `scripts/check_option.sh`: the checks of the no-unwrap and the no-`Option` rule. `scripts/check_tests_gated.sh`: that of
   tests that stay out of a library build.
-- `Cargo.toml`: members, dependency versions, lint levels. `clippy.toml`: the functions no library may call. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
+- `Cargo.toml`: the root package, members, dependency versions, lint levels. `clippy.toml`: the functions no library may call. `rustfmt.toml`, `rust-toolchain.toml`, `.editorconfig`: format and toolchain.
+
+# The one library (`adaptif-gatotkaca-iouring`)
+
+It is the root package: `Cargo.toml`, `src/lib.rs` and `tests/paths.rs` at the root, and the root `README.md` as its crates.io page. Decision: `docs/QA.md` Q60.
+
+## What it is
+The one library that users depend on, and the one that goes to crates.io under this name. It has no code of its own: each Cargo feature
+brings one `gatotkaca-iouring-*` crate in, and `src/lib.rs` names it as a module. The only exception is `with_target!`.
+
+## Rules
+- **Every gate is in `src/lib.rs`**, one `#[cfg(feature = "…")]` for each module, and nowhere else (the user's rule). The crates behind it
+  are gated by being optional dependencies; only `gatotkaca-iouring-core` has features of its own (`fs`, `net`), which the features of the same name here turn on.
+- **A feature lists every feature whose module its interface names**, so that any single feature builds alone. `just check` builds each one
+  alone and with none, and fails if the list of features in `Cargo.toml` and in the `Justfile` differ in number.
+- **Everything is on by default** (the user's decision): the README works as written. A new feature is added to `default`.
+- **A new crate of the workspace** gets a feature, a line in `src/lib.rs`, in the table at its top and in that of the README, a name in
+  `tests/paths.rs`, and its place in the loop of `just check`.
+- **No logic here.** What is more than a re-export belongs in the crate it is about.
+- `bytes` and `io_uring` are re-exported, because their types are in the interface: one who depends on this crate alone names them through it.
+  `gatotkaca-iouring-core` itself still re-exports nothing (Q52).
+- `with_target!` is written out again here, because the one of `gatotkaca-iouring-core` names `gatotkaca_iouring_contracts` and `io_uring` as crates of its
+  caller. A change to one is made to both; `tests/paths.rs` builds an entry with this one.
+
+## Publishing
+The user's decision each time. crates.io takes no dependency by path alone, so the `gatotkaca-iouring-*` crates are published too, under their own names
+and with the version the root `Cargo.toml` names: `cargo publish --workspace` sends them in the order of their dependencies, the root package last.
+- All crates have one version. A release raises it in the root `Cargo.toml`, twice: for the workspace, and for each `gatotkaca-iouring-*` dependency.
+- A dev-dependency on a crate of ours is by path alone, without a version: cargo leaves it out of what is published. With a version,
+  `gatotkaca-iouring-core` would need `gatotkaca-iouring-scheduler` on crates.io, which needs `gatotkaca-iouring-core`.
+- `LICENSE-*` and `NOTICE` at the root are the repository's, and go into the root package as files. In each `gatotkaca-iouring-*` crate they are links to
+  those, and go into its package too. `AGENTS.md` and `CLAUDE.md` do not; the root package's `exclude` keeps the repository's own files out.
+- `README.md` in each crate is its page on crates.io and goes into its package; the one of this library is the root `README.md`.
+- `cargo publish --workspace --dry-run` first. What is published cannot be taken back, only yanked.
+
+## Tests
+- `tests/paths.rs` names one thing of each module, and no other crate.
+- The examples of the READMEs (the root one and those of each `gatotkaca-iouring-*` crate) are the doctests of this crate, with all features.
 
 # Commands (`just`)
 

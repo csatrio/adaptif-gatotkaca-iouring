@@ -22,10 +22,10 @@ check: check-shell
     scripts/check_option.sh
     scripts/check_tests_gated.sh
     @! grep -rnE '^[^/"]*\b(loop|while)\b' crates/gatotkaca-iouring-core/src --include='*.rs' || { echo "gatotkaca-iouring-core does each step once: trying again is for gatotkaca-iouring-scheduler (docs/QA.md Q26)"; exit 1; }
-    @! grep -rnE '^[^/]*(io::Error::(new|other)\(|ErrorKind::[A-Za-z]+\.into\(\)|from_raw_os_error\((libc::|-?[0-9]))' crates/*/src --include='*.rs' --exclude-dir=errors || { echo "an error we make ourselves is a constant of gatotkaca-iouring-contracts/src/errors.rs (docs/QA.md Q29)"; exit 1; }
+    @! grep -rnE '^[^/]*(io::Error::(new|other)\(|ErrorKind::[A-Za-z]+\.into\(\)|from_raw_os_error\((libc::|-?[0-9]))' src crates/*/src --include='*.rs' --exclude-dir=errors || { echo "an error we make ourselves is a constant of gatotkaca-iouring-contracts/src/errors.rs (docs/QA.md Q29)"; exit 1; }
     @! grep -rnE '^[^/]*\bpub use (::)?(gatotkaca_iouring_|io_uring|libc)' crates/gatotkaca-iouring-core/src --include='*.rs' || { echo "gatotkaca-iouring-core re-exports nothing of another crate (docs/QA.md Q52)"; exit 1; }
-    cargo clippy -q --all-targets --message-format=short -- -D warnings
-    cargo clippy -q --lib --message-format=short -- -D warnings -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented -D clippy::disallowed_methods
+    cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings
+    cargo clippy -q --workspace --lib --message-format=short -- -D warnings -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented -D clippy::disallowed_methods
     cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --message-format=short -- -D warnings
     cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
     cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --features net --message-format=short -- -D warnings
@@ -38,13 +38,13 @@ check: check-shell
     cargo clippy -q -p gatotkaca-iouring-timers --lib --message-format=short -- -D warnings
     @# The one library, with each feature alone and with none: a feature that lacks another it needs shows only so (docs/QA.md Q60).
     @for feature in "" contracts ring fs net scheduler bytes timers streams; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
-    @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' crates/adaptif-gatotkaca-iouring/Cargo.toml | grep -cE '^[a-z-]+ = ')" == 9 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }
+    @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' Cargo.toml | grep -cE '^[a-z-]+ = ')" == 9 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }
 
 # The done gate: run before declaring work finished.
 verify: check test miri-fast
 
 build:
-    cargo build -q
+    cargo build -q --workspace
 
 # Every shell script in the repository, tracked or new: what `just fmt` formats.
 shell_files := "git ls-files -z --cached --others --exclude-standard -- '*.sh'"
@@ -164,16 +164,16 @@ test:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ watch }}
-    cargo test -q --no-run
-    watch test {{ full_deadline }} 0 cargo test -q
+    cargo test -q --workspace --no-run
+    watch test {{ full_deadline }} 0 cargo test -q --workspace
 
 # The tests a filter selects, watched: one big test while it is being written or debugged.
 test-watch *filter:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ watch }}
-    cargo test -q --no-run
-    watch test-watch {{ full_deadline }} 1 cargo test -q {{ filter }}
+    cargo test -q --workspace --no-run
+    watch test-watch {{ full_deadline }} 1 cargo test -q --workspace {{ filter }}
 
 # Small miri tests. The build is outside the deadline.
 miri-fast *filter:
@@ -182,8 +182,8 @@ miri-fast *filter:
     {{ watch }}
     unset RUSTC_WRAPPER # miri ignores a wrapper, with a warning per build
     export MIRIFLAGS="{{ miri_flags }}"
-    cargo +{{ nightly }} miri test -q --tests --no-run
-    watch miri-fast {{ fast_deadline }} 1 cargo +{{ nightly }} miri test -q --tests {{ filter }} -- --skip full::
+    cargo +{{ nightly }} miri test -q --workspace --tests --no-run
+    watch miri-fast {{ fast_deadline }} 1 cargo +{{ nightly }} miri test -q --workspace --tests {{ filter }} -- --skip full::
 
 # Every miri test over sixteen seeds, after the small ones pass.
 miri-full *filter: (miri-fast filter)
@@ -192,7 +192,7 @@ miri-full *filter: (miri-fast filter)
     {{ watch }}
     unset RUSTC_WRAPPER
     export MIRIFLAGS="{{ miri_flags }} -Zmiri-many-seeds=0..16"
-    watch miri-full {{ full_deadline }} 1 cargo +{{ nightly }} miri test -q --tests {{ filter }}
+    watch miri-full {{ full_deadline }} 1 cargo +{{ nightly }} miri test -q --workspace --tests {{ filter }}
 
 # Small loom models. Their own target directory: `--cfg loom` would rebuild the normal one.
 loom-fast filter="loom":
@@ -201,8 +201,8 @@ loom-fast filter="loom":
     {{ watch }}
     export RUSTFLAGS="${RUSTFLAGS:-} --cfg loom"
     unset CARGO_ENCODED_RUSTFLAGS
-    cargo test -q --tests --target-dir "${CARGO_TARGET_DIR:-target}/loom" --no-run
-    watch loom-fast {{ fast_deadline }} 1 cargo test -q --tests --target-dir "${CARGO_TARGET_DIR:-target}/loom" {{ filter }} -- --skip full::
+    cargo test -q --workspace --tests --target-dir "${CARGO_TARGET_DIR:-target}/loom" --no-run
+    watch loom-fast {{ fast_deadline }} 1 cargo test -q --workspace --tests --target-dir "${CARGO_TARGET_DIR:-target}/loom" {{ filter }} -- --skip full::
 
 # Every loom model, after the small ones pass.
 loom-full filter="loom": (loom-fast filter)
@@ -211,7 +211,7 @@ loom-full filter="loom": (loom-fast filter)
     {{ watch }}
     export RUSTFLAGS="${RUSTFLAGS:-} --cfg loom"
     unset CARGO_ENCODED_RUSTFLAGS
-    watch loom-full {{ full_deadline }} 1 cargo test -q --tests --target-dir "${CARGO_TARGET_DIR:-target}/loom" {{ filter }}
+    watch loom-full {{ full_deadline }} 1 cargo test -q --workspace --tests --target-dir "${CARGO_TARGET_DIR:-target}/loom" {{ filter }}
 
 # After a phase is merged, in the main checkout: remove what miri and loom built and the records of worktrees whose
 # directory is gone, then show the space left. A removed worktree takes its own target directory with it.

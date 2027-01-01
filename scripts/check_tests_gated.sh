@@ -13,7 +13,7 @@ if (($# > 0)); then files=("$@"); else
     files=()
     while IFS= read -r -d '' file; do
         [[ ! -f "$file" ]] || files+=("$file")
-    done < <(git ls-files -z --cached --others --exclude-standard -- 'crates/*/src/*.rs')
+    done < <(git ls-files -z --cached --others --exclude-standard -- 'src/*.rs' 'crates/*/src/*.rs')
 fi
 ((${#files[@]} > 0)) || {
     echo "check_tests_gated: no Rust file found" >&2

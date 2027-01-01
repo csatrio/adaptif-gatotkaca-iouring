@@ -1,3 +1,60 @@
+[package]
+name = "adaptif-gatotkaca-iouring"
+description = "io_uring for Rust: one ring for one thread, files and sockets as futures, streams of BytesMut and timers. Each part is a feature."
+readme = "README.md"
+keywords = ["io-uring", "async", "linux", "networking"]
+categories = ["asynchronous", "network-programming", "filesystem", "os::linux-apis"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+# The rules of the agents and what belongs to the repository, not to who downloads the crate.
+exclude = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "Justfile",
+    "clippy.toml",
+    "crates",
+    "docs",
+    "rust-toolchain.toml",
+    "rustfmt.toml",
+    "scripts",
+    "temporary_planning",
+]
+
+# The one library that users depend on (docs/QA.md Q60). It has no code of its own but `with_target!`: each feature brings one of the
+# gatotkaca-iouring-* crates in, and `src/lib.rs` names it as a module. A feature lists every other feature whose module its own interface names.
+[features]
+default = ["fs", "net", "scheduler", "streams", "timers", "bytes"]
+# The traits and plain data all others share: buffers, settings, errors, socket options.
+contracts = ["dep:gatotkaca-iouring-contracts"]
+# The ring, its operation hooks and `advanced`, and the `io-uring` crate, whose entries an operation is made of.
+ring = ["contracts", "dep:gatotkaca-iouring-core", "dep:io-uring"]
+# The operations on files, and on sockets.
+fs = ["ring", "gatotkaca-iouring-core/fs"]
+net = ["ring", "gatotkaca-iouring-core/net"]
+# What drives a ring: `Scheduler`, `Extension`.
+scheduler = ["ring", "dep:gatotkaca-iouring-scheduler"]
+# `Bytes` and `BytesMut` as buffers, and the `bytes` crate.
+bytes = ["contracts", "dep:gatotkaca-iouring-streams"]
+# `sleep` and `timeout`. They need no ring: `GlobalTimer` has a thread of its own.
+timers = ["contracts", "dep:gatotkaca-iouring-timers"]
+# The sockets of the standard library, and files and sockets as streams of chunks.
+streams = ["fs", "net", "bytes", "timers", "gatotkaca-iouring-streams/io"]
+
+[dependencies]
+gatotkaca-iouring-contracts = { workspace = true, optional = true }
+gatotkaca-iouring-core = { workspace = true, optional = true }
+gatotkaca-iouring-scheduler = { workspace = true, optional = true }
+gatotkaca-iouring-streams = { workspace = true, optional = true }
+gatotkaca-iouring-timers = { workspace = true, optional = true }
+io-uring = { workspace = true, optional = true }
+
+[lints]
+workspace = true
+
 [workspace]
 resolver = "3"
 members = ["crates/*"]
