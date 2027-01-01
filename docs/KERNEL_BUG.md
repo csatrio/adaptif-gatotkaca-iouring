@@ -438,13 +438,13 @@ A test for liburing can be made of the program: the cases `SEND`, `SENDMSG` and 
   the send. The second was not tested.
 - To notice it: a result of 0 for a message that was not empty.
 
-In this repository `UnixDatagram` and `UdpSocket` of `gk_ring_streams::net` do the first (`Socket::send_message`, [QA.md](QA.md) Q43), and
-`a_message_that_waits_for_room_is_whole` tests it. `send`, `send_to` and `send_vectored` of `gk_ring_core::net` are the plain operations: their
+In this repository `UnixDatagram` and `UdpSocket` of `gatotkaca_iouring_streams::net` do the first (`Socket::send_message`, [QA.md](QA.md) Q43), and
+`a_message_that_waits_for_room_is_whole` tests it. `send`, `send_to` and `send_vectored` of `gatotkaca_iouring_core::net` are the plain operations: their
 documentation says not to let them wait on such a socket.
 
 ## How it was found
 
-`gk-ring-streams/tests/as_std.rs` runs the same steps on the sockets of the standard library and on those of the ring. For a send to a full
+`gatotkaca-iouring-streams/tests/as_std.rs` runs the same steps on the sockets of the standard library and on those of the ring. For a send to a full
 socket the standard library said 1 and the ring 0. The bare `io-uring` crate did the same, and then a C program without any library.
 
 ## Sending it

@@ -1,0 +1,27 @@
+[package]
+name = "gatotkaca-iouring-scheduler"
+description = "Drives a ring of gatotkaca-iouring-core: when to submit, how long to sleep, and the work of completions in order."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+# The rules of the agents are for the repository, not for who downloads the crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+[dependencies]
+adaptif-gatotkaca-timers.workspace = true
+gatotkaca-iouring-contracts.workspace = true
+gatotkaca-iouring-core.workspace = true
+
+[dev-dependencies]
+# By path alone, so that they are left out of the published crate: several of them depend on this one in turn.
+gatotkaca-iouring-core = { path = "../gatotkaca-iouring-core", features = ["fs", "net"] }
+gatotkaca-iouring-streams = { path = "../gatotkaca-iouring-streams" }
+gatotkaca-iouring-timers = { path = "../gatotkaca-iouring-timers" }
+io-uring.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

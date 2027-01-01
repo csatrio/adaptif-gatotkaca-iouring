@@ -37,7 +37,7 @@ awk '
 ' "${files[@]}"
 if (($# == 0)); then
     foreign=$(cargo tree -q -p adaptif-gatotkaca-iouring -e normal,build --prefix none | sed 's/ .*//' | sort -u |
-        grep -vE "^(adaptif-gatotkaca-iouring|gk-.*|$allowed)\$" || true)
+        grep -vE "^(adaptif-gatotkaca-iouring|gatotkaca-iouring-.*|$allowed)\$" || true)
     [[ -z "$foreign" ]] || {
         echo "check_tests_gated: built with adaptif-gatotkaca-iouring, and neither ours nor in the list of this script: $foreign" >&2
         exit 1

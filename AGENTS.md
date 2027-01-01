@@ -12,7 +12,7 @@ Correct a document of ours that lost because it had gone stale, in the same chan
 
 # Description
 
-A Cargo workspace of Rust libraries around `gk-ring-core`, a pure io_uring ring. Users depend on one crate, `adaptif-gatotkaca-iouring`,
+A Cargo workspace of Rust libraries around `gatotkaca-iouring-core`, a pure io_uring ring. Users depend on one crate, `adaptif-gatotkaca-iouring`,
 which brings each of the others in as a feature (`docs/QA.md` Q60). The core is ported from the driver of
 `monoio-gatotkaca-zc` (an io_uring-only, thread-per-core async runtime; a fork of bytedance/monoio), checked out at
 `../monoio-gatotkaca-zc`. `just` runs every check. Before touching it: the core stays small and schedules nothing
@@ -77,24 +77,24 @@ Each crate's files, dependencies and rules are in its own `AGENTS.md`. What each
 
 | Crate | Holds |
 |---|---|
-| `crates/gk-ring-contracts/` | what crosses crates: traits and plain data |
-| `crates/gk-ring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
-| `crates/gk-ring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
-| `crates/gk-ring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
-| `crates/gk-ring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
+| `crates/gatotkaca-iouring-contracts/` | what crosses crates: traits and plain data |
+| `crates/gatotkaca-iouring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
+| `crates/gatotkaca-iouring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
+| `crates/gatotkaca-iouring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
+| `crates/gatotkaca-iouring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
 | `crates/adaptif-gatotkaca-iouring/` | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
-- Every crate name starts with `gk-` (`docs/QA.md` Q15), but that of the one library, which is the user's. A new crate becomes a feature
-  and a module of `adaptif-gatotkaca-iouring` in the same change (Q60), and a line in its table. It goes in `crates/gk-ring-<what>/`, takes its
+- Every crate name starts with `gatotkaca-iouring-` (`docs/QA.md` Q64), but that of the one library, which is the user's. A new crate becomes a feature
+  and a module of `adaptif-gatotkaca-iouring` in the same change (Q60), and a line in its table. It goes in `crates/gatotkaca-iouring-<what>/`, takes its
   versions and lints from the root `Cargo.toml`, and gets an `AGENTS.md` with a `CLAUDE.md` beside it that holds only
   `@AGENTS.md`.
-- A crate that needs a feature of `gk-ring-core` gets a line of its own in `just check`: the workspace build hides a
+- A crate that needs a feature of `gatotkaca-iouring-core` gets a line of its own in `just check`: the workspace build hides a
   missing one. For the same reason `just check` builds `adaptif-gatotkaca-iouring` with each feature alone.
-- The helpers of the tests on a real ring are once, in `crates/gk-ring-core/tests/common/`; other crates include them by
+- The helpers of the tests on a real ring are once, in `crates/gatotkaca-iouring-core/tests/common/`; other crates include them by
   path.
 - The tests of a file share one ring (the user's rule): a test runs in `on_ring`. It builds its own only if it is about building or
   dropping one, about settings, an extension or the number of slots, or drives a `Ring` without the scheduler.
-- Which hooks of `gk-ring-core` exist depends on the kernel of this machine (`docs/QA.md` Q33): `GK_RING_KERNEL=6.13 just test` builds
+- Which hooks of `gatotkaca-iouring-core` exist depends on the kernel of this machine (`docs/QA.md` Q33): `GK_RING_KERNEL=6.13 just test` builds
   as for that one.
 - `docs/`: see "Docs". `temporary_planning/`: work plans, untracked.
 - `Justfile`: every recipe. `scripts/format_hook.sh`: the one-file formatter behind `just format-file`.
@@ -129,7 +129,7 @@ follow `<academy>/general/review/hardening-rounds.md`, in the areas of "Bug hunt
 
 # Bug hunting
 
-Every bug hunt covers all of these areas (the user's rule), in `gk-ring-core` and `gk-ring-scheduler` unless the request names another
+Every bug hunt covers all of these areas (the user's rule), in `gatotkaca-iouring-core` and `gatotkaca-iouring-scheduler` unless the request names another
 scope. The second half are the places where a hunt found bugs before: they are looked at again each time, and a hunt that finds a bug in
 a new place adds it here. Causes and invariants: `docs/GOTCHAS.md`.
 
@@ -183,20 +183,20 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
 # Rules
 
 - The core contains no scheduling (`docs/QA.md` Q19, the user's rule). Code that keeps things to do later, or decides
-  when to enter the kernel, how long to sleep or in which order to run work, goes in `gk-ring-scheduler`. Where the core
-  has to hand something on, it does so through a trait of `gk-ring-contracts`. `just check` refuses a `VecDeque` in the
+  when to enter the kernel, how long to sleep or in which order to run work, goes in `gatotkaca-iouring-scheduler`. Where the core
+  has to hand something on, it does so through a trait of `gatotkaca-iouring-contracts`. `just check` refuses a `VecDeque` in the
   core.
 - The core retries nothing (Q26, the user's rule). It is the bridge between the kernel and its user: it submits and reaps when
   told, once, and reports what the kernel answered. Trying again, making room in a full queue and passing over an error such as
-  `EINTR` go in `gk-ring-scheduler`. `just check` refuses `loop` and `while` in the core.
-- What crosses crates goes in `gk-ring-contracts`, which has no dependencies of any kind (Q20, the user's rule). `just
+  `EINTR` go in `gatotkaca-iouring-scheduler`. `just check` refuses `loop` and `while` in the core.
+- What crosses crates goes in `gatotkaca-iouring-contracts`, which has no dependencies of any kind (Q20, the user's rule). `just
   check` refuses one.
 - No hard-coded choices (Q21, the user's rule). A size, a time, a limit, a number of tries or a flag that could sensibly be
-  another is a field of `GkRingBuilder`, with its default there only and a test in `gk-ring-scheduler/tests/settings.rs`.
+  another is a field of `GkRingBuilder`, with its default there only and a test in `gatotkaca-iouring-scheduler/tests/settings.rs`.
   A constant stays in the code if another value would be wrong, and its comment says why.
 - A dependency has a minimum version and no upper limit, `>=` (Q57, the user's rule), and `libc` is always a stable one: `just check` refuses another. Code that needs a
   newer version raises the minimum. Whether an older one does: `cargo update -p <crate> --precise <version>` in a copy, and the tests.
-- An error that the crates make themselves is a variant of `RingError` in `gk-ring-contracts/src/errors/`, for all crates (Q29,
+- An error that the crates make themselves is a variant of `RingError` in `gatotkaca-iouring-contracts/src/errors/`, for all crates (Q29,
   the user's rule). It becomes an `io::Error` without the heap, and only where it is handed to the caller: inside, a function
   returns `RingError`. What is only known when it happens stays as it comes: the errno of the kernel, `last_os_error`. `just
   check` refuses `io::Error::new` and `other` elsewhere.
@@ -221,8 +221,8 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
     of its own repeats the list: clippy reads only the nearest one.
 - **Breaking changes are fine** (Q38, the user's rule). Nobody depends on these crates yet: change or remove an interface when that is
   better, without a deprecated copy, and say so in the changelog.
-- **No `Option` in the ring core, unless it is a must** (Q25, the user's rule). It holds for the libraries `gk-ring-contracts`,
-  `gk-ring-core` and `gk-ring-scheduler`: for fields, parameters and return types.
+- **No `Option` in the ring core, unless it is a must** (Q25, the user's rule). It holds for the libraries `gatotkaca-iouring-contracts`,
+  `gatotkaca-iouring-core` and `gatotkaca-iouring-scheduler`: for fields, parameters and return types.
   - A setting has a concrete default in `GkRingBuilder`, which a setter only changes. A parameter takes a value that says it
     all: `Duration::MAX` is no limit.
   - What can be missing is a state with a name: a variant of an enum that says what is the case instead.

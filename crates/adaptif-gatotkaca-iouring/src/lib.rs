@@ -20,34 +20,34 @@
 
 /// The traits and plain data that the other parts share: buffers, settings, errors, the options of sockets.
 #[cfg(feature = "contracts")]
-pub use gk_ring_contracts as contracts;
+pub use gatotkaca_iouring_contracts as contracts;
 /// The hooks for advanced features of the kernel.
 #[cfg(feature = "ring")]
-pub use gk_ring_core::advanced;
+pub use gatotkaca_iouring_core::advanced;
 /// The operations on files.
 #[cfg(feature = "fs")]
-pub use gk_ring_core::fs;
+pub use gatotkaca_iouring_core::fs;
 /// The operations on sockets.
 #[cfg(feature = "net")]
-pub use gk_ring_core::net;
+pub use gatotkaca_iouring_core::net;
 /// The ring, with its operation trait.
 #[cfg(feature = "ring")]
-pub use gk_ring_core::ring;
+pub use gatotkaca_iouring_core::ring;
 /// What drives a ring: when to enter the kernel, how long to sleep, shutting down.
 #[cfg(feature = "scheduler")]
-pub use gk_ring_scheduler as scheduler;
+pub use gatotkaca_iouring_scheduler as scheduler;
 /// The sockets of the standard library, and files and sockets as streams of chunks.
 #[cfg(feature = "streams")]
-pub use gk_ring_streams as streams;
+pub use gatotkaca_iouring_streams as streams;
 /// The crate `bytes`, in the version of the buffers.
 #[cfg(feature = "bytes")]
-pub use gk_ring_streams::bytes;
+pub use gatotkaca_iouring_streams::bytes;
 /// What makes `Bytes` and `BytesMut` buffers of the ring.
 #[cfg(feature = "bytes")]
-pub use gk_ring_streams::ring_bytes;
+pub use gatotkaca_iouring_streams::ring_bytes;
 /// `sleep` and `timeout`.
 #[cfg(feature = "timers")]
-pub use gk_ring_timers as timers;
+pub use gatotkaca_iouring_timers as timers;
 /// The crate `io-uring`, in the version of the ring: an operation of your own builds its entry with it.
 #[cfg(feature = "ring")]
 pub use io_uring;
@@ -55,7 +55,7 @@ pub use io_uring;
 /// Build an entry for a `Target`: `with_target!(file.target(), |fd| opcode::Read::new(fd, ptr, len).build())`.
 ///
 /// `fd` is an `io_uring::types::Fd` or an `io_uring::types::Fixed`, which an opcode takes both.
-// The same as the macro of `gk-ring-core`, which names `gk_ring_contracts` and `io_uring` as crates of its caller. Who depends on this
+// The same as the macro of `gatotkaca-iouring-core`, which names `gatotkaca_iouring_contracts` and `io_uring` as crates of its caller. Who depends on this
 // crate alone has neither, so this one names them through `$crate`.
 #[cfg(feature = "ring")]
 #[macro_export]

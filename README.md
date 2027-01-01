@@ -48,7 +48,7 @@ ring  ────────────────────  the kernel
 The ring only queues entries, hands them to the kernel when told, and takes completions off. Every decision about time and order is the
 scheduler's. That is why you can replace either.
 
-Each part is a crate of its own (`crates/gk-*` in the repository, and under the same names on crates.io), which the feature brings in.
+Each part is a crate of its own (`crates/gatotkaca-iouring-*` in the repository, and under the same names on crates.io), which the feature brings in.
 
 ## Install
 
@@ -509,7 +509,7 @@ Dropping the `Scheduler` cancels what is in flight and waits for the kernel to l
 
 **A scheduler of your own** drives a `Ring` of `ring` directly. It implements `WorkQueue` of `contracts::work`, where the ring puts what
 completions leave to do, and where it asks for room, for slots and for timers. Only `push` is a must; without the others an operation that finds no room
-is refused, and there are no timers. The documentation of the crate `gk-ring-core`, which the feature `ring` brings in, has a round by hand.
+is refused, and there are no timers. The documentation of the crate `gatotkaca-iouring-core`, which the feature `ring` brings in, has a round by hand.
 
 Never wait with `std::thread::sleep` on the thread of a ring: it sleeps over completions. Use `park_timeout`.
 

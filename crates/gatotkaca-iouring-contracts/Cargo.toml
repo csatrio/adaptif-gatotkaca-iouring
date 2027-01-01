@@ -1,0 +1,16 @@
+[package]
+name = "gatotkaca-iouring-contracts"
+description = "The interfaces between the gatotkaca-iouring crates: buffers, files, completions and the work they leave."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+# The rules of the agents are for the repository, not for who downloads the crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# No dependencies, of any kind (docs/QA.md Q20). `just check` refuses one.
+
+[lints]
+workspace = true

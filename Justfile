@@ -16,26 +16,26 @@ fmt: fmt-shell
 # Format check and lint, of the whole workspace and of the feature sets it hides. Writes nothing.
 check: check-shell
     cargo fmt --all -- --check -l
-    @[[ "$(cargo tree -q -p gk-ring-contracts -e all --prefix none | wc -l)" == 1 ]] || { echo "gk-ring-contracts has a dependency (docs/QA.md Q20)"; exit 1; }
+    @[[ "$(cargo tree -q -p gatotkaca-iouring-contracts -e all --prefix none | wc -l)" == 1 ]] || { echo "gatotkaca-iouring-contracts has a dependency (docs/QA.md Q20)"; exit 1; }
     @! cargo tree -q --workspace -e all --target all --prefix none | grep -E '^libc v[^ ]*-' || { echo "libc is not a stable version (docs/QA.md Q57)"; exit 1; }
     scripts/check_unwrap.sh
     scripts/check_option.sh
     scripts/check_tests_gated.sh
-    @! grep -rnE '^[^/"]*\b(loop|while)\b' crates/gk-ring-core/src --include='*.rs' || { echo "gk-ring-core does each step once: trying again is for gk-ring-scheduler (docs/QA.md Q26)"; exit 1; }
-    @! grep -rnE '^[^/]*(io::Error::(new|other)\(|ErrorKind::[A-Za-z]+\.into\(\)|from_raw_os_error\((libc::|-?[0-9]))' crates/*/src --include='*.rs' --exclude-dir=errors || { echo "an error we make ourselves is a constant of gk-ring-contracts/src/errors.rs (docs/QA.md Q29)"; exit 1; }
-    @! grep -rnE '^[^/]*\bpub use (::)?(gk_|io_uring|libc)' crates/gk-ring-core/src --include='*.rs' || { echo "gk-ring-core re-exports nothing of another crate (docs/QA.md Q52)"; exit 1; }
+    @! grep -rnE '^[^/"]*\b(loop|while)\b' crates/gatotkaca-iouring-core/src --include='*.rs' || { echo "gatotkaca-iouring-core does each step once: trying again is for gatotkaca-iouring-scheduler (docs/QA.md Q26)"; exit 1; }
+    @! grep -rnE '^[^/]*(io::Error::(new|other)\(|ErrorKind::[A-Za-z]+\.into\(\)|from_raw_os_error\((libc::|-?[0-9]))' crates/*/src --include='*.rs' --exclude-dir=errors || { echo "an error we make ourselves is a constant of gatotkaca-iouring-contracts/src/errors.rs (docs/QA.md Q29)"; exit 1; }
+    @! grep -rnE '^[^/]*\bpub use (::)?(gatotkaca_iouring_|io_uring|libc)' crates/gatotkaca-iouring-core/src --include='*.rs' || { echo "gatotkaca-iouring-core re-exports nothing of another crate (docs/QA.md Q52)"; exit 1; }
     cargo clippy -q --all-targets --message-format=short -- -D warnings
     cargo clippy -q --lib --message-format=short -- -D warnings -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented -D clippy::disallowed_methods
-    cargo clippy -q -p gk-ring-core --lib --no-default-features --message-format=short -- -D warnings
-    cargo clippy -q -p gk-ring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
-    cargo clippy -q -p gk-ring-core --lib --no-default-features --features net --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --features fs --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --features net --message-format=short -- -D warnings
     @# Hooks of newer kernels are left out: the rest still builds without them (docs/QA.md Q33). Apart, not to build the usual one again.
-    GK_RING_KERNEL=6.13 cargo clippy -q -p gk-ring-core --all-targets --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
-    GK_RING_KERNEL=5.0 cargo clippy -q -p gk-ring-core --lib --no-default-features --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
-    cargo clippy -q -p gk-ring-streams --lib --no-default-features --message-format=short -- -D warnings
-    cargo clippy -q -p gk-ring-streams --lib --message-format=short -- -D warnings
-    cargo clippy -q -p gk-ring-scheduler --lib --message-format=short -- -D warnings
-    cargo clippy -q -p gk-ring-timers --lib --message-format=short -- -D warnings
+    GK_RING_KERNEL=6.13 cargo clippy -q -p gatotkaca-iouring-core --all-targets --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
+    GK_RING_KERNEL=5.0 cargo clippy -q -p gatotkaca-iouring-core --lib --no-default-features --target-dir "$CARGO_TARGET_DIR/older" --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-streams --lib --no-default-features --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-streams --lib --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-scheduler --lib --message-format=short -- -D warnings
+    cargo clippy -q -p gatotkaca-iouring-timers --lib --message-format=short -- -D warnings
     @# The one library, with each feature alone and with none: a feature that lacks another it needs shows only so (docs/QA.md Q60).
     @for feature in "" contracts ring fs net scheduler bytes timers streams; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
     @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' crates/adaptif-gatotkaca-iouring/Cargo.toml | grep -cE '^[a-z-]+ = ')" == 9 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }

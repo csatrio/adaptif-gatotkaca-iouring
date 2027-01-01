@@ -6,11 +6,11 @@ version = 4
 name = "adaptif-gatotkaca-iouring"
 version = "0.2.0"
 dependencies = [
- "gk-ring-contracts",
- "gk-ring-core",
- "gk-ring-scheduler",
- "gk-ring-streams",
- "gk-ring-timers",
+ "gatotkaca-iouring-contracts",
+ "gatotkaca-iouring-core",
+ "gatotkaca-iouring-scheduler",
+ "gatotkaca-iouring-streams",
+ "gatotkaca-iouring-timers",
  "io-uring",
 ]
 
@@ -39,54 +39,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "gk-ring-contracts"
+name = "gatotkaca-iouring-contracts"
 version = "0.2.0"
 
 [[package]]
-name = "gk-ring-core"
+name = "gatotkaca-iouring-core"
 version = "0.2.0"
 dependencies = [
  "adaptif-gatotkaca-timers",
- "gk-ring-contracts",
- "gk-ring-scheduler",
+ "gatotkaca-iouring-contracts",
+ "gatotkaca-iouring-scheduler",
  "io-uring",
  "libc",
 ]
 
 [[package]]
-name = "gk-ring-scheduler"
+name = "gatotkaca-iouring-scheduler"
 version = "0.2.0"
 dependencies = [
  "adaptif-gatotkaca-timers",
- "gk-ring-contracts",
- "gk-ring-core",
- "gk-ring-streams",
- "gk-ring-timers",
+ "gatotkaca-iouring-contracts",
+ "gatotkaca-iouring-core",
+ "gatotkaca-iouring-streams",
+ "gatotkaca-iouring-timers",
  "io-uring",
  "libc",
 ]
 
 [[package]]
-name = "gk-ring-streams"
+name = "gatotkaca-iouring-streams"
 version = "0.2.0"
 dependencies = [
  "bytes",
- "gk-ring-contracts",
- "gk-ring-core",
- "gk-ring-scheduler",
- "gk-ring-timers",
+ "gatotkaca-iouring-contracts",
+ "gatotkaca-iouring-core",
+ "gatotkaca-iouring-scheduler",
+ "gatotkaca-iouring-timers",
  "io-uring",
  "libc",
 ]
 
 [[package]]
-name = "gk-ring-timers"
+name = "gatotkaca-iouring-timers"
 version = "0.2.0"
 dependencies = [
  "adaptif-gatotkaca-timers",
- "gk-ring-contracts",
- "gk-ring-core",
- "gk-ring-scheduler",
+ "gatotkaca-iouring-contracts",
+ "gatotkaca-iouring-core",
+ "gatotkaca-iouring-scheduler",
  "io-uring",
  "libc",
 ]
