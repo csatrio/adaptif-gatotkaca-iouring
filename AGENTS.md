@@ -274,6 +274,11 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   - What a test needs from another crate is a dev-dependency. A new crate among the dependencies is asked for first (Q8), and named in
     the script.
   - `just check` (`scripts/check_tests_gated.sh`) refuses the first, and a crate in the build of `adaptif-gatotkaca-iouring` that it does not know.
+- **Hard rule: `mod.rs` is only an index** (the user's rule). No code lives in a `mod.rs`: it holds the module's documentation, its
+  `mod` declarations, attributes, and the `use`/`pub use` lines that name what the module makes public or that its files reach
+  through `super`. Every function, type, constant, macro, test and other item goes in a file of its own beside it, one part per
+  file. It holds for every `mod.rs`, in the crates and in their tests; the tests of a `mod.rs` are a `tests.rs` beside it,
+  declared by `#[cfg(test)] mod tests;`.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

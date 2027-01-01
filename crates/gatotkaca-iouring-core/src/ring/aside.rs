@@ -9,7 +9,8 @@ use gatotkaca_iouring_contracts::{
 };
 
 use super::{
-    Operation, Shared,
+    Operation,
+    shared::Shared,
     slots::{HandedOver, LetGo, Token},
 };
 

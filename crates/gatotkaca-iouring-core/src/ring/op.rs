@@ -15,8 +15,8 @@ use gatotkaca_iouring_contracts::{
 use io_uring::squeue::Entry;
 
 use super::{
-    Shared,
     aside::{Aside, Taken, WhileAside},
+    shared::Shared,
     slots::{Found, Polled, Stored, Token},
 };
 
@@ -53,7 +53,7 @@ pub unsafe trait Operation: Unpin + 'static {
     /// result, handed on after the last one came.
     fn complete(self, result: io::Result<u32>, flags: u32) -> Self::Output;
 
-    /// The entry never reached the kernel, mostly for a reason of [`RingError`](super::RingError).
+    /// The entry never reached the kernel, mostly for a reason of [`RingError`].
     fn rejected(self, error: io::Error) -> Self::Output
     where
         Self: Sized,
@@ -75,7 +75,7 @@ pub unsafe trait Operation: Unpin + 'static {
     ///
     /// One that owns a buffer of the caller cannot end: its output hands the buffer back. One that owns only memory of its
     /// own, such as an address, leaks it (`Box::leak`, `mem::forget`) and returns an error, mostly
-    /// [`RingError::Closed`](super::RingError::Closed). What the kernel did meanwhile is not known: a file it opened stays
+    /// [`RingError::Closed`]. What the kernel did meanwhile is not known: a file it opened stays
     /// open.
     fn lost(self) -> Result<Self::Output, Self>
     where

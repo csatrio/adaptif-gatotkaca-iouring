@@ -3,7 +3,8 @@
 #   scripts/check_tests_gated.sh [<file.rs>...]    without files: the `src/` of every crate
 # Refused in `src/`: a module `tests` or `test` without `#[cfg(test)]` or `#[cfg(all(test, ...))]` directly above it, and a `#[test]`
 # or a `#[cfg(test)]` outside such a module. So a helper of the tests lives in the module too, and nothing of them is left in an
-# ordinary build. `#[cfg(doctest)]` is free: only `cargo test --doc` sets it.
+# ordinary build. `#[cfg(doctest)]` is free: only `cargo test --doc` sets it. A `tests.rs` file beside a `mod.rs` holds that module's
+# tests, declared by `#[cfg(test)] mod tests;` in the `mod.rs`.
 # Refused as well: a crate in the build of `adaptif-gatotkaca-iouring` that is not one of ours or of `allowed` below, which is what a
 # dependency of the tests would be if it moved among the others.
 set -euo pipefail
@@ -20,7 +21,7 @@ fi
     exit 1
 }
 awk '
-    FNR == 1 { gate = 0; inside = 0 }
+    FNR == 1 { gate = 0; inside = (FILENAME ~ /(^|\/)tests\.rs$/) }
     inside { next }
     /^#\[cfg\((all\()?test[,)]/ { gate = 1; next }
     /^(pub(\([a-z]+\))? )?mod tests?( \{|;)/ {

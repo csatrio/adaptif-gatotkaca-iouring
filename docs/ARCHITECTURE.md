@@ -19,21 +19,23 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 
 | File | Holds |
 |---|---|
-| `gatotkaca-iouring-contracts/src/buf/` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part. Their parameter `By` lets another crate implement them for `bytes` and the like, as `ring_bytes` of `gatotkaca-iouring-streams` does |
+| `gatotkaca-iouring-contracts/src/buf/` | `IoBuf`, `IoBufMut`: buffers an operation can own; `Slice`, a part of one, and `OutOfRange`, which hands the buffer back when there is no such part; `BufResult`, a result with its buffer. Their parameter `By` lets another crate implement them for `bytes` and the like, as `ring_bytes` of `gatotkaca-iouring-streams` does |
 | `gatotkaca-iouring-contracts/src/target/` | `AsTarget`, `Target`: how an operation names its file |
 | `gatotkaca-iouring-contracts/src/completion/` | `Completion`, `Completions`, `Ends` |
 | `gatotkaca-iouring-contracts/src/work/` | `Work`, what a completion leaves to do; `WorkQueue`, where the ring puts it, asks for room and lets operations wait for a slot; `Reaped`, what taking one completion brought; `Steps`, what makes room; `Wait` |
 | `gatotkaca-iouring-contracts/src/errors/` | `RingError`: every error the crates make themselves, and the `io::Error` it becomes |
 | `gatotkaca-iouring-contracts/src/builder/` | `GkRingBuilder`: every setting with its default; `TaskRun`, `SqPoll`, `IoPoll` |
 | `gatotkaca-iouring-contracts/src/socket/` | `SocketOptions`: options of sockets and the call that sets them. `options.rs` the list, `general.rs`, `ip.rs`, `tcp.rs`, `udp.rs` and `unix.rs` a table each, `value.rs` how values are written, `sys.rs` the call |
-| `gatotkaca-iouring-core/src/ring/mod.rs` | `Handle` starts operations; `Ring` enters the kernel, reaps and closes when told |
+| `gatotkaca-iouring-core/src/ring/handle.rs` | `Handle`: starts operations, cancels, opens and closes inboxes |
+| `gatotkaca-iouring-core/src/ring/driver.rs` | `Ring`: builds, enters the kernel, reaps and closes when told |
+| `gatotkaca-iouring-core/src/ring/shared.rs` | `Shared`, `Core`: the state a handle and its ring share, the queue of work, and the `Steps` a scheduler calls |
 | `gatotkaca-iouring-core/src/ring/op.rs` | `Operation`, the trait of every one-entry operation; `Op`, its future |
 | `gatotkaca-iouring-core/src/ring/aside.rs` | an operation whose result nobody waits for at the moment (`Op::set_aside`) |
 | `gatotkaca-iouring-core/src/ring/slots.rs` | the table of what is in flight and its state machine: no I/O, no foreign code, raw pointers, runs under miri; `Token` |
 | `gatotkaca-iouring-core/src/ring/uring.rs` | the ring of `io-uring` with its one `Submitter`, which knows the registered descriptor |
 | `gatotkaca-iouring-core/src/ring/timer.rs` | `RingTimer`, a timer of a ring as who waits sees it: `Timers` for `Handle` |
 | `gatotkaca-iouring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
-| `gatotkaca-iouring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `mod.rs` the entries, `register.rs` what is registered, `address.rs` messages to an inbox, `alarm.rs` a timer that stays |
+| `gatotkaca-iouring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `entries.rs` the ready-made entries, `register.rs` what is registered, `address.rs` messages to an inbox, `alarm.rs` a timer that stays |
 | `gatotkaca-iouring-core/build.rs` | sets `cfg(kernel = "...")` for each version that brought a feature, up to that of the kernel |
 | `gatotkaca-iouring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
 | `gatotkaca-iouring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
@@ -41,13 +43,14 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gatotkaca-iouring-scheduler/src/line.rs` | the operations that wait for a slot |
 | `gatotkaca-iouring-scheduler/src/idle.rs` | the multishot entries that can be stopped for them |
 | `gatotkaca-iouring-scheduler/src/cancels.rs` | what the kernel did not find when it was to be cancelled |
-| `gatotkaca-iouring-scheduler/src/timers.rs` | `sleep`, `timeout` and their futures, for any `Timers`; `Deadline` and the re-exported `adaptif-gatotkaca-timers` |
+| `gatotkaca-iouring-scheduler/src/timers/sleep.rs`, `timeout.rs` | `sleep`, `sleep_until`, `Sleep`; `timeout`, `timeout_at`, `Timeout`, for any `Timers` |
+| `gatotkaca-iouring-scheduler/src/timers/mod.rs` | the public module `timers`: its index and documentation; `Deadline`, `Timers`, `TimerFuture`, `TimerError` and the re-exported `adaptif-gatotkaca-timers` |
 | `gatotkaca-iouring-scheduler/src/timers/ring.rs` | the timers of the ring, and what the kernel is told of them |
 | `gatotkaca-iouring-scheduler/src/timers/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
 | `gatotkaca-iouring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 | `gatotkaca-iouring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gatotkaca-iouring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
-| `gatotkaca-iouring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
+| `gatotkaca-iouring-streams/src/net/` | the sockets of the standard library: `socket.rs` the shared socket, its modes and methods, `stop.rs` limits of time and waiting for room, `errors.rs` the errors, `message.rs` `MessageSocket` and IP addresses, `macros.rs` the methods every socket has; `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
 | `gatotkaca-iouring-streams/src/buffers.rs` | the memory of a pool: the ring the kernel picks from, the buffers, the stack of those that wait; runs under miri |
 
 ## The path of an operation

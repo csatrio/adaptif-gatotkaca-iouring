@@ -45,6 +45,7 @@ and needs no ring: keep it so.
 - A chunk is never longer than its setting says: a `BytesMut` can have more room than was asked for (`Room`).
 
 ### `net`
+- `src/net/mod.rs` is the index only: `socket.rs` the shared socket, its modes and methods, `stop.rs` limits of time and waiting for room, `errors.rs` the errors, `message.rs` `MessageSocket` and IP addresses, `macros.rs` the methods every socket has; `feed.rs`, `make.rs`, `accept.rs`, `tcp.rs`, `udp.rs` and `unix.rs` the rest.
 - The standard library is the measure: a method has its name, result and error. What differs is in the list at the top of `src/net/mod.rs`.
 - What cannot wait is the method of the standard library, not one of our own. The exception is `bind` (`make.rs`, Q54): the same steps as there, with the
   options in between. `made_as` in `tests/as_std.rs` compares what they leave. A socket with options is made with `Socket::made`, which reads its limits of time.

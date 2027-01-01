@@ -3,7 +3,7 @@
 #   scripts/check_option.sh [<file.rs>...]    without files: the `src/` of contracts, core and scheduler
 # Refused: a type `Option<...>` (a field, a parameter, a return type) without a comment `// OPTION: <why>` on its line or
 # directly above it. What the standard library returns is matched where it arrives and names no type, so it passes. Unit
-# tests, from `#[cfg(test)]` to the end of the file, are not looked at.
+# tests, from `#[cfg(test)]` to the end of the file, and a `tests.rs` file beside a `mod.rs`, are not looked at.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if (($# > 0)); then files=("$@"); else
@@ -17,7 +17,7 @@ fi
     exit 1
 }
 awk '
-    FNR == 1 { reason = 0; tests = 0 }
+    FNR == 1 { reason = 0; tests = (FILENAME ~ /(^|\/)tests\.rs$/) }
     /^#\[cfg\(test\)\]/ { tests = 1 }
     tests { next }
     # A comment block or an attribute stands between a reason and its line.
