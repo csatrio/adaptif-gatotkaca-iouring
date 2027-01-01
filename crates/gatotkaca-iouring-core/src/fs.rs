@@ -22,9 +22,9 @@ use io_uring::{
 };
 
 use crate::{
-    entry_len,
+    entry::{entry_len, with_safety},
     ring::{Handle, Op, Operation, SharedFd, opened},
-    with_safety, with_target,
+    with_target,
 };
 
 /// The offset that stands for the file's own position, as `read(2)` and `write(2)` use it.

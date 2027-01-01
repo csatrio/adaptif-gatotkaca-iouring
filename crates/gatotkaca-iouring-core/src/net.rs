@@ -32,9 +32,9 @@ use gatotkaca_iouring_contracts::{
 use io_uring::{opcode, squeue::Entry};
 
 use crate::{
-    entry_len,
+    entry::{entry_len, send_flags, with_safety},
     ring::{Handle, Op, Operation, SharedFd, opened},
-    send_flags, with_safety, with_target,
+    with_target,
 };
 
 /// The kernel may count bytes that it did not write (with `MSG_TRUNC`, and it drops them on a TCP stream), and `set_init` must not make

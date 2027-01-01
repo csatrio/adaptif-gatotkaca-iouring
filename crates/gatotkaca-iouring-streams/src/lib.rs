@@ -79,6 +79,8 @@ pub mod net;
 #[cfg(feature = "io")]
 mod pool;
 pub mod ring_bytes;
+#[cfg(feature = "io")]
+mod room;
 
 pub use bytes::{self, BytesMut};
 
@@ -87,7 +89,3 @@ pub use self::{
     file::{FileReader, read_file},
     pool::{MESSAGE_HEAD, Messages, Pool, Receiver},
 };
-
-/// Memory with room for one chunk and no more: a `BytesMut` can have more than it was asked for.
-#[cfg(feature = "io")]
-type Room = gatotkaca_iouring_contracts::buf::Slice<BytesMut, ring_bytes::ForBytes>;

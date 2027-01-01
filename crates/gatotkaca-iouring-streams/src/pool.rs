@@ -28,7 +28,7 @@ use gatotkaca_iouring_core::{
 };
 use io_uring::{cqueue, squeue::Entry, types::RecvMsgOut};
 
-use crate::{Room, buffers::Buffers, net::MessageSocket};
+use crate::{buffers::Buffers, net::MessageSocket, room::Room};
 
 /// Buffers that the kernel picks from, for all receives of a ring to share: idle connections hold none. Cheap to clone.
 ///

@@ -17,7 +17,7 @@ use gatotkaca_iouring_core::{
     ring::{Handle, Op, WhileAside},
 };
 
-use crate::Room;
+use crate::room::Room;
 
 /// Read the bytes `range` of `file` in order, or as many as there are: `..` for the whole file. Its own position is not used.
 ///

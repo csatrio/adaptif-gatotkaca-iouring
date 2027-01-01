@@ -8,9 +8,9 @@ use io_uring::{
 };
 
 #[cfg(kernel = "6.0")]
-use crate::send_flags;
+use crate::entry::send_flags;
 #[cfg(kernel = "5.19")]
-use crate::with_safety;
+use crate::entry::with_safety;
 use crate::{ring::Handle, with_target};
 
 /// Set `flags` on every entry but the last.

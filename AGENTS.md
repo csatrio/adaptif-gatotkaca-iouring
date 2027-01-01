@@ -113,8 +113,9 @@ The one library that users depend on, and the one that goes to crates.io under t
 brings a `gatotkaca-iouring-*` crate in, and `src/lib.rs` names it as a module. The `timers` feature is the `timers` module of `gatotkaca-iouring-scheduler`; it turns on `scheduler`. The only code here is `with_target!`.
 
 ## Rules
-- **Every gate is in `src/lib.rs`**, one `#[cfg(feature = "…")]` for each module, and nowhere else (the user's rule). The crates behind it
+- **Every gate of the modules is in `src/lib.rs`**, one `#[cfg(feature = "…")]` for each module, and nowhere else (the user's rule). The crates behind it
   are gated by being optional dependencies; only `gatotkaca-iouring-core` has features of its own (`fs`, `net`), which the features of the same name here turn on.
+  The README doctest structs in `src/readme.rs` carry their own `#[cfg(all(doctest, ...))]`.
 - **A feature lists every feature whose module its interface names**, so that any single feature builds alone. `just check` builds each one
   alone and with none, and fails if the list of features in `Cargo.toml` and in the `Justfile` differ in number.
 - **Everything is on by default** (the user's decision): the README works as written. A new feature is added to `default`.
@@ -274,11 +275,12 @@ before a diff; `just` for every workflow; `shellcheck` and `shfmt` (`just check-
   - What a test needs from another crate is a dev-dependency. A new crate among the dependencies is asked for first (Q8), and named in
     the script.
   - `just check` (`scripts/check_tests_gated.sh`) refuses the first, and a crate in the build of `adaptif-gatotkaca-iouring` that it does not know.
-- **Hard rule: `mod.rs` is only an index** (the user's rule). No code lives in a `mod.rs`: it holds the module's documentation, its
-  `mod` declarations, attributes, and the `use`/`pub use` lines that name what the module makes public or that its files reach
-  through `super`. Every function, type, constant, macro, test and other item goes in a file of its own beside it, one part per
-  file. It holds for every `mod.rs`, in the crates and in their tests; the tests of a `mod.rs` are a `tests.rs` beside it,
-  declared by `#[cfg(test)] mod tests;`.
+- **Hard rule: `lib.rs` and `mod.rs` are index only** (the user's rule). No code lives in a `lib.rs` or a `mod.rs`: each holds the
+  module's documentation, its `mod` declarations, attributes, the `macro_rules!` definitions (macros are allowed there), and the
+  `use`/`pub use` lines that name what the module makes public or that its files reach through `super`/`crate`. Every function,
+  type, constant, test and other item goes in a file of its own beside it, one part per file. It holds for every `lib.rs` and
+  `mod.rs`, in the crates and in their tests; the tests of a `lib.rs` or `mod.rs` are a `tests.rs` beside it, declared by
+  `#[cfg(test)] mod tests;`.
 - Run `just verify` before saying work is done, and report its real result.
 - Commit each phase whose gate is green, without waiting to be asked, so a finished phase is not lost. Tag and push only
   when asked. Before a tag, add its `docs/CHANGELOG.md` entry and commit it.

@@ -42,8 +42,8 @@ for it (Q33).
 | id | behaviour | source | decision | status | evidence |
 |---|---|---|---|---|---|
 | P1 | An operation is queued when started and reaches the kernel at the next submit or park, or when the queue is full. | `uring/mod.rs` `push_op` | same | ported | `tests/ring.rs` p1 |
-| P2 | Queue full: it is submitted to make room; if that fails, the operation ends with the error and its buffer comes back. | `reserve_sqes`, `op/submit.rs` | same | ported | `tests/ring.rs` p2; the scheduler makes the room (Q26): `gatotkaca-iouring-scheduler/src/lib.rs` p2, `tests/by_hand.rs` |
-| P3 | `EAGAIN`/`EBUSY` from a submit: completions are reaped and it is tried again, but only while reaping makes progress; then the error is returned. | `UringInner::submit` | change: G1 | ported | `gatotkaca-iouring-scheduler/src/lib.rs` p3, against a scripted ring; `tests/ring.rs` p2_p3 passes through a full queue |
+| P2 | Queue full: it is submitted to make room; if that fails, the operation ends with the error and its buffer comes back. | `reserve_sqes`, `op/submit.rs` | same | ported | `tests/ring.rs` p2; the scheduler makes the room (Q26): `gatotkaca-iouring-scheduler/src/tests.rs` p2, `tests/by_hand.rs` |
+| P3 | `EAGAIN`/`EBUSY` from a submit: completions are reaped and it is tried again, but only while reaping makes progress; then the error is returned. | `UringInner::submit` | change: G1 | ported | `gatotkaca-iouring-scheduler/src/tests.rs` p3, against a scripted ring; `tests/ring.rs` p2_p3 passes through a full queue |
 | P4 | `submit` never waits, and enters the kernel only if something is queued, task work is flagged or completions overflowed. | `nothing_to_enter` | same | ported | `crates/gatotkaca-iouring-scheduler/tests/driving.rs` p4; that it skips the kernel is by reading |
 | P5 | `park` waits for at least one completion; it does not sleep if collected wakes are pending. | `inner_park` | same | ported | `crates/gatotkaca-iouring-scheduler/tests/driving.rs` p5 |
 | P6 | `park_timeout`: a time-out is a normal return. | `wait` | same | ported | `crates/gatotkaca-iouring-scheduler/tests/driving.rs` p6 |

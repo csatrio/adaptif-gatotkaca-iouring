@@ -5,7 +5,7 @@ Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51, Q54, Q61; for `ring_bytes` 
 
 ## What the crate is
 The sockets of the standard library on the ring (`src/net/`), and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gatotkaca-iouring-core`. `src/file.rs`: `read_file`, for files with an end.
-`src/pool.rs`: `Pool` and its `Receiver`, multishot for sockets, pipes and terminals, and `Messages`, the same with the senders. `src/buffers.rs`: the memory of a pool. `for_each` of
+`src/pool.rs`: `Pool` and its `Receiver`, multishot for sockets, pipes and terminals, and `Messages`, the same with the senders. `src/room.rs`: `Room`, memory with room for one chunk. `src/buffers.rs`: the memory of a pool. `for_each` of
 both is the task. There is no executor.
 
 ## Dependencies
