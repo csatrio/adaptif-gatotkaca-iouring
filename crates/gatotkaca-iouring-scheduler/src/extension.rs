@@ -57,7 +57,7 @@ pub struct Round {
 ///
 /// | Feature | In an extension |
 /// |---|---|
-/// | timers | none: the ring has some (`gatotkaca-iouring-timers`). For others [`limit`](Self::limit), to sleep no longer than until the next, and [`after_reap`](Self::after_reap), to wake those that are due |
+/// | timers | none: the ring has some (`timers` module). For others [`limit`](Self::limit), to sleep no longer than until the next, and [`after_reap`](Self::after_reap), to wake those that are due |
 /// | waiting for several completions at once | [`wait`](Self::wait) |
 /// | submitting while tasks still run, every so many entries | [`settings`](Self::settings): a queue of so many `entries` |
 /// | fetching what the kernel has ready behind the first completions | [`again`](Self::again), with [`Handle::backlog`] |

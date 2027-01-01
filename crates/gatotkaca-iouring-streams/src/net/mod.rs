@@ -128,7 +128,7 @@ use gatotkaca_iouring_core::{
     ring::{Handle, Op, Operation},
     with_target,
 };
-use gatotkaca_iouring_timers::{Deadline, sleep_until};
+use gatotkaca_iouring_scheduler::timers::{Deadline, sleep_until};
 use io_uring::{opcode, squeue::Entry};
 
 pub use self::{

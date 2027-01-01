@@ -19,9 +19,9 @@ use gatotkaca_iouring_core::{
     fs, net,
     ring::{Operation, SharedFd},
 };
+use gatotkaca_iouring_scheduler::timers::sleep;
 use gatotkaca_iouring_scheduler::{Extension, GkRingBuilder, IoPoll, Scheduler, SqPoll, TaskRun};
 use gatotkaca_iouring_streams::{Pool, read_file};
-use gatotkaca_iouring_timers::sleep;
 use io_uring::{
     opcode,
     squeue::{Entry, Flags},

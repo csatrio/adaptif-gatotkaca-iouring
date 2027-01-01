@@ -18,8 +18,8 @@ use std::{
 use common::*;
 use gatotkaca_iouring_contracts::completion::Ends;
 use gatotkaca_iouring_core::ring::{Handle, Op};
+use gatotkaca_iouring_scheduler::timers::{Sleep, sleep};
 use gatotkaca_iouring_scheduler::{Extension, GkRingBuilder, Round, Scheduler};
-use gatotkaca_iouring_timers::{Sleep, sleep};
 use io_uring::opcode;
 
 /// Starts one operation each time before the kernel is entered, when it is told to.

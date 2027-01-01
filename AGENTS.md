@@ -82,9 +82,8 @@ file holds: `docs/ARCHITECTURE.md`.
 |---|---|
 | `crates/gatotkaca-iouring-contracts/` | what crosses crates: traits and plain data |
 | `crates/gatotkaca-iouring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
-| `crates/gatotkaca-iouring-scheduler/` | when the ring is driven, the queue of work, `Extension` |
+| `crates/gatotkaca-iouring-scheduler/` | when the ring is driven, the queue of work, `Extension`, and the `timers` module (`sleep`, `timeout`, `GlobalTimer`) |
 | `crates/gatotkaca-iouring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
-| `crates/gatotkaca-iouring-timers/` | `sleep` and `timeout`, on the timers of a ring or of `GlobalTimer`, which has a thread |
 | `src/` (root package `adaptif-gatotkaca-iouring`) | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
 - Every crate name starts with `gatotkaca-iouring-` (`docs/QA.md` Q64), but that of the one library, which is the user's. A new crate becomes a feature
@@ -111,7 +110,7 @@ It is the root package: `Cargo.toml`, `src/lib.rs` and `tests/paths.rs` at the r
 
 ## What it is
 The one library that users depend on, and the one that goes to crates.io under this name. It has no code of its own: each Cargo feature
-brings one `gatotkaca-iouring-*` crate in, and `src/lib.rs` names it as a module. The only exception is `with_target!`.
+brings a `gatotkaca-iouring-*` crate in, and `src/lib.rs` names it as a module. The `timers` feature is the `timers` module of `gatotkaca-iouring-scheduler`; it turns on `scheduler`. The only code here is `with_target!`.
 
 ## Rules
 - **Every gate is in `src/lib.rs`**, one `#[cfg(feature = "…")]` for each module, and nowhere else (the user's rule). The crates behind it
@@ -120,7 +119,7 @@ brings one `gatotkaca-iouring-*` crate in, and `src/lib.rs` names it as a module
   alone and with none, and fails if the list of features in `Cargo.toml` and in the `Justfile` differ in number.
 - **Everything is on by default** (the user's decision): the README works as written. A new feature is added to `default`.
 - **A new crate of the workspace** gets a feature, a line in `src/lib.rs`, in the table at its top and in that of the README, a name in
-  `tests/paths.rs`, and its place in the loop of `just check`.
+  `tests/paths.rs`, and its place in the loop of `just check`. A new module that a feature names is re-exported in `src/lib.rs` the same way.
 - **No logic here.** What is more than a re-export belongs in the crate it is about.
 - `bytes` and `io_uring` are re-exported, because their types are in the interface: one who depends on this crate alone names them through it.
   `gatotkaca-iouring-core` itself still re-exports nothing (Q52).

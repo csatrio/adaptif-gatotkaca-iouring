@@ -10,7 +10,6 @@ dependencies = [
  "gatotkaca-iouring-core",
  "gatotkaca-iouring-scheduler",
  "gatotkaca-iouring-streams",
- "gatotkaca-iouring-timers",
  "io-uring",
 ]
 
@@ -61,7 +60,6 @@ dependencies = [
  "gatotkaca-iouring-contracts",
  "gatotkaca-iouring-core",
  "gatotkaca-iouring-streams",
- "gatotkaca-iouring-timers",
  "io-uring",
  "libc",
 ]
@@ -71,19 +69,6 @@ name = "gatotkaca-iouring-streams"
 version = "0.2.0"
 dependencies = [
  "bytes",
- "gatotkaca-iouring-contracts",
- "gatotkaca-iouring-core",
- "gatotkaca-iouring-scheduler",
- "gatotkaca-iouring-timers",
- "io-uring",
- "libc",
-]
-
-[[package]]
-name = "gatotkaca-iouring-timers"
-version = "0.2.0"
-dependencies = [
- "adaptif-gatotkaca-timers",
  "gatotkaca-iouring-contracts",
  "gatotkaca-iouring-core",
  "gatotkaca-iouring-scheduler",

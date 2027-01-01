@@ -11,7 +11,7 @@
 //! | `net` | `net` | the operations on sockets | `ring` |
 //! | `scheduler` | `scheduler` | what drives a ring: `Scheduler`, `Extension` | `ring` |
 //! | `bytes` | `bytes`, `ring_bytes` | the `bytes` crate, with `Bytes` and `BytesMut` as buffers of the ring | `contracts` |
-//! | `timers` | `timers` | `sleep` and `timeout`, on a ring or on a `GlobalTimer` | `contracts` |
+//! | `timers` | `timers` | `sleep` and `timeout`, on a ring or on a `GlobalTimer` | `scheduler` |
 //! | `streams` | `streams` | the sockets of the standard library; files and sockets as streams of chunks | `fs`, `net`, `bytes`, `timers` |
 //!
 //! A ring that somebody drives is `ring` with `scheduler`. The README has an example for each part.
@@ -36,6 +36,9 @@ pub use gatotkaca_iouring_core::ring;
 /// What drives a ring: when to enter the kernel, how long to sleep, shutting down.
 #[cfg(feature = "scheduler")]
 pub use gatotkaca_iouring_scheduler as scheduler;
+/// `sleep`, `timeout` and `GlobalTimer`.
+#[cfg(feature = "timers")]
+pub use gatotkaca_iouring_scheduler::timers;
 /// The sockets of the standard library, and files and sockets as streams of chunks.
 #[cfg(feature = "streams")]
 pub use gatotkaca_iouring_streams as streams;
@@ -45,9 +48,6 @@ pub use gatotkaca_iouring_streams::bytes;
 /// What makes `Bytes` and `BytesMut` buffers of the ring.
 #[cfg(feature = "bytes")]
 pub use gatotkaca_iouring_streams::ring_bytes;
-/// `sleep` and `timeout`.
-#[cfg(feature = "timers")]
-pub use gatotkaca_iouring_timers as timers;
 /// The crate `io-uring`, in the version of the ring: an operation of your own builds its entry with it.
 #[cfg(feature = "ring")]
 pub use io_uring;
@@ -98,8 +98,3 @@ struct SchedulerReadme;
 #[cfg(all(doctest, feature = "streams"))]
 #[doc = include_str!("../crates/gatotkaca-iouring-streams/README.md")]
 struct StreamsReadme;
-
-/// The examples of the timers crate's README, which use this crate with all its features.
-#[cfg(all(doctest, feature = "ring", feature = "timers"))]
-#[doc = include_str!("../crates/gatotkaca-iouring-timers/README.md")]
-struct TimersReadme;

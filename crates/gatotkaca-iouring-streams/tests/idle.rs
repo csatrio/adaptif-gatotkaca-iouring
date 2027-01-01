@@ -26,13 +26,13 @@ use gatotkaca_iouring_core::{
     net,
     ring::{Handle, SharedFd},
 };
+use gatotkaca_iouring_scheduler::timers::{sleep, timeout};
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gatotkaca_iouring_streams::{
     Pool, Receiver,
     net::{TcpListener, UdpSocket},
     read_file,
 };
-use gatotkaca_iouring_timers::{sleep, timeout};
 
 const LONG: Duration = Duration::from_secs(5);
 const SLOTS: u32 = 8;

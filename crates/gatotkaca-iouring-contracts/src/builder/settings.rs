@@ -114,7 +114,7 @@ pub struct GkRingBuilder {
     /// How long a socket for messages of `gatotkaca_iouring_streams::net` waits before it tries again to send to a peer without room that it is not
     /// connected to: only for a connected one the kernel tells when there is some. Default: 1 ms.
     pub send_retry: Duration,
-    /// The finest time that timers tell apart, those of a ring and those of `gatotkaca_iouring_timers::GlobalTimer`: each is late by up to that much,
+    /// The finest time that timers tell apart, those of a ring and those of `gatotkaca_iouring_scheduler::timers::GlobalTimer`: each is late by up to that much,
     /// and never early. At least a nanosecond is used. Finer ones wake the thread more often. Default: 1 ms.
     pub timer_tick: Duration,
     /// Whether a scheduler keeps one slot of the ring for its timers: a timer of the kernel lies there and ends the sleep of the ring when

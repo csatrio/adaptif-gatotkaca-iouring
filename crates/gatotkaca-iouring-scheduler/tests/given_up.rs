@@ -22,7 +22,7 @@ use std::{
 use common::*;
 use gatotkaca_iouring_core::ring::Handle;
 use gatotkaca_iouring_scheduler::Scheduler;
-use gatotkaca_iouring_timers::{Deadline, GlobalTimer, Sleep, Timers, sleep, sleep_until, timeout};
+use gatotkaca_iouring_scheduler::timers::{Deadline, GlobalTimer, Sleep, Timers, sleep, sleep_until, timeout};
 
 /// The bytes the process holds: what it took less what it gave back.
 static HELD: AtomicIsize = AtomicIsize::new(0);

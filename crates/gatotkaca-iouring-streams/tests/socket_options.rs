@@ -19,8 +19,8 @@ use std::{
 use common::*;
 use gatotkaca_iouring_contracts::socket::{Interface, Linger, SocketOptions};
 use gatotkaca_iouring_core::ring::SharedFd;
+use gatotkaca_iouring_scheduler::timers::timeout;
 use gatotkaca_iouring_streams::net;
-use gatotkaca_iouring_timers::timeout;
 use libc::{IPPROTO_IP as IP, IPPROTO_IPV6 as V6, IPPROTO_TCP as TCP, IPPROTO_UDP as UDP, SOL_SOCKET as ANY};
 
 fn options() -> SocketOptions {

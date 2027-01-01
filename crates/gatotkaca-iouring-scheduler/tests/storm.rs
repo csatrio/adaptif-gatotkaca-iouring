@@ -44,8 +44,8 @@ use gatotkaca_iouring_core::{
     advanced::{chain, poll_multi, quiet_chain},
     ring::{Close, Handle, Op, Operation, SharedFd, Token, WhileAside},
 };
+use gatotkaca_iouring_scheduler::timers::{Deadline, Sleep, sleep};
 use gatotkaca_iouring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
-use gatotkaca_iouring_timers::{Deadline, Sleep, sleep};
 use io_uring::{
     opcode,
     squeue::Entry,

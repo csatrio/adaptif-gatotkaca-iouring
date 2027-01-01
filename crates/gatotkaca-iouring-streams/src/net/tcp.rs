@@ -17,7 +17,7 @@ use gatotkaca_iouring_core::{
     ring::Handle,
 };
 
-use gatotkaca_iouring_timers::Deadline;
+use gatotkaca_iouring_scheduler::timers::Deadline;
 
 use super::{
     Modes, Socket,

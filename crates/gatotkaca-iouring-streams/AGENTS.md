@@ -9,8 +9,8 @@ The sockets of the standard library on the ring (`src/net/`), and files and sock
 both is the task. There is no executor.
 
 ## Dependencies
-`gatotkaca-iouring-contracts` and `bytes`, and with the feature `io` (on by default) `gatotkaca-iouring-core` (with `fs` and `net`), `gatotkaca-iouring-timers`, `io-uring` and `libc`.
-The scheduler is only for the tests. `bytes` has a minimum and no upper limit (Q57): it must be the same crate as that of the callers.
+`gatotkaca-iouring-contracts` and `bytes`, and with the feature `io` (on by default) `gatotkaca-iouring-core` (with `fs` and `net`), `gatotkaca-iouring-scheduler`, `io-uring` and `libc`.
+The scheduler is there for its `timers` module. `bytes` has a minimum and no upper limit (Q57): it must be the same crate as that of the callers.
 
 ## `ring_bytes`
 `src/ring_bytes.rs`: the buffer traits of `gatotkaca-iouring-contracts`, implemented for `Bytes` and `BytesMut`, the one shared adapter. It builds without `io`

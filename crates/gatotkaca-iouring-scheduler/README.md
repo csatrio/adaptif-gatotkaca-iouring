@@ -2,11 +2,13 @@
 
 Drives a ring of [`gatotkaca-iouring-core`](https://crates.io/crates/gatotkaca-iouring-core): when to enter the kernel, how
 to retry when the kernel or a queue has no room, how long to sleep, what completions leave to do and in which order, and how
-long a shutdown waits.
+long a shutdown waits. Its `timers` module adds `sleep`, `sleep_until`, `timeout`, `timeout_at` and a `GlobalTimer` for
+deadlines that hold across threads.
 
 This crate backs the `scheduler` feature of [`adaptif-gatotkaca-iouring`](https://crates.io/crates/adaptif-gatotkaca-iouring),
-where it is the module `scheduler`. It is no executor: it wakes tasks and never polls one. Poll your futures on whatever
-executor or loop you have, and call `Scheduler` when nothing is ready.
+where it is the module `scheduler`, and the `timers` feature, where its `timers` module is the module `timers`. It is no
+executor: it wakes tasks and never polls one. Poll your futures on whatever executor or loop you have, and call `Scheduler`
+when nothing is ready.
 
 ## Install
 
@@ -31,7 +33,7 @@ gatotkaca-iouring-scheduler = "0.2"
 | `submit` | hands over what tasks started, delivers what is done, and does not wait |
 | `park`, `park_timeout` | the same, and sleeps in the kernel until a completion or the time is over |
 | Retries | makes room in a full queue (`full_queue_submits`), tries again after `EBUSY` and `EAGAIN` while reaping brings something, and passes over `EINTR` |
-| Timers | one multishot timer per ring, with `timer_tick` and one slot kept for it (`timer_slot`); `gatotkaca-iouring-timers` builds on it |
+| Timers | one multishot timer per ring, with `timer_tick` and one slot kept for it (`timer_slot`); the `timers` module builds `sleep`, `timeout` and `GlobalTimer` on them |
 | Work queue | runs what completions leave to do, in the order they came; a panic in one piece leaves the others for the next call |
 | Shutdown | cancels what is in flight and waits up to `shutdown_wait` for the kernel; whoever is still waiting is woken after that |
 | `Extension` | code at fixed points of the scheduler, for what an advanced feature needs for the whole ring |

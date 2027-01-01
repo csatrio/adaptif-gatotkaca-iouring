@@ -39,8 +39,8 @@ net = ["ring", "gatotkaca-iouring-core/net"]
 scheduler = ["ring", "dep:gatotkaca-iouring-scheduler"]
 # `Bytes` and `BytesMut` as buffers, and the `bytes` crate.
 bytes = ["contracts", "dep:gatotkaca-iouring-streams"]
-# `sleep` and `timeout`. They need no ring: `GlobalTimer` has a thread of its own.
-timers = ["contracts", "dep:gatotkaca-iouring-timers"]
+# `sleep` and `timeout`, in a module of the scheduler. `GlobalTimer` has a thread of its own.
+timers = ["scheduler"]
 # The sockets of the standard library, and files and sockets as streams of chunks.
 streams = ["fs", "net", "bytes", "timers", "gatotkaca-iouring-streams/io"]
 
@@ -49,7 +49,6 @@ gatotkaca-iouring-contracts = { workspace = true, optional = true }
 gatotkaca-iouring-core = { workspace = true, optional = true }
 gatotkaca-iouring-scheduler = { workspace = true, optional = true }
 gatotkaca-iouring-streams = { workspace = true, optional = true }
-gatotkaca-iouring-timers = { workspace = true, optional = true }
 io-uring = { workspace = true, optional = true }
 
 [lints]
@@ -73,7 +72,6 @@ gatotkaca-iouring-contracts = { version = "0.2.0", path = "crates/gatotkaca-iour
 gatotkaca-iouring-core = { version = "0.2.0", path = "crates/gatotkaca-iouring-core", default-features = false }
 gatotkaca-iouring-scheduler = { version = "0.2.0", path = "crates/gatotkaca-iouring-scheduler" }
 gatotkaca-iouring-streams = { version = "0.2.0", path = "crates/gatotkaca-iouring-streams", default-features = false }
-gatotkaca-iouring-timers = { version = "0.2.0", path = "crates/gatotkaca-iouring-timers" }
 # A minimum each, the oldest with which everything builds and the tests pass, and nothing newer is shut out (docs/QA.md Q57).
 adaptif-gatotkaca-timers = ">=0.1.0"
 bytes = ">=1.9"

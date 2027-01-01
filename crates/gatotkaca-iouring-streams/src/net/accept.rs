@@ -8,7 +8,7 @@ use std::{
 
 use gatotkaca_iouring_contracts::{builder::GkRingBuilder, completion::Completion, target::Target};
 use gatotkaca_iouring_core::{advanced::accept_multi, net::Address, ring::Handle};
-use gatotkaca_iouring_timers::Deadline;
+use gatotkaca_iouring_scheduler::timers::Deadline;
 use io_uring::squeue::Entry;
 
 use super::{

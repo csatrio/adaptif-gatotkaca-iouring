@@ -107,7 +107,7 @@ impl TimerFuture for RingTimer {
 }
 
 /// The timers of the ring, which whoever drives it keeps
-/// ([`WorkQueue::timers`](gatotkaca_iouring_contracts::work::WorkQueue::timers)). `gatotkaca-iouring-timers` has the futures.
+/// ([`WorkQueue::timers`](gatotkaca_iouring_contracts::work::WorkQueue::timers)). The `timers` module of `gatotkaca-iouring-scheduler` has the futures.
 impl Timers for Handle {
     type Timer = RingTimer;
 

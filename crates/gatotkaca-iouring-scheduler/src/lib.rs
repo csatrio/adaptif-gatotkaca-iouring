@@ -42,7 +42,7 @@ mod cancels;
 mod extension;
 mod idle;
 mod line;
-mod timers;
+pub mod timers;
 
 use std::{
     any::Any,

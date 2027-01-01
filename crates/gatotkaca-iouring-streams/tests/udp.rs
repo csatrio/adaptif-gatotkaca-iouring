@@ -23,9 +23,9 @@ use std::{
 use common::*;
 use gatotkaca_iouring_contracts::socket::SocketOptions;
 use gatotkaca_iouring_core::ring::Handle;
+use gatotkaca_iouring_scheduler::timers::timeout;
 use gatotkaca_iouring_scheduler::{Extension, GkRingBuilder, Round, Scheduler, SqPoll, TaskRun};
 use gatotkaca_iouring_streams::{Pool, net::UdpSocket};
-use gatotkaca_iouring_timers::timeout;
 
 const LONG: Duration = Duration::from_secs(5);
 

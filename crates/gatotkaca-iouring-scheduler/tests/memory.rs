@@ -21,8 +21,8 @@ use gatotkaca_iouring_core::{
     advanced::chain,
     ring::{Handle, Op, SharedFd, Token, WhileAside},
 };
+use gatotkaca_iouring_scheduler::timers::{sleep, timeout};
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
-use gatotkaca_iouring_timers::{sleep, timeout};
 use held::{ROUNDS, growth, growth_over};
 use io_uring::{
     opcode,

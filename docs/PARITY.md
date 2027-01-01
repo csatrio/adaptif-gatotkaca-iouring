@@ -32,7 +32,7 @@ for it (Q33).
 | `driver/readiness.rs`, `op/poll.rs` | 1,560 | later: stream hook |
 | `driver/ring.rs` | 230 | drop: Q9 |
 | `driver/kernel.rs` | 230 | `ring`: one check when the ring is built; `build.rs`: the version decides which hooks there are (Q33) |
-| `time/driver/` (parks until the next timer) | 3435 | the wheel: that of the crate `adaptif-gatotkaca-timers` (Q62). The driver: anew, `gatotkaca-iouring-scheduler/src/timers.rs` (Q46) and `gatotkaca-iouring-timers` (Q47). Left out: paused clocks, `Interval`, the coarse clock |
+| `time/driver/` (parks until the next timer) | 3435 | the wheel: that of the crate `adaptif-gatotkaca-timers` (Q62). The driver: anew, `gatotkaca-iouring-scheduler/src/timers/ring.rs` (Q46) and `gatotkaca-iouring-scheduler/src/timers.rs` (Q47). Left out: paused clocks, `Interval`, the coarse clock |
 | `driver/op/{fadvise,mkdir,rename,symlink,unlink,splice,shutdown,sockopt,cancel_fd}.rs` | 540 | later: operation trait |
 | `fs/`, `net/`, `io/`, `tls/` | 23,000 | drop: Q4 |
 | `runtime`, `scheduler`, `task`, the rest of `time`, `multi_thread`, `builder`, `macros`; the shim, macro and bench crates | the rest | drop: Q19 |

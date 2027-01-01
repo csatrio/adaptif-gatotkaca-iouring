@@ -20,8 +20,8 @@ use std::{
 
 use common::*;
 use gatotkaca_iouring_core::{advanced::InboxAddress, ring::Handle};
+use gatotkaca_iouring_scheduler::timers::{Deadline, GlobalTimer, Sleep, Timers, sleep, sleep_until, timeout, timeout_at};
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler};
-use gatotkaca_iouring_timers::{Deadline, GlobalTimer, Sleep, Timers, sleep, sleep_until, timeout, timeout_at};
 
 fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)

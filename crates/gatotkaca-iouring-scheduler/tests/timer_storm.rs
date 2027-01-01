@@ -20,8 +20,8 @@ use std::{
 use common::*;
 use gatotkaca_iouring_contracts::{completion::Ends, work::Wait};
 use gatotkaca_iouring_core::ring::Handle;
+use gatotkaca_iouring_scheduler::timers::{Deadline, Sleep, sleep};
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
-use gatotkaca_iouring_timers::{Deadline, Sleep, sleep};
 use io_uring::{opcode, types::CancelBuilder};
 
 /// Later than this is late, besides the tick. A thread that has a core for itself is within 1 ms.

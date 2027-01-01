@@ -20,8 +20,8 @@ use std::{
 use common::*;
 use gatotkaca_iouring_contracts::{completion::Ends, work::Wait};
 use gatotkaca_iouring_core::ring::Handle;
+use gatotkaca_iouring_scheduler::timers::{Deadline, Sleep, sleep, sleep_until};
 use gatotkaca_iouring_scheduler::{Extension, GkRingBuilder, IoPoll, Round, Scheduler, SqPoll, TaskRun};
-use gatotkaca_iouring_timers::{Deadline, Sleep, sleep, sleep_until};
 use io_uring::{
     opcode,
     types::{CancelBuilder, Fd},

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gatotkaca_iouring_timers::{
+use gatotkaca_iouring_scheduler::timers::{
     Deadline,
     adaptif_gatotkaca_timers::{TimerLocalWheel, contracts::TimerDrive},
     sleep_until, timeout, timeout_at,

@@ -31,7 +31,7 @@ compiled. All are on by default.
 | `scheduler` | `scheduler` | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down. Leave it out only if you write your own | `ring` |
 | `streams` | `streams` | The sockets of the standard library (`streams::net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | `fs`, `net`, `bytes`, `timers` |
 | `bytes` | `bytes`, `ring_bytes` | Lets `Bytes` and `BytesMut` be buffers of the ring. `bytes` is the crate of that name | `contracts` |
-| `timers` | `timers` | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | `contracts` |
+| `timers` | `timers` | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | `scheduler` |
 | `contracts` | `contracts` | The traits, settings, errors and `SocketOptions` that the others share: for the options of sockets, and to plug in your own buffers, files or scheduler | |
 
 ```text
@@ -48,7 +48,8 @@ ring  ────────────────────  the kernel
 The ring only queues entries, hands them to the kernel when told, and takes completions off. Every decision about time and order is the
 scheduler's. That is why you can replace either.
 
-Each part is a crate of its own (`crates/gatotkaca-iouring-*` in the repository, and under the same names on crates.io), which the feature brings in.
+All parts but `timers` are crates of their own (`crates/gatotkaca-iouring-*` in the repository, and under the same names on crates.io), which the feature brings in;
+`timers` is the module `timers` of the scheduler crate.
 
 ## Install
 
@@ -450,7 +451,7 @@ Make the pool once for each ring, with a number no other group of buffers has: `
 
 ## Timers
 
-`timers` has `sleep`, `sleep_until`, `timeout` and `timeout_at`. The first argument says who keeps the timer, and you choose it each time:
+`timers` has `sleep`, `sleep_until`, `timeout` and `timeout_at` (the module `timers` of the scheduler crate). The first argument says who keeps the timer, and you choose it each time:
 
 | | The ring (`&Handle`) | A `GlobalTimer` |
 |---|---|---|

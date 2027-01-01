@@ -32,7 +32,7 @@ use gatotkaca_iouring_contracts::{
     work::{Idle, Place},
 };
 use gatotkaca_iouring_core::ring::{Handle, Token};
-use gatotkaca_iouring_timers::{Deadline, sleep_until};
+use gatotkaca_iouring_scheduler::timers::{Deadline, sleep_until};
 use io_uring::squeue::Entry;
 
 use super::Socket;

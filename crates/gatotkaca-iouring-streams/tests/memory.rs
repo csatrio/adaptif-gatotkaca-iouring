@@ -18,13 +18,13 @@ use std::{
 use common::*;
 use gatotkaca_iouring_contracts::socket::SocketOptions;
 use gatotkaca_iouring_core::ring::{Handle, SharedFd};
+use gatotkaca_iouring_scheduler::timers::timeout;
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gatotkaca_iouring_streams::{
     Pool,
     net::{TcpListener, TcpStream, UdpSocket},
     read_file,
 };
-use gatotkaca_iouring_timers::timeout;
 use held::growth_over;
 
 const SHORT: Duration = Duration::from_millis(1);

@@ -35,7 +35,6 @@ check: check-shell
     cargo clippy -q -p gatotkaca-iouring-streams --lib --no-default-features --message-format=short -- -D warnings
     cargo clippy -q -p gatotkaca-iouring-streams --lib --message-format=short -- -D warnings
     cargo clippy -q -p gatotkaca-iouring-scheduler --lib --message-format=short -- -D warnings
-    cargo clippy -q -p gatotkaca-iouring-timers --lib --message-format=short -- -D warnings
     @# The one library, with each feature alone and with none: a feature that lacks another it needs shows only so (docs/QA.md Q60).
     @for feature in "" contracts ring fs net scheduler bytes timers streams; do cargo clippy -q -p adaptif-gatotkaca-iouring --all-targets --no-default-features --features "$feature" --message-format=short -- -D warnings || { echo "adaptif-gatotkaca-iouring does not build with only the feature '$feature'"; exit 1; }; done
     @[[ "$(sed -n '/^\[features\]/,/^\[dependencies\]/p' Cargo.toml | grep -cE '^[a-z-]+ = ')" == 9 ]] || { echo "a feature of adaptif-gatotkaca-iouring was added or removed: the list in the line above follows it"; exit 1; }

@@ -20,7 +20,7 @@ use adaptif_gatotkaca_timers::{
 };
 use gatotkaca_iouring_contracts::builder::GkRingBuilder;
 
-use crate::poller::Poller;
+use super::poller::Poller;
 
 /// Timers for tasks on every thread, for a deadline that holds for several rings. It has a thread that does nothing else.
 ///

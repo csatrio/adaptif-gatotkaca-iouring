@@ -23,12 +23,12 @@ use gatotkaca_iouring_contracts::{
     socket::SocketOptions,
 };
 use gatotkaca_iouring_core::ring::Handle;
+use gatotkaca_iouring_scheduler::timers::timeout;
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler};
 use gatotkaca_iouring_streams::{
     BytesMut, Pool,
     net::{TcpListener, TcpStream, UdpSocket, UnixDatagram, UnixListener, UnixStream},
 };
-use gatotkaca_iouring_timers::timeout;
 
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)

@@ -14,19 +14,15 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 [features]
 default = ["io"]
 # The sockets and the streams. Without it the crate holds only `ring_bytes`, the buffers of `bytes`, and needs no ring.
-io = ["dep:gatotkaca-iouring-core", "dep:gatotkaca-iouring-timers", "dep:io-uring", "dep:libc"]
+io = ["dep:gatotkaca-iouring-core", "dep:gatotkaca-iouring-scheduler", "dep:io-uring", "dep:libc"]
 
 [dependencies]
 bytes.workspace = true
 gatotkaca-iouring-contracts.workspace = true
 gatotkaca-iouring-core = { workspace = true, features = ["fs", "net"], optional = true }
-gatotkaca-iouring-timers = { workspace = true, optional = true }
+gatotkaca-iouring-scheduler = { workspace = true, optional = true }
 io-uring = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
-
-[dev-dependencies]
-# By path alone, so that they are left out of the published crate: several of them depend on this one in turn.
-gatotkaca-iouring-scheduler = { path = "../gatotkaca-iouring-scheduler" }
 
 [lints]
 workspace = true

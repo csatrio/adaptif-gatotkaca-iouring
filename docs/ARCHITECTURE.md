@@ -6,9 +6,8 @@ A workspace of library crates for Linux 6.13 or newer:
 |---|---|---|
 | `crates/gatotkaca-iouring-contracts` | the interfaces between the crates | nothing |
 | `crates/gatotkaca-iouring-core` | the ring, its hooks, and the features `fs` and `net` | `gatotkaca-iouring-contracts`, `io-uring`, `libc`, `adaptif-gatotkaca-timers` |
-| `crates/gatotkaca-iouring-scheduler` | when the ring is driven, and the queue of what completions leave to do | `gatotkaca-iouring-contracts`, `gatotkaca-iouring-core`, `adaptif-gatotkaca-timers` |
-| `crates/gatotkaca-iouring-streams` | the sockets of the standard library, files and sockets as streams of chunks in `BytesMut`, and `Bytes` and `BytesMut` as buffers (`ring_bytes`, all that is built without the feature `io`) | `gatotkaca-iouring-contracts`, `bytes`; with `io`: `gatotkaca-iouring-core`, `gatotkaca-iouring-timers`, `io-uring`, `libc` |
-| `crates/gatotkaca-iouring-timers` | `sleep` and `timeout`; `GlobalTimer`, the timers of a thread for all others | `gatotkaca-iouring-contracts`, `adaptif-gatotkaca-timers`, `libc` |
+| `crates/gatotkaca-iouring-scheduler` | when the ring is driven, the queue of what completions leave to do, and the `timers` module (`sleep`, `timeout`, `GlobalTimer`) | `gatotkaca-iouring-contracts`, `gatotkaca-iouring-core`, `adaptif-gatotkaca-timers`, `libc` |
+| `crates/gatotkaca-iouring-streams` | the sockets of the standard library, files and sockets as streams of chunks in `BytesMut`, and `Bytes` and `BytesMut` as buffers (`ring_bytes`, all that is built without the feature `io`) | `gatotkaca-iouring-contracts`, `bytes`; with `io`: `gatotkaca-iouring-core`, `gatotkaca-iouring-scheduler`, `io-uring`, `libc` |
 | `adaptif-gatotkaca-iouring` (root, `src/`) | the one library for users: each crate above as a module behind a Cargo feature (Q60) | each of the above and `io-uring`, all optional |
 
 Users depend on the last one alone. Its `src/lib.rs` holds every gate, one `cfg` for each module, and no code but `with_target!`. A feature names the
@@ -42,10 +41,10 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gatotkaca-iouring-scheduler/src/line.rs` | the operations that wait for a slot |
 | `gatotkaca-iouring-scheduler/src/idle.rs` | the multishot entries that can be stopped for them |
 | `gatotkaca-iouring-scheduler/src/cancels.rs` | what the kernel did not find when it was to be cancelled |
-| `gatotkaca-iouring-scheduler/src/timers.rs` | the timers of the ring, and what the kernel is told of them |
+| `gatotkaca-iouring-scheduler/src/timers.rs` | `sleep`, `timeout` and their futures, for any `Timers`; `Deadline` and the re-exported `adaptif-gatotkaca-timers` |
+| `gatotkaca-iouring-scheduler/src/timers/ring.rs` | the timers of the ring, and what the kernel is told of them |
+| `gatotkaca-iouring-scheduler/src/timers/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
 | `gatotkaca-iouring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
-| `gatotkaca-iouring-timers/src/lib.rs` | `sleep`, `timeout` and their futures, for any `Timers` |
-| `gatotkaca-iouring-timers/src/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
 | `gatotkaca-iouring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
 | `gatotkaca-iouring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
 | `gatotkaca-iouring-streams/src/net/` | the sockets of the standard library: `mod.rs` what they share, `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
