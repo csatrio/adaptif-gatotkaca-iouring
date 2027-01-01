@@ -1,5 +1,6 @@
 [package]
 name = "gatotkaca-iouring-scheduler"
+readme = "README.md"
 description = "Drives a ring of gatotkaca-iouring-core: when to submit, how long to sleep, and the work of completions in order."
 version.workspace = true
 edition.workspace = true

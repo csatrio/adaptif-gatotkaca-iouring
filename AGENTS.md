@@ -49,7 +49,9 @@ the same change as the code or decision.
 - `PORTING.md`, `PARITY.md`: see "The source is a reference". `NOTES.md`: only what fits none of the above.
 - Repository organisation (layout, tooling) is recorded here, not in `QA.md`.
 - `README.md`: for users. What changes for them (a setting, an option, a hook, a method, an error) is changed there too. Its examples use `adaptif-gatotkaca-iouring` alone, which
-  compiles them as doctests.
+  compiles them as doctests. Each `gatotkaca-iouring-*` crate has a `README.md` of its own for its crates.io page, which
+  says what it holds and points to the one library; its examples use `adaptif-gatotkaca-iouring` alone too and are compiled
+  as doctests of it.
 - A new or renamed document is updated in this section, "Troubleshooting" and `docs/README.md`.
 - Say what was run: "builds", "type-checks" and "passes its tests" are different claims. A performance claim gives its
   numbers and how they were measured.

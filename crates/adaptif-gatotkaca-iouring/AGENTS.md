@@ -28,8 +28,9 @@ and with the version the root `Cargo.toml` names: `cargo publish --workspace` se
 - A dev-dependency on a crate of ours is by path alone, without a version: cargo leaves it out of what is published. With a version,
   `gatotkaca-iouring-core` would need `gatotkaca-iouring-scheduler` on crates.io, which needs `gatotkaca-iouring-core`.
 - `LICENSE-*` and `NOTICE` in each crate are links to those of the repository, and go into each package as files. `AGENTS.md` and `CLAUDE.md` do not.
+- `README.md` in each crate is its page on crates.io and goes into its package; the one of this library is the root `README.md`.
 - `cargo publish --workspace --dry-run` first. What is published cannot be taken back, only yanked.
 
 ## Tests
 - `tests/paths.rs` names one thing of each module, and no other crate.
-- The examples of the README are the doctests of this crate, with all features.
+- The examples of the READMEs (the root one and those of each `gatotkaca-iouring-*` crate) are the doctests of this crate, with all features.

@@ -4,6 +4,10 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## [Unreleased]
 
+### Added
+- A `README.md` for each `gatotkaca-iouring-*` crate, with its purpose, features, examples and what it needs; it is the
+  page crates.io shows for it, and its examples are doctests of `adaptif-gatotkaca-iouring`.
+
 ### Changed
 - Breaking: the crates that had the `gk-ring-*` prefix are named `gatotkaca-iouring-*` (Q64), and their Cargo packages and
   Rust crate names follow: `gatotkaca_iouring_contracts`, `gatotkaca_iouring_core`, `gatotkaca_iouring_scheduler`,

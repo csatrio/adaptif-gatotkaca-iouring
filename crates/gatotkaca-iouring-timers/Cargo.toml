@@ -1,5 +1,6 @@
 [package]
 name = "gatotkaca-iouring-timers"
+readme = "README.md"
 description = "Waiting for a time: on the timers of a ring, or on those of a thread that many rings share."
 version.workspace = true
 edition.workspace = true

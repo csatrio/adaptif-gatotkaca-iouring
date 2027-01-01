@@ -1,5 +1,6 @@
 [package]
 name = "gatotkaca-iouring-streams"
+readme = "README.md"
 description = "The sockets of the standard library on io_uring, and files and sockets as streams of chunks in BytesMut, and the buffers of bytes."
 version.workspace = true
 edition.workspace = true
