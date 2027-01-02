@@ -32,7 +32,7 @@ use gatotkaca_iouring_contracts::{
 use io_uring::{opcode, squeue::Entry};
 
 use crate::{
-    entry::{entry_len, send_flags, with_safety},
+    entry::{entry_len, pieces_to_fill, pieces_to_send, received, received_in_pieces, send_flags, with_safety},
     ring::{Handle, Op, Operation, SharedFd, opened},
     with_target,
 };
@@ -44,17 +44,6 @@ fn prepare<B: IoBufMut<By>, By: 'static>(buf: &mut B, flags: i32) {
         // SAFETY: `IoBufMut` promises that much writable memory.
         unsafe { buf.write_ptr().write_bytes(0, buf.bytes_total()) };
     }
-}
-
-/// Tell `buf` that the first of `n` bytes are in it, as many as fit. Returns how many are left for the next buffer.
-///
-/// # Safety
-/// The kernel wrote them, or `prepare` did.
-unsafe fn received<B: IoBufMut<By>, By: 'static>(buf: &mut B, n: usize) -> usize {
-    let here = n.min(buf.bytes_total());
-    // SAFETY: the caller's promise.
-    unsafe { buf.set_init(here) };
-    n - here
 }
 
 /// The operation of [`recv`].
@@ -403,9 +392,6 @@ unsafe impl<F: AsTarget, B: IoBufMut<By>, By: 'static> Operation for RecvFrom<F,
     }
 }
 
-/// How many buffers the kernel takes at once. More are left out, as in the standard library: a short transfer.
-const MOST_PIECES: usize = libc::UIO_MAXIOV as usize;
-
 /// The operation of [`recv_vectored`].
 pub struct RecvVectored<F, B, By = ()> {
     socket: F,
@@ -435,8 +421,7 @@ where
 impl<F, B: IoBufMut<By>, By: 'static> RecvVectored<F, B, By> {
     /// The header, filled in.
     fn header(&mut self) -> *mut libc::msghdr {
-        let piece = |buf: &mut B| libc::iovec { iov_base: buf.write_ptr().cast(), iov_len: buf.bytes_total() };
-        self.pieces = self.bufs.iter_mut().take(MOST_PIECES).map(piece).collect();
+        self.pieces = pieces_to_fill(&mut self.bufs);
         (self.header.msg_iov, self.header.msg_iovlen) = (self.pieces.as_mut_ptr(), self.pieces.len());
         &raw mut *self.header
     }
@@ -445,7 +430,7 @@ impl<F, B: IoBufMut<By>, By: 'static> RecvVectored<F, B, By> {
         let result = result.map(|n| n as usize);
         if let Ok(n) = result {
             // SAFETY: the kernel says so, and `recv_vectored` prepared the buffers.
-            self.bufs.iter_mut().fold(n, |left, buf| unsafe { received(buf, left) });
+            unsafe { received_in_pieces(&mut self.bufs, n) };
         }
         (result, self.bufs)
     }
@@ -491,8 +476,7 @@ where
 impl<F, B: IoBuf<By>, By: 'static> SendVectored<F, B, By> {
     /// The header, filled in.
     fn header(&mut self) -> *const libc::msghdr {
-        let piece = |buf: &B| libc::iovec { iov_base: buf.read_ptr().cast_mut().cast(), iov_len: buf.bytes_init() };
-        self.pieces = self.bufs.iter().take(MOST_PIECES).map(piece).collect();
+        self.pieces = pieces_to_send(&self.bufs);
         (self.header.msg_iov, self.header.msg_iovlen) = (self.pieces.as_mut_ptr(), self.pieces.len());
         &raw const *self.header
     }

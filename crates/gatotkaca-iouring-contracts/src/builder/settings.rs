@@ -100,9 +100,12 @@ pub struct GkRingBuilder {
     /// of a chain can be about to begin. The first time for each it asks again at once. Until such a thing ends, no sleep is longer than this.
     /// `Duration::MAX`: only that once. Default: 10 ms.
     pub cancel_retry: Duration,
-    /// How many bytes one read of `gatotkaca_iouring_streams::read_file` asks for, and so how large its chunks are at most. At least one is used.
-    /// Default: 128 KiB.
+    /// How many bytes one read of `gatotkaca_iouring_streams::read_file` asks for, and so how large its chunks are at most. One of `read_to_end` of a
+    /// `gatotkaca_iouring_streams::fs::File` asks for as many. At least one is used. Default: 128 KiB.
     pub file_chunk: u32,
+    /// How long `lock` and `lock_shared` of a `gatotkaca_iouring_streams::fs::File` wait before they try again, while another has the lock: nothing tells
+    /// when it is free. Zero: at each [`timer_tick`](Self::timer_tick). Default: 10 ms.
+    pub lock_retry: Duration,
     /// How many buffers a `gatotkaca_iouring_streams::Pool` has at most: a power of two up to 32768. They are made when they are needed.
     /// Default: 1024.
     pub pool_buffers: u16,
@@ -154,6 +157,7 @@ impl Default for GkRingBuilder {
             send_no_signal: true,
             cancel_retry: Duration::from_millis(10),
             file_chunk: 128 * 1024,
+            lock_retry: Duration::from_millis(10),
             pool_buffers: 1024,
             pool_ready: 16,
             pool_buffer_size: 16 * 1024,
@@ -211,6 +215,7 @@ impl GkRingBuilder {
         send_no_signal: bool,
         cancel_retry: Duration,
         file_chunk: u32,
+        lock_retry: Duration,
         pool_buffers: u16,
         pool_ready: u16,
         pool_buffer_size: u32,

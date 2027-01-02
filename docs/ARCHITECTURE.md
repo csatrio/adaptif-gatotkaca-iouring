@@ -35,10 +35,10 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gatotkaca-iouring-core/src/ring/uring.rs` | the ring of `io-uring` with its one `Submitter`, which knows the registered descriptor |
 | `gatotkaca-iouring-core/src/ring/timer.rs` | `RingTimer`, a timer of a ring as who waits sees it: `Timers` for `Handle` |
 | `gatotkaca-iouring-core/src/ring/fd.rs` | `with_target!`; `SharedFd` and its close |
-| `gatotkaca-iouring-core/src/entry.rs` | helpers for entries of `fs`, `net` and `advanced`: `with_safety`, `send_flags`, `entry_len` |
+| `gatotkaca-iouring-core/src/entry.rs` | helpers for entries of `fs`, `net` and `advanced`: `with_safety`, `send_flags`, `entry_len`, and the pieces of vectored transfers |
 | `gatotkaca-iouring-core/src/advanced/` | the hooks for advanced features, each there only if the kernel has it: `entries.rs` the ready-made entries, `register.rs` what is registered, `address.rs` messages to an inbox, `alarm.rs` a timer that stays |
 | `gatotkaca-iouring-core/build.rs` | sets `cfg(kernel = "...")` for each version that brought a feature, up to that of the kernel |
-| `gatotkaca-iouring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, statx |
+| `gatotkaca-iouring-core/src/fs.rs` | feature `fs`: open, read, write, fsync, ftruncate, statx |
 | `gatotkaca-iouring-core/src/net.rs` | feature `net`: recv, send, accept, connect; `Address` |
 | `gatotkaca-iouring-scheduler/src/lib.rs` | the crate index and documentation; re-exports `Scheduler`, `Extension`, `Round`, `Entered` and the builder types |
 | `gatotkaca-iouring-scheduler/src/scheduler.rs` | `Scheduler`: build, submit, park, deliver, and its rounds |
@@ -54,6 +54,8 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gatotkaca-iouring-scheduler/src/timers/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
 | `gatotkaca-iouring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 | `gatotkaca-iouring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
+| `gatotkaca-iouring-streams/src/fs/` | the file of the standard library: `file.rs` `File` and its methods, `options.rs` `OpenOptions`, `metadata.rs` `Metadata` and `FileType` |
+| `gatotkaca-iouring-streams/src/whole.rs` | the loops of `read_exact` and `write_all`, for files and sockets |
 | `gatotkaca-iouring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
 | `gatotkaca-iouring-streams/src/net/` | the sockets of the standard library: `socket.rs` the shared socket, its modes and methods, `stop.rs` limits of time and waiting for room, `errors.rs` the errors, `message.rs` `MessageSocket` and IP addresses, `macros.rs` the methods every socket has; `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
 | `gatotkaca-iouring-streams/src/room.rs` | `Room`: memory with room for one chunk and no more |
@@ -243,6 +245,21 @@ socket of the standard library and what the kernel notes for it but does not loo
 
 `tests/as_std.rs` runs the same scenarios on the sockets of the standard library and on these, and compares each step, on eight kinds of ring.
 
+## Files
+
+`gatotkaca_iouring_streams::fs::File` is the file of the standard library on the ring (QA.md Q66): a `Handle` and a `SharedFd`, and nothing else.
+
+- What can wait is an operation of `gatotkaca_iouring_core::fs`. What io_uring has no operation for is called on a `std::fs::File` that is made of the
+  same descriptor for that call and never closes it.
+- The position is that of the kernel (offset -1), so that descriptors made by `try_clone`, and files opened with `append`, behave as there. The kernel
+  writes it when an operation ends: two at once, or a dropped one that still runs, leave it where the last of them was.
+- `read_to_end` reads a `file_chunk` at a time, so that a long file in the cache does not keep the ring from other tasks. Only when a first chunk was not
+  enough it asks how much is left, and makes room once: a `statx` is always done by a worker of the kernel.
+- `lock` is `flock` without waiting, and a timer of the ring between two tries (`lock_retry`). So no lock can be left behind by a future that is dropped.
+
+`tests/as_std_file.rs` makes the same random calls on a file of the standard library and on one of these, and compares each result, the position and
+the content.
+
 ## Settings
 
 `GkRingBuilder` holds every value that is a choice (QA.md Q21); its fields document them. `Ring::build` reads the sizes,
@@ -328,6 +345,10 @@ All on one pinned core, 32 operations per submit, Linux 7.0, 2026-12-28; each nu
 - Several reads of a file at once did not help. 512 MiB on an NVMe drive (f2fs), not cached, chunks of 128 KiB: a loop of `fs::read_at` 1.86
   GB/s, `read_file` 1.89, with 4, 8 and 16 at once 1.84, 2.03 and 1.97, where the ranges overlap (medians of seven). Cached, `read_file` is
   as fast as the loop (7.74 against 7.95, ranges overlap). The kernel reads ahead by itself. So `read_file` has one in flight.
+- `File`, cached files, one pinned core, 2027-01-02, medians of 15. `File::read_at` of 1 KiB takes what `fs::read_at` does: 1.19 against 1.19 µs (f2fs), 1.21
+  against 1.21 (ext4). `read_to_end` against that of the standard library: 1 KiB 2.7 against 2.2 µs, 64 KiB 5.3 against 5.4 (f2fs) and 4.4 against 4.0
+  (ext4), 64 MiB 44.9 against 44.0 ms and 38.5 against 37.5. On tmpfs each read takes 6.6 µs or more, `fs::read_at` too, and a `read_to_end` of 1 KiB 13.1 against 1.7.
+  Asking for the size before the first read made that 26.5 on tmpfs, and 64 MiB no faster: so it is asked after a first full chunk.
 - A future (`Op`, with a waker of its own that is woken) against a callback (`start_entries` with an owner) and the bare `io-uring` crate with
   the same flags, 2026-12-29: a receive of 64 bytes that come after it was started took 1324, 1293 and 1264 ns in groups of 32, and 2004, 1951
   and 1897 one at a time, on Unix sockets without the time of the writes; a NOP 132, 113 and 93, and 423, 400 and 371 (medians of 15

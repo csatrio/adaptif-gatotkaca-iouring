@@ -7,7 +7,7 @@ you need them.
 - **Safe to cancel.** An operation owns its buffer and its file until the kernel is done with them, also if you drop its future.
 - **Thin.** A 64-byte receive as a future takes about 5 % longer than with the bare `io-uring` crate ([Measurements](#measurements)).
 - **Any executor.** The futures use standard wakers. You bring the loop that polls the tasks; the ring tells you when to sleep.
-- **Sockets as in std.** TCP, UDP and Unix, with the same names, results and errors, and nearly 60 options to set.
+- **Sockets and files as in std.** TCP, UDP, Unix and `File`, with the same names, results and errors, and nearly 60 options of sockets to set.
 - **Everything is a setting** with a default, and what you do not use costs nothing.
 
 Needs **Linux 6.13** or newer; two of the [advanced hooks](#advanced-features) need a newer one. Built with Rust 1.100. The interfaces can still change.
@@ -29,7 +29,7 @@ compiled. All are on by default.
 | `fs` | `fs` | The operations on files | `ring` |
 | `net` | `net` | The operations on sockets | `ring` |
 | `scheduler` | `scheduler` | Drives the ring: when to enter the kernel, how long to sleep, trying again, shutting down. Leave it out only if you write your own | `ring` |
-| `streams` | `streams` | The sockets of the standard library (`streams::net`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | `fs`, `net`, `bytes`, `timers` |
+| `streams` | `streams` | The sockets and the file of the standard library (`streams::net`, `streams::fs`); files, sockets and pipes as streams of `BytesMut` chunks, with multishot receives and a pool of buffers | `fs`, `net`, `bytes`, `timers` |
 | `bytes` | `bytes`, `ring_bytes` | Lets `Bytes` and `BytesMut` be buffers of the ring. `bytes` is the crate of that name | `contracts` |
 | `timers` | `timers` | `sleep` and `timeout`, on the ring's own timers or on a `GlobalTimer` for all threads | `scheduler` |
 | `contracts` | `contracts` | The traits, settings, errors and `SocketOptions` that the others share: for the options of sockets, and to plug in your own buffers, files or scheduler | |
@@ -37,7 +37,7 @@ compiled. All are on by default.
 ```text
 your tasks and executor
    │
-   ├── streams              sockets as in std, chunks from files, sockets and pipes
+   ├── streams              sockets and files as in std, chunks from files, sockets and pipes
    ├── fs, net, advanced    operations, and your own
    │
 scheduler                   submit, park, extensions
@@ -135,7 +135,49 @@ Two things to notice:
 
 ## Files
 
-The module `fs` has `open`, `read_at`, `read`, `write_at`, `write`, `fsync`, `fdatasync`, `statx` and `statx_path`.
+`streams::fs::File` is the file of the standard library: the same names, methods, results and errors as `std::fs::File`, and what can wait is `async`.
+Where a file is made the ring comes first.
+
+```rust
+use std::io::{self, SeekFrom};
+
+use adaptif_gatotkaca_iouring::{ring::Handle, streams::fs::File};
+
+async fn add_line(ring: &Handle, path: &str) -> io::Result<String> {
+    let file = File::options().read(true).append(true).create(true).open(ring, path).await?;
+    file.lock().await?;
+    file.write_all("one more line\n").await.0?;
+    file.sync_all().await?;
+    println!("{} bytes, changed {:?}", file.metadata().await?.len(), file.metadata().await?.modified()?);
+
+    file.seek(SeekFrom::Start(0))?;
+    let (result, text) = file.read_to_string(String::new()).await;
+    result?;
+    Ok(text)
+}
+```
+
+| | Methods |
+|---|---|
+| make one | `open`, `create`, `create_new`, `options`, `from_std` |
+| at its position, with `.await` | `read`, `read_exact`, `read_to_end`, `read_to_string`, `read_vectored`, `write`, `write_all`, `write_vectored` |
+| at an offset, with `.await` | `read_at`, `read_exact_at`, `write_at`, `write_all_at` |
+| about the file, with `.await` | `metadata`, `set_len`, `sync_all`, `sync_data`, `lock`, `lock_shared` |
+| at once | `seek`, `seek_relative`, `rewind`, `stream_position`, `try_lock`, `try_lock_shared`, `unlock`, `set_permissions`, `set_times`, `set_modified`, `try_clone`, `into_std` |
+
+- **The buffer** is handed over and comes back with the result. `read` replaces what was in it; to append, see [Buffers](#buffers).
+- **The position is for one call at a time.** For several tasks, or after you dropped a call before it ended, use the methods with an offset.
+- **What is called at once is a system call**: io_uring has no operation for it. `set_permissions`, `set_times` and the locks can take long on a network
+  file system.
+- **`lock` tries again** every `lock_retry` while another has the lock, and the thread does other work meanwhile. Limit it with `timeout`.
+- **For a large file** there is [`read_file`](#streams-of-chunks), which takes a `File`.
+
+The documentation of the module lists every difference.
+
+### The operations on files
+
+The module `fs` has what `File` is made of: `open`, `read_at`, `read`, `write_at`, `write`, `read_vectored`, `write_vectored`, `fsync`, `fdatasync`,
+`ftruncate`, `statx` and `statx_path`. They do one step each, and work on any descriptor.
 
 ```rust
 use std::io;
@@ -376,13 +418,12 @@ To plug in a buffer of your own, or one of another crate, see the documentation 
 use std::io;
 
 use adaptif_gatotkaca_iouring::{
-    fs,
     ring::Handle,
-    streams::read_file,
+    streams::{fs::File, read_file},
 };
 
 async fn count_lines(ring: &Handle, path: &str) -> io::Result<usize> {
-    let file = fs::open(ring, path, &fs::OpenOptions::new().read(true)).await?;
+    let file = File::open(ring, path).await?;
     let mut lines = 0;
     read_file(ring, &file, ..)
         .for_each(async |chunk| {
@@ -543,7 +584,7 @@ The ones you are most likely to change:
 | `udp_recv_from_multishot` | off | a `UdpSocket` receives all messages with one entry, also before you ask for them |
 | `udp_recv_from_ahead` | 128 | how many of them may wait for you; then it pauses, and the kernel keeps what comes |
 | `stop_idle_multishot` | on | an idle multishot socket gives up its slot when an operation needs one. **Off, `completions` has to be larger than the number of connections**: [below](#when-every-slot-is-in-use) |
-| `file_chunk` | 128 KiB | the size of a chunk of `read_file` |
+| `file_chunk` | 128 KiB | the size of a chunk of `read_file`, and of each read of `File::read_to_end` |
 | `pool_buffers` | 1024 | how many buffers a `Pool` has at most, a power of two up to 32,768; made when needed |
 | `pool_buffer_size` | 16 KiB | the size of each: large enough for a whole message is best |
 | `pool_ready` | 16 | how many of them wait in the kernel; grows by itself |
@@ -560,6 +601,7 @@ The others, whose defaults are mostly right:
 | `full_queue_submits` | 8 | how often a full queue is submitted to make room for an operation, before that ends with `EBUSY` |
 | `submit_all` | on | the kernel goes on with the entries behind one that it refuses |
 | `cancel_retry` | 10 ms | how soon the kernel is asked again to cancel what it did not find |
+| `lock_retry` | 10 ms | how soon `File::lock` tries again while another has the lock |
 | `send_retry` | 1 ms | how soon a datagram is tried again on a peer that is full |
 | `shutdown_poll` | 10 ms | the longest single sleep while the ring shuts down |
 | `open_close_on_exec`, `accept_close_on_exec` | on | files and connections are not inherited by programs that you start |
@@ -895,7 +937,8 @@ With `Pool::recv_from` the 32 messages took 0.68 to 0.71 µs each. So turn it on
 `UnixListener` whose connections come one at a time and are there before you ask, is slower with it.
 
 **Files.** `read_file` is as fast as a loop of `read_at`: 1.89 against 1.86 GB/s from an NVMe drive, 7.7 against 8.0 GB/s from memory (the
-ranges overlap). Several reads at once were not reliably faster, as the kernel reads ahead by itself.
+ranges overlap). Several reads at once were not reliably faster, as the kernel reads ahead by itself. `File::read_to_end` of a cached file took 2.7 µs for
+1 KiB and 38.5 ms for 64 MiB on ext4, that of the standard library 2.2 µs and 37.5 ms. On tmpfs the ring is much slower for small reads: 13.1 against 1.7 µs.
 
 **Smaller things:**
 

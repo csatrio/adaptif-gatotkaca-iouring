@@ -30,6 +30,8 @@ pub enum RingError {
     TimedOut,
     /// It was cancelled before the kernel saw it. The errno `ECANCELED`, as for one that the kernel stopped.
     Cancelled,
+    /// The file system does not have what was asked for, such as the time a file was created. The kind `Unsupported`.
+    Unsupported,
     /// The kernel lacks something a ring needs. The kind `Unsupported`, with a text.
     KernelTooOld,
 }
@@ -45,6 +47,7 @@ impl fmt::Display for RingError {
             Self::WouldBlock => "nothing came within the time limit of the socket",
             Self::TimedOut => "the time limit is over",
             Self::Cancelled => "the operation was cancelled",
+            Self::Unsupported => "the file system does not have this",
             Self::KernelTooOld => "this kernel's io_uring is too old: Linux 6.13 or newer is needed",
         })
     }
@@ -64,6 +67,7 @@ impl From<RingError> for io::Error {
             RingError::WouldBlock => Self::from_raw_os_error(EAGAIN),
             RingError::TimedOut => io::ErrorKind::TimedOut.into(),
             RingError::Cancelled => Self::from_raw_os_error(ECANCELED),
+            RingError::Unsupported => io::ErrorKind::Unsupported.into(),
             RingError::KernelTooOld => with_text(io::ErrorKind::Unsupported, error),
         }
     }
@@ -92,6 +96,7 @@ mod tests {
             (RingError::WouldBlock, WouldBlock, Some(EAGAIN), false),
             (RingError::TimedOut, TimedOut, None, false),
             (RingError::Cancelled, io::Error::from_raw_os_error(ECANCELED).kind(), Some(ECANCELED), false),
+            (RingError::Unsupported, Unsupported, None, false),
             (RingError::KernelTooOld, Unsupported, None, true),
         ] {
             let made = io::Error::from(error);

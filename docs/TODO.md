@@ -2,7 +2,7 @@
 
 - Crates for the other advanced features (QA.md Q3), each on its hook in `advanced`; `gatotkaca-iouring-streams` has multishot receives and buffer
   rings: waits on the user to say which comes next. One that uses a hook newer than Linux 6.13 needs the same `cfg(kernel)`, which a build script sets only for its own crate.
-- Left out because nobody listed them: vectored reads and writes of files, control data of messages (`sendmsg`/`recvmsg`), and what the standard
+- Left out because nobody listed them: vectored reads and writes of files at an offset, control data of messages (`sendmsg`/`recvmsg`), and what the standard
   library has only unstable, but for the options that `SocketOptions` sets (the credentials of a Unix peer): waits on a caller that needs one.
 - One crate on crates.io from the crates of this workspace (Q52): `with_target!` names `::gatotkaca_iouring_contracts` and `::io_uring`, which have to be paths
   of that crate then. Waits on the user.

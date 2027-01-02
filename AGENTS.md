@@ -83,7 +83,7 @@ file holds: `docs/ARCHITECTURE.md`.
 | `crates/gatotkaca-iouring-contracts/` | what crosses crates: traits and plain data |
 | `crates/gatotkaca-iouring-core/` | the ring, the operation hooks, `fs`, `net` and `advanced` |
 | `crates/gatotkaca-iouring-scheduler/` | when the ring is driven, the queue of work, `Extension`, and the `timers` module (`sleep`, `timeout`, `GlobalTimer`) |
-| `crates/gatotkaca-iouring-streams/` | the sockets of the standard library (`net`); files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
+| `crates/gatotkaca-iouring-streams/` | the sockets (`net`) and the file (`fs`) of the standard library; files and sockets as streams of chunks in `BytesMut`: multishot, a pool of buffers; the buffers of `bytes` |
 | `src/` (root package `adaptif-gatotkaca-iouring`) | the one library users depend on: each crate above as a module behind a feature, and no code of its own |
 
 - Every crate name starts with `gatotkaca-iouring-` (`docs/QA.md` Q64), but that of the one library, which is the user's. A new crate becomes a feature

@@ -2,7 +2,7 @@ use std::io;
 
 use gatotkaca_iouring_contracts::errors::RingError;
 
-use super::errors::{ended, no_address, nothing_taken};
+use super::errors::no_address;
 use super::stop::Stopped;
 
 #[test]
@@ -18,15 +18,7 @@ fn only_an_operation_that_was_stopped_ends_for_that_reason() {
 }
 
 #[test]
-fn the_errors_of_the_standard_library_are_those_it_has() {
-    let seen = [no_address(), ended(), nothing_taken()].map(|error| (error.kind(), error.to_string()));
-    let said = |kind, text: &str| (kind, text.to_owned());
-    assert_eq!(
-        seen,
-        [
-            said(io::ErrorKind::InvalidInput, "could not resolve to any addresses"),
-            said(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"),
-            said(io::ErrorKind::WriteZero, "failed to write whole buffer"),
-        ]
-    );
+fn the_error_for_no_address_is_that_of_the_standard_library() {
+    let error = no_address();
+    assert_eq!((error.kind(), error.to_string().as_str()), (io::ErrorKind::InvalidInput, "could not resolve to any addresses"));
 }

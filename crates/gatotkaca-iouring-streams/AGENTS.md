@@ -1,11 +1,11 @@
 # AGENTS.md: `gatotkaca-iouring-streams`
 
 Scope: `crates/gatotkaca-iouring-streams/`. The root `AGENTS.md` applies as well; this file adds what is particular to this crate.
-Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51, Q54, Q61; for `ring_bytes` Q13 and Q57.
+Decisions: `docs/QA.md` Q40 to Q44, Q46, Q48 to Q51, Q54, Q61, Q66; for `ring_bytes` Q13 and Q57.
 
 ## What the crate is
-The sockets of the standard library on the ring (`src/net/`), and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gatotkaca-iouring-core`. `src/file.rs`: `read_file`, for files with an end.
-`src/pool.rs`: `Pool` and its `Receiver`, multishot for sockets, pipes and terminals, and `Messages`, the same with the senders. `src/room.rs`: `Room`, memory with room for one chunk. `src/buffers.rs`: the memory of a pool. `for_each` of
+The sockets (`src/net/`) and the file (`src/fs/`) of the standard library on the ring, and files and sockets as streams of chunks in `BytesMut`, on the hooks of `gatotkaca-iouring-core`. `src/file.rs`: `read_file`, for files with an end.
+`src/pool.rs`: `Pool` and its `Receiver`, multishot for sockets, pipes and terminals, and `Messages`, the same with the senders. `src/room.rs`: `Room`, memory with room for one chunk. `src/buffers.rs`: the memory of a pool. `src/whole.rs`: the loops of `read_exact` and `write_all`, for files and sockets. `for_each` of
 both is the task. There is no executor.
 
 ## Dependencies
@@ -61,7 +61,16 @@ and needs no ring: keep it so.
 - A file that the kernel accepted is an `OwnedFd` from its completion on, so that every way out closes it.
 - What the kernel notes for the open socket is in `Modes`, which `try_clone` shares.
 
+### `fs`
+- `src/fs/mod.rs` is the index only: `file.rs` `File`, `options.rs` `OpenOptions`, `metadata.rs` `Metadata` and `FileType`.
+- The standard library is the measure, as for `net`. What differs is in the list at the top of `src/fs/mod.rs`.
+- A method that is `async` never blocks the thread. What io_uring has no operation for is not `async`, and the list says so.
+- `File::std` is for the one call it is made for: it has the descriptor without owning it.
+- The position is that of the kernel. Nothing here keeps one of its own.
+
 ## Tests
+A method of `File` gets a step in `tests/as_std_file.rs`, the same random calls on the standard library and on ours: `FILE_SEEDS=6000 cargo test --release -p
+gatotkaca-iouring-streams --test as_std_file` (about 20 s). `tests/fs.rs` has the rest: opening with all options, metadata, locks, pipes, a closed ring.
 A method of `net` gets a step in `tests/as_std/scenarios.rs`, which runs on the standard library and on ours (`SHOW=1` with `--nocapture` prints
 what each step saw). `tests/as_std_random.rs` does the same with random calls: `AS_STD_SEEDS=1200 cargo test --release -p gatotkaca-iouring-streams --test
 as_std_random` (about 1 min). What only the ring can do wrong is in `tests/net.rs`, and for `accept_multishot` in

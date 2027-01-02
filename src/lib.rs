@@ -12,7 +12,7 @@
 //! | `scheduler` | `scheduler` | what drives a ring: `Scheduler`, `Extension` | `ring` |
 //! | `bytes` | `bytes`, `ring_bytes` | the `bytes` crate, with `Bytes` and `BytesMut` as buffers of the ring | `contracts` |
 //! | `timers` | `timers` | `sleep` and `timeout`, on a ring or on a `GlobalTimer` | `scheduler` |
-//! | `streams` | `streams` | the sockets of the standard library; files and sockets as streams of chunks | `fs`, `net`, `bytes`, `timers` |
+//! | `streams` | `streams` | the sockets and the file of the standard library; files and sockets as streams of chunks | `fs`, `net`, `bytes`, `timers` |
 //!
 //! A ring that somebody drives is `ring` with `scheduler`. The README has an example for each part.
 
@@ -39,7 +39,7 @@ pub use gatotkaca_iouring_scheduler as scheduler;
 /// `sleep`, `timeout` and `GlobalTimer`.
 #[cfg(feature = "timers")]
 pub use gatotkaca_iouring_scheduler::timers;
-/// The sockets of the standard library, and files and sockets as streams of chunks.
+/// The sockets and the file of the standard library, and files and sockets as streams of chunks.
 #[cfg(feature = "streams")]
 pub use gatotkaca_iouring_streams as streams;
 /// The crate `bytes`, in the version of the buffers.

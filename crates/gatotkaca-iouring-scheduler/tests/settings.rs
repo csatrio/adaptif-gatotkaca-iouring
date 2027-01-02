@@ -535,3 +535,26 @@ fn a_full_peer_is_tried_again_so_often() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn a_lock_that_another_has_is_tried_again_so_often() -> Test {
+    for (retry, waits) in [(1, false), (300, true)] {
+        let ring = build(GkRingBuilder::new().lock_retry(Duration::from_millis(retry)))?;
+        let path = std::env::temp_dir().join(format!("gk-lock-retry-{}-{retry}", std::process::id()));
+        let other = std::fs::File::create(&path)?;
+        other.try_lock()?;
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            other.unlock()
+        });
+        let mut locked = Ok(());
+        let took = timed(|| {
+            locked = block_on(&ring, async { gatotkaca_iouring_streams::fs::File::open(&ring, &path).await?.lock().await });
+        });
+        std::fs::remove_file(&path)?;
+        locked?;
+        assert_eq!(took >= Duration::from_millis(250), waits, "{took:?}");
+        join(thread)??;
+    }
+    Ok(())
+}

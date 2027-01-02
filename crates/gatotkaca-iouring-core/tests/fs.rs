@@ -93,6 +93,44 @@ fn p41_reads_and_writes_at_the_file_position() -> Test {
 }
 
 #[test]
+fn several_buffers_at_the_file_position() -> Test {
+    on_ring(|ring| {
+        let temp = Temp::with("vectored", b"abcdefgh")?;
+        block_on(ring, async {
+            let file = fs::open(ring, &temp.0, &read_write()).await?;
+            let bufs = vec![vec![1u8; 2], Vec::new(), vec![1u8; 3]];
+            let (n, bufs) = fs::read_vectored(ring, &file, bufs).await;
+            assert_eq!((n?, bufs), (5, vec![b"ab".to_vec(), Vec::new(), b"cde".to_vec()]));
+            assert_eq!(fs::write_vectored(ring, &file, vec!["X", "", "YZ12"]).await.0?, 5);
+            let (n, bufs) = fs::read_vectored(ring, &file, vec![vec![1u8; 2]; 2]).await;
+            assert_eq!((n?, bufs), (0, vec![Vec::new(); 2]), "the end");
+            // More than the kernel takes: the rest is left out.
+            assert_eq!(fs::write_vectored(ring, &file, vec!["."; 1025]).await.0?, 1024);
+            Test::Ok(())
+        })?;
+        assert_eq!(std::fs::read(&temp.0)?, [&b"abcdeXYZ12"[..], &[b'.'; 1024]].concat());
+        Ok(())
+    })
+}
+
+#[test]
+fn a_file_gets_another_length() -> Test {
+    on_ring(|ring| {
+        let temp = Temp::with("length", b"abcdef")?;
+        block_on(ring, async {
+            let file = fs::open(ring, &temp.0, &read_write()).await?;
+            fs::ftruncate(ring, &file, 3).await?;
+            fs::ftruncate(ring, &file, 5).await?;
+            assert_eq!(std::fs::read(&temp.0)?, b"abc\0\0");
+            assert_eq!(kind(fs::ftruncate(ring, &file, i64::MAX as u64 + 1).await), Some(ErrorKind::InvalidInput));
+            let only_read = fs::open(ring, &temp.0, &OpenOptions::new().read(true)).await?;
+            assert_eq!(errno(fs::ftruncate(ring, &only_read, 0).await), Some(libc::EINVAL));
+            Test::Ok(())
+        })
+    })
+}
+
+#[test]
 fn p42_a_buffer_of_4_gib_is_read_into() -> Test {
     on_ring(|ring| {
         let temp = Temp::with("large", b"content")?;
@@ -202,6 +240,10 @@ fn what_has_no_buffer_ends_when_the_ring_closed_before_the_kernel_was_done() -> 
         let ring = gives_up()?;
         let sync = fs::fsync(&ring, &file);
         assert_eq!(ended(ring, sync, how), closed, "fsync: {how:?}");
+
+        let ring = gives_up()?;
+        let truncate = fs::ftruncate(&ring, &file, 1);
+        assert_eq!(ended(ring, truncate, how), closed, "ftruncate: {how:?}");
 
         let ring = gives_up()?;
         let by_fd = fs::statx(&ring, &file);

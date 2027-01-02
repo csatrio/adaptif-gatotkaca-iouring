@@ -7,7 +7,7 @@
 //! | a socket for messages, each with its sender | [`Pool::recv_from`] | the same, and an empty message is no end |
 //! | a pipe, a terminal | [`Pool::read`] | the same |
 //!
-//! The sockets themselves, as the standard library has them: [`net`].
+//! The sockets themselves, as the standard library has them: [`net`]. And its file: [`fs`].
 //!
 //! A UDP server, with one entry for all messages:
 //!
@@ -49,12 +49,11 @@
 //!
 //! ```
 //! # #[path = "../../gatotkaca-iouring-core/tests/common/mod.rs"] mod common;
-//! use gatotkaca_iouring_core::{fs, ring::SharedFd};
 //! use gatotkaca_iouring_scheduler::Scheduler;
-//! use gatotkaca_iouring_streams::read_file;
+//! use gatotkaca_iouring_streams::{fs::File, read_file};
 //!
 //! async fn count_lines(ring: &Scheduler, path: &str) -> std::io::Result<usize> {
-//!     let file = fs::open(ring, path, &fs::OpenOptions::new().read(true)).await?;
+//!     let file = File::open(ring, path).await?;
 //!     let mut lines = 0;
 //!     read_file(ring, &file, ..)
 //!         .for_each(async |chunk| {
@@ -75,12 +74,16 @@ mod buffers;
 #[cfg(feature = "io")]
 mod file;
 #[cfg(feature = "io")]
+pub mod fs;
+#[cfg(feature = "io")]
 pub mod net;
 #[cfg(feature = "io")]
 mod pool;
 pub mod ring_bytes;
 #[cfg(feature = "io")]
 mod room;
+#[cfg(feature = "io")]
+mod whole;
 
 pub use bytes::{self, BytesMut};
 

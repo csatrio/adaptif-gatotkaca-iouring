@@ -21,8 +21,8 @@ use gatotkaca_iouring_core::{
 };
 use gatotkaca_iouring_scheduler::timers::{Deadline, sleep_until};
 
-use super::errors::{ended, nothing_taken};
 use super::stop::{Room, within};
+use crate::whole::{drain, fill};
 
 /// A socket of the standard library and its ring. Each type of this module is one.
 pub(super) struct Socket<S>(pub(super) Rc<Shared<S>>);
@@ -257,23 +257,8 @@ const WHOLE: i32 = libc::MSG_WAITALL;
 
 /// The methods of a stream of bytes.
 impl<S: AsRawFd + 'static> Socket<S> {
-    pub(super) async fn read_exact<B: IoBufMut<By> + IoBuf<By>, By: 'static>(&self, mut buf: B) -> BufResult<(), B> {
-        let (mut done, room) = (0, buf.bytes_total());
-        while done < room {
-            let part = match buf.into_slice_mut(done..room) {
-                Ok(part) => part,
-                Err(error) => return (Err(RingError::InvalidArgument.into()), error.into_inner()),
-            };
-            let (result, part) = self.recv(part, 0).await;
-            buf = part.into_inner();
-            match result {
-                Ok(0) => return (Err(ended()), buf),
-                Ok(n) => done += n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return (Err(error), buf),
-            }
-        }
-        (Ok(()), buf)
+    pub(super) async fn read_exact<B: IoBufMut<By> + IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<(), B> {
+        fill(buf, async |part, _| self.recv(part, 0).await).await
     }
 
     pub(super) async fn read_to_end(&self, mut buf: Vec<u8>) -> BufResult<usize, Vec<u8>> {
@@ -294,23 +279,8 @@ impl<S: AsRawFd + 'static> Socket<S> {
         }
     }
 
-    pub(super) async fn write_all<B: IoBuf<By>, By: 'static>(&self, mut buf: B) -> BufResult<(), B> {
-        let (mut done, len) = (0, buf.bytes_init());
-        while done < len {
-            let part = match buf.into_slice(done..len) {
-                Ok(part) => part,
-                Err(error) => return (Err(RingError::InvalidArgument.into()), error.into_inner()),
-            };
-            let (result, part) = self.send(part).await;
-            buf = part.into_inner();
-            match result {
-                Ok(0) => return (Err(nothing_taken()), buf),
-                Ok(n) => done += n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return (Err(error), buf),
-            }
-        }
-        (Ok(()), buf)
+    pub(super) async fn write_all<B: IoBuf<By>, By: 'static>(&self, buf: B) -> BufResult<(), B> {
+        drain(buf, async |part, _| self.send(part).await).await
     }
 }
 

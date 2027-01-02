@@ -5,6 +5,11 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 ## [Unreleased]
 
 ### Added
+- `streams::fs` with `File`, `OpenOptions`, `Metadata` and `FileType`: the file of the standard library on the ring (Q66). It has the methods of
+  `std::fs::File`, `Read`, `Write`, `Seek` and `FileExt`; what can wait is `async`. `read_file` and `Pool::read` take a `File`.
+- The setting `lock_retry`: how soon `File::lock` tries again.
+- `fs::ftruncate`, `fs::read_vectored` and `fs::write_vectored`.
+- `RingError::Unsupported`, of the kind `Unsupported`: the file system does not have what was asked for.
 - A `README.md` for each `gatotkaca-iouring-*` crate, with its purpose, features, examples and what it needs; it is the
   page crates.io shows for it, and its examples are doctests of `adaptif-gatotkaca-iouring`.
 

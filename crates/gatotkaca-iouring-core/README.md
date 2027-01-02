@@ -30,7 +30,7 @@ gatotkaca-iouring-core = "0.2"
 |---|---|
 | `ring` | `Ring`, `Handle`, the `Operation` trait every operation implements, `Op`, `SharedFd`, and the hooks for a scheduler and for the advanced features |
 | `advanced` | ready-made entries and registrations for multishot, zero-copy, registered buffers and files, buffer rings, chains, inboxes, `Alarm` and `futex_wait`; a hook exists only if the kernel has the feature |
-| `fs` | the operations on files: `open`, `read_at`, `read`, `write_at`, `write`, `fsync`, `fdatasync`, `statx` and `statx_path` (feature `fs`, on by default) |
+| `fs` | the operations on files: `open`, `read_at`, `read`, `write_at`, `write`, `read_vectored`, `write_vectored`, `fsync`, `fdatasync`, `ftruncate`, `statx` and `statx_path` (feature `fs`, on by default) |
 | `net` | the operations on sockets: `accept`, `connect`, `recv`, `send`, `recv_from`, `send_to`, `recv_vectored` and `send_vectored` (feature `net`, on by default) |
 
 The traits and plain data the core works with are in `gatotkaca-iouring-contracts`, and the entries in `io-uring`. Nothing of

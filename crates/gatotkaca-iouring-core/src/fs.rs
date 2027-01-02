@@ -22,7 +22,7 @@ use io_uring::{
 };
 
 use crate::{
-    entry::{entry_len, with_safety},
+    entry::{entry_len, pieces_to_fill, pieces_to_send, received_in_pieces, with_safety},
     ring::{Handle, Op, Operation, SharedFd, opened},
     with_target,
 };
@@ -125,6 +125,78 @@ unsafe impl<F: AsTarget, B: IoBuf<By>, By: 'static> Operation for Write<F, B, By
 
     fn complete(self, result: io::Result<u32>, _flags: u32) -> Self::Output {
         (result.map(|n| n as usize), self.buf)
+    }
+}
+
+/// The operation of [`read_vectored`].
+pub struct ReadVectored<F, B, By = ()> {
+    file: F,
+    bufs: Vec<B>,
+    pieces: Vec<libc::iovec>,
+    /// Whose implementation of the buffer trait is used.
+    by: PhantomData<fn() -> By>,
+}
+
+/// As [`read()`], into several buffers, one after the other: the next is used once one is full. Those that nothing came for are empty then.
+/// Only the first 1024 are used.
+pub fn read_vectored<F: AsTarget + Clone, B: IoBufMut<By>, By: 'static>(
+    ring: &Handle,
+    file: &F,
+    bufs: Vec<B>,
+) -> Op<ReadVectored<F, B, By>> {
+    ring.start(ReadVectored { file: file.clone(), bufs, pieces: Vec::new(), by: PhantomData })
+}
+
+// SAFETY: as for `Read`; the pieces are on the heap.
+unsafe impl<F: AsTarget, B: IoBufMut<By>, By: 'static> Operation for ReadVectored<F, B, By> {
+    type Output = BufResult<usize, Vec<B>>;
+
+    fn entry(&mut self) -> Entry {
+        self.pieces = pieces_to_fill(&mut self.bufs);
+        let (ptr, len) = (self.pieces.as_ptr(), entry_len(self.pieces.len()));
+        with_target!(self.file.target(), |fd| opcode::Readv::new(fd, ptr, len).offset(FILE_POSITION).build())
+    }
+
+    fn complete(mut self, result: io::Result<u32>, _flags: u32) -> Self::Output {
+        let result = result.map(|n| n as usize);
+        if let Ok(n) = result {
+            // SAFETY: the kernel wrote `n` bytes, one piece after the other.
+            unsafe { received_in_pieces(&mut self.bufs, n) };
+        }
+        (result, self.bufs)
+    }
+}
+
+/// The operation of [`write_vectored`].
+pub struct WriteVectored<F, B, By = ()> {
+    file: F,
+    bufs: Vec<B>,
+    pieces: Vec<libc::iovec>,
+    /// Whose implementation of the buffer trait is used.
+    by: PhantomData<fn() -> By>,
+}
+
+/// As [`write()`], from several buffers, one after the other. Only the first 1024 are used.
+pub fn write_vectored<F: AsTarget + Clone, B: IoBuf<By>, By: 'static>(
+    ring: &Handle,
+    file: &F,
+    bufs: Vec<B>,
+) -> Op<WriteVectored<F, B, By>> {
+    ring.start(WriteVectored { file: file.clone(), bufs, pieces: Vec::new(), by: PhantomData })
+}
+
+// SAFETY: as for `Write`; the pieces are on the heap.
+unsafe impl<F: AsTarget, B: IoBuf<By>, By: 'static> Operation for WriteVectored<F, B, By> {
+    type Output = BufResult<usize, Vec<B>>;
+
+    fn entry(&mut self) -> Entry {
+        self.pieces = pieces_to_send(&self.bufs);
+        let (ptr, len) = (self.pieces.as_ptr(), entry_len(self.pieces.len()));
+        with_target!(self.file.target(), |fd| opcode::Writev::new(fd, ptr, len).offset(FILE_POSITION).build())
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> Self::Output {
+        (result.map(|n| n as usize), self.bufs)
     }
 }
 
@@ -285,6 +357,37 @@ unsafe impl<F: AsTarget> Operation for Fsync<F> {
     }
 
     /// Nothing is pointed to. Whether the data reached the disk is not known.
+    fn lost(self) -> Result<Self::Output, Self> {
+        Ok(Err(RingError::Closed.into()))
+    }
+}
+
+/// The operation of [`ftruncate`].
+#[derive(Debug)]
+pub struct Ftruncate<F> {
+    file: F,
+    len: u64,
+}
+
+/// Make the file `len` bytes long, like `ftruncate(2)`: what is behind that is gone, and what is missing reads as zeros. The file's own position
+/// stays. A `len` past `i64::MAX` is refused with `InvalidInput`.
+pub fn ftruncate<F: AsTarget + Clone>(ring: &Handle, file: &F, len: u64) -> Op<Ftruncate<F>> {
+    start(ring, check_offset(len), Ftruncate { file: file.clone(), len })
+}
+
+// SAFETY: no pointers; the value holds the file.
+unsafe impl<F: AsTarget> Operation for Ftruncate<F> {
+    type Output = io::Result<()>;
+
+    fn entry(&mut self) -> Entry {
+        with_target!(self.file.target(), |fd| opcode::Ftruncate::new(fd, self.len).build())
+    }
+
+    fn complete(self, result: io::Result<u32>, _flags: u32) -> io::Result<()> {
+        result.map(drop)
+    }
+
+    /// Nothing is pointed to. Whether the file has the new length is not known.
     fn lost(self) -> Result<Self::Output, Self> {
         Ok(Err(RingError::Closed.into()))
     }

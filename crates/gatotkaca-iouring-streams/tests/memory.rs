@@ -22,6 +22,7 @@ use gatotkaca_iouring_scheduler::timers::timeout;
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gatotkaca_iouring_streams::{
     Pool,
+    fs::File,
     net::{TcpListener, TcpStream, UdpSocket},
     read_file,
 };
@@ -346,6 +347,64 @@ fn readers_of_a_file_that_are_given_up_leave_nothing() -> Test {
         drop(reader);
         Ok(drive(&ring)?)
     })
+}
+
+/// Calls of a file that are given up at any moment: before the kernel saw them, in flight, and done but not looked at.
+#[test]
+fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
+    let _alone = alone();
+    let path = std::env::temp_dir().join(format!("gatotkaca-iouring-streams-memory-file-{}", std::process::id()));
+    std::fs::write(&path, vec![b'7'; 20_000])?;
+    for settings in kinds() {
+        let ring = ring(settings.file_chunk(4096))?;
+        let handle: &Handle = &ring;
+        let options = File::options().read(true).write(true).clone();
+        let file = block_on(&ring, options.open(handle, &path))?;
+        let locked = block_on(&ring, options.open(handle, &path))?;
+        locked.try_lock()?;
+        steady("calls of a file", held::ROUNDS / 3, |round| {
+            // Polled as often as this, with the ring driven in between.
+            let polls = 1 + round / 10 % 3;
+            macro_rules! given_up {
+                ($call:expr) => {{
+                    let mut call = Box::pin(async { drop($call.await) });
+                    for _ in 0..polls {
+                        if poll_once(&mut call).is_ready() {
+                            break;
+                        }
+                        drive(&ring)?;
+                    }
+                }};
+            }
+            match round % 10 {
+                0 => given_up!(options.open(handle, &path)),
+                1 => given_up!(file.read(Vec::with_capacity(500))),
+                2 => given_up!(file.read_to_end(Vec::new())),
+                3 => given_up!(file.read_vectored(vec![Vec::with_capacity(500), vec![0; 3]])),
+                4 => given_up!(file.write_all_at(vec![b'7'; 500], 0)),
+                5 => given_up!(file.write_vectored(vec!["7", "77"])),
+                6 => given_up!(file.metadata()),
+                7 => given_up!(file.lock()),
+                8 => given_up!(file.set_len(20_000)),
+                _ => {
+                    let other = file.try_clone()?;
+                    given_up!(other.sync_all());
+                }
+            }
+            for _ in 0..3 {
+                drive(&ring)?;
+            }
+            // And the file is as good as before.
+            file.rewind()?;
+            let (result, buf) = block_on(&ring, file.read_exact(vec![0; 600]));
+            result?;
+            assert!(buf.iter().all(|byte| *byte == b'7'));
+            Ok(())
+        })?;
+        drop(ring);
+        assert!(file.into_std().is_ok(), "nothing in flight has it");
+    }
+    Ok(std::fs::remove_file(&path)?)
 }
 
 /// The rings that take completions at other moments than the usual one.

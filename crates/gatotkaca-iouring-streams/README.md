@@ -1,6 +1,6 @@
 # gatotkaca-iouring-streams
 
-The sockets of the standard library on io_uring, files and sockets as streams of chunks in `BytesMut`, and the buffers of
+The sockets and the file of the standard library on io_uring, files and sockets as streams of chunks in `BytesMut`, and the buffers of
 the `bytes` crate for the ring.
 
 This crate backs the `streams` and `bytes` features of [`adaptif-gatotkaca-iouring`](https://crates.io/crates/adaptif-gatotkaca-iouring).
@@ -35,6 +35,7 @@ gatotkaca-iouring-streams = "0.2"
 | Part | Holds |
 |---|---|
 | `net` | `TcpListener`, `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`, with the names, results and errors of the standard library; what can wait is `async` and goes through the ring |
+| `fs` | `File`, `OpenOptions` and `Metadata`, in the same way: `std::fs::File` whose reads, writes, syncs and locks are `async` |
 | `read_file` | a file with an end as a sequence of `BytesMut` chunks; the next read is under way while a chunk is worked on |
 | `Pool` | multishot receives for sockets, pipes and terminals into buffers the kernel picks, with `Receiver` and `Messages` |
 | `ring_bytes` | `IoBuf` and `IoBufMut` for `bytes::Bytes` and `bytes::BytesMut`, and the re-exported `bytes` crate |
@@ -72,10 +73,13 @@ A file as chunks, as one task:
 
 ```rust
 use std::io;
-use adaptif_gatotkaca_iouring::{fs, ring::Handle, streams::read_file};
+use adaptif_gatotkaca_iouring::{
+    ring::Handle,
+    streams::{fs::File, read_file},
+};
 
 async fn count_lines(ring: &Handle, path: &str) -> io::Result<usize> {
-    let file = fs::open(ring, path, &fs::OpenOptions::new().read(true)).await?;
+    let file = File::open(ring, path).await?;
     let mut lines = 0;
     read_file(ring, &file, ..)
         .for_each(async |chunk| {
@@ -102,6 +106,24 @@ async fn echo_messages(ring: &Handle, server: UdpSocket) -> io::Result<()> {
     pool.recv_from(&server)?
         .for_each(async |message, from| server.send_to(message.split(), from).await.0.map(drop))
         .await
+}
+```
+
+A file as in the standard library:
+
+```rust
+use std::io::{self, SeekFrom};
+use adaptif_gatotkaca_iouring::{ring::Handle, streams::fs::File};
+
+async fn replace_end(ring: &Handle, path: &str) -> io::Result<String> {
+    let file = File::options().read(true).write(true).open(ring, path).await?;
+    file.seek(SeekFrom::End(-4))?;
+    file.write_all("done").await.0?;
+    file.sync_data().await?;
+    file.rewind()?;
+    let (result, text) = file.read_to_string(String::new()).await;
+    result?;
+    Ok(text)
 }
 ```
 
