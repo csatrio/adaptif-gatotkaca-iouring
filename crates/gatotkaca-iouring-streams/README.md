@@ -13,21 +13,21 @@ Through the one library:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["streams"] }
+adaptif-gatotkaca-iouring = { version = "0.3", default-features = false, features = ["streams"] }
 ```
 
 For only the buffer adapter, without a ring:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["bytes"] }
+adaptif-gatotkaca-iouring = { version = "0.3", default-features = false, features = ["bytes"] }
 ```
 
 Or directly:
 
 ```toml
 [dependencies]
-gatotkaca-iouring-streams = "0.2"
+gatotkaca-iouring-streams = "0.3"
 ```
 
 ## What is in it

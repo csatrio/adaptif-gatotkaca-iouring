@@ -4,6 +4,11 @@ Newest first. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), 
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+The file of the standard library on the ring, with a file lock; a README for each crate; and the crates renamed
+`gatotkaca-iouring-*`, with the one library at the root of the repository. All crates are 0.3.0.
+
 ### Added
 - `streams::fs` with `File`, `OpenOptions`, `Metadata` and `FileType`: the file of the standard library on the ring (Q66). It has the methods of
   `std::fs::File`, `Read`, `Write`, `Seek` and `FileExt`; what can wait is `async`. `read_file` and `Pool::read` take a `File`.

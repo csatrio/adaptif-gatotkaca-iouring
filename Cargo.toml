@@ -59,7 +59,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["PT Adaptif Sinergi Dinamis"]
@@ -68,10 +68,10 @@ repository = "https://github.com/csatrio/adaptif-gatotkaca-iouring"
 
 # Every version in one place. The standard library first: another dependency is the user's decision (docs/QA.md Q8).
 [workspace.dependencies]
-gatotkaca-iouring-contracts = { version = "0.2.0", path = "crates/gatotkaca-iouring-contracts" }
-gatotkaca-iouring-core = { version = "0.2.0", path = "crates/gatotkaca-iouring-core", default-features = false }
-gatotkaca-iouring-scheduler = { version = "0.2.0", path = "crates/gatotkaca-iouring-scheduler" }
-gatotkaca-iouring-streams = { version = "0.2.0", path = "crates/gatotkaca-iouring-streams", default-features = false }
+gatotkaca-iouring-contracts = { version = "0.3.0", path = "crates/gatotkaca-iouring-contracts" }
+gatotkaca-iouring-core = { version = "0.3.0", path = "crates/gatotkaca-iouring-core", default-features = false }
+gatotkaca-iouring-scheduler = { version = "0.3.0", path = "crates/gatotkaca-iouring-scheduler" }
+gatotkaca-iouring-streams = { version = "0.3.0", path = "crates/gatotkaca-iouring-streams", default-features = false }
 # A minimum each, the oldest with which everything builds and the tests pass, and nothing newer is shut out (docs/QA.md Q57).
 adaptif-gatotkaca-timers = ">=0.1.0"
 bytes = ">=1.9"

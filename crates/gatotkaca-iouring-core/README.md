@@ -14,14 +14,14 @@ Through the one library:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["ring", "fs", "net"] }
+adaptif-gatotkaca-iouring = { version = "0.3", default-features = false, features = ["ring", "fs", "net"] }
 ```
 
 Or directly, with `fs` and `net` on by default:
 
 ```toml
 [dependencies]
-gatotkaca-iouring-core = "0.2"
+gatotkaca-iouring-core = "0.3"
 ```
 
 ## What is in it

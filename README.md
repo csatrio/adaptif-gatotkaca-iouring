@@ -55,14 +55,14 @@ All parts but `timers` are crates of their own (`crates/gatotkaca-iouring-*` in 
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = "0.2"
+adaptif-gatotkaca-iouring = "0.3"
 ```
 
 Or only what you use, here a ring that is driven, with the operations on sockets:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["net", "scheduler"] }
+adaptif-gatotkaca-iouring = { version = "0.3", default-features = false, features = ["net", "scheduler"] }
 ```
 
 `bytes` and `io-uring` come with it, as `adaptif_gatotkaca_iouring::bytes` and `adaptif_gatotkaca_iouring::io_uring`: their types go from your code to

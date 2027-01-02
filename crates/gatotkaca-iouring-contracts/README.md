@@ -13,14 +13,14 @@ Through the one library:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["contracts"] }
+adaptif-gatotkaca-iouring = { version = "0.3", default-features = false, features = ["contracts"] }
 ```
 
 Or directly:
 
 ```toml
 [dependencies]
-gatotkaca-iouring-contracts = "0.2"
+gatotkaca-iouring-contracts = "0.3"
 ```
 
 ## What is in it

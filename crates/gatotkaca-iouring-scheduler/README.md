@@ -16,14 +16,14 @@ Through the one library:
 
 ```toml
 [dependencies]
-adaptif-gatotkaca-iouring = { version = "0.2", default-features = false, features = ["scheduler", "fs"] }
+adaptif-gatotkaca-iouring = { version = "0.3", default-features = false, features = ["scheduler", "fs"] }
 ```
 
 Or directly:
 
 ```toml
 [dependencies]
-gatotkaca-iouring-scheduler = "0.2"
+gatotkaca-iouring-scheduler = "0.3"
 ```
 
 ## What it adds to the ring
