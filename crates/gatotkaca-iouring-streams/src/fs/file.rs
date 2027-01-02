@@ -92,6 +92,10 @@ impl File {
         Ok(Self::from_std(&self.ring, self.std().try_clone()?))
     }
 
+    pub(super) fn ring(&self) -> &Handle {
+        &self.ring
+    }
+
     /// The file as the standard library has it, for a call of it.
     fn std(&self) -> ManuallyDrop<std::fs::File> {
         // SAFETY: the descriptor is open, and stays so for the call: `self` holds it. What is made here never closes it.
@@ -263,6 +267,8 @@ impl File {
 
     /// Wait for the lock that only one can have, as [`std::fs::File::lock`]. It is that of the open file, so that handles and `try_clone`s share it, and
     /// is gone with the last of them.
+    ///
+    /// It is `flock(2)`, which programs that lock with `fcntl(2)` do not see: for those, and for a guard, there is [`FileLock`](super::FileLock).
     ///
     /// It is tried every [`lock_retry`](gatotkaca_iouring_contracts::builder::GkRingBuilder#structfield.lock_retry). For a limit of time use `timeout`:
     /// dropping the future leaves no lock behind.

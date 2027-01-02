@@ -22,7 +22,7 @@ use gatotkaca_iouring_scheduler::timers::timeout;
 use gatotkaca_iouring_scheduler::{GkRingBuilder, Scheduler, SqPoll, TaskRun};
 use gatotkaca_iouring_streams::{
     Pool,
-    fs::File,
+    fs::{File, FileLock},
     net::{TcpListener, TcpStream, UdpSocket},
     read_file,
 };
@@ -354,6 +354,7 @@ fn readers_of_a_file_that_are_given_up_leave_nothing() -> Test {
 fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
     let _alone = alone();
     let path = std::env::temp_dir().join(format!("gatotkaca-iouring-streams-memory-file-{}", std::process::id()));
+    let lock_path = path.with_extension("lock");
     std::fs::write(&path, vec![b'7'; 20_000])?;
     for settings in kinds() {
         let ring = ring(settings.file_chunk(4096))?;
@@ -364,7 +365,7 @@ fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
         locked.try_lock()?;
         steady("calls of a file", held::ROUNDS / 3, |round| {
             // Polled as often as this, with the ring driven in between.
-            let polls = 1 + round / 10 % 3;
+            let polls = 1 + round / 12 % 3;
             macro_rules! given_up {
                 ($call:expr) => {{
                     let mut call = Box::pin(async { drop($call.await) });
@@ -376,7 +377,7 @@ fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
                     }
                 }};
             }
-            match round % 10 {
+            match round % 12 {
                 0 => given_up!(options.open(handle, &path)),
                 1 => given_up!(file.read(Vec::with_capacity(500))),
                 2 => given_up!(file.read_to_end(Vec::new())),
@@ -386,6 +387,8 @@ fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
                 6 => given_up!(file.metadata()),
                 7 => given_up!(file.lock()),
                 8 => given_up!(file.set_len(20_000)),
+                9 => given_up!(FileLock::lock(handle, &lock_path)),
+                10 => given_up!(async { FileLock::lock(handle, &lock_path).await?.remove().await }),
                 _ => {
                     let other = file.try_clone()?;
                     given_up!(other.sync_all());
@@ -394,7 +397,8 @@ fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
             for _ in 0..3 {
                 drive(&ring)?;
             }
-            // And the file is as good as before.
+            // And the file is as good as before, and nobody has the lock.
+            drop(block_on(&ring, FileLock::try_lock(handle, &lock_path))?);
             file.rewind()?;
             let (result, buf) = block_on(&ring, file.read_exact(vec![0; 600]));
             result?;
@@ -404,6 +408,7 @@ fn calls_of_a_file_that_are_given_up_leave_nothing() -> Test {
         drop(ring);
         assert!(file.into_std().is_ok(), "nothing in flight has it");
     }
+    std::fs::remove_file(&lock_path)?;
     Ok(std::fs::remove_file(&path)?)
 }
 

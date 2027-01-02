@@ -31,6 +31,7 @@
 //! | at the position of the file | [`read`](File::read), [`read_exact`](File::read_exact), [`read_to_end`](File::read_to_end), [`read_to_string`](File::read_to_string), [`read_vectored`](File::read_vectored), [`write`](File::write), [`write_all`](File::write_all), [`write_vectored`](File::write_vectored) |
 //! | at an offset | [`read_at`](File::read_at), [`read_exact_at`](File::read_exact_at), [`write_at`](File::write_at), [`write_all_at`](File::write_all_at) |
 //! | about the file | [`metadata`](File::metadata), [`set_len`](File::set_len), [`sync_all`](File::sync_all), [`sync_data`](File::sync_data), [`lock`](File::lock), [`lock_shared`](File::lock_shared) |
+//! | locked while it is held | [`FileLock::lock`], [`FileLock::try_lock`], and with options [`open_locked`](OpenOptions::open_locked), [`try_open_locked`](OpenOptions::try_open_locked) |
 //! | not `async` | [`seek`](File::seek) and its kin, [`try_lock`](File::try_lock), [`try_lock_shared`](File::try_lock_shared), [`unlock`](File::unlock), [`set_permissions`](File::set_permissions), [`set_times`](File::set_times), [`set_modified`](File::set_modified), [`try_clone`](File::try_clone) |
 //!
 //! # What is different
@@ -51,6 +52,7 @@
 //! - [`lock`](File::lock) and [`lock_shared`](File::lock_shared) try again after a pause, the setting
 //!   [`lock_retry`](gatotkaca_iouring_contracts::builder::GkRingBuilder#structfield.lock_retry), and sleep on the ring meanwhile. So they are in no line,
 //!   and who takes the lock in between comes first. Dropping the future gives up, and leaves no lock behind.
+//! - [`FileLock`] is not in the standard library: a guard for a file that is there to be locked. It also excludes programs that lock with `fcntl(2)`.
 //! - [`Metadata`] is a type of its own, as only the standard library can make its own, with the methods of [`std::fs::Metadata`] and of
 //!   [`MetadataExt`](std::os::unix::fs::MetadataExt).
 //! - The file is closed when its last handle is gone, which is a `close(2)`. [`close`](File::close) does it through the ring, and tells of an error.
@@ -82,11 +84,13 @@
 //! ```
 
 mod file;
+mod lock;
 mod metadata;
 mod options;
 
 pub use self::{
     file::File,
+    lock::FileLock,
     metadata::{FileType, Metadata},
     options::OpenOptions,
 };

@@ -169,10 +169,44 @@ async fn add_line(ring: &Handle, path: &str) -> io::Result<String> {
 - **The position is for one call at a time.** For several tasks, or after you dropped a call before it ended, use the methods with an offset.
 - **What is called at once is a system call**: io_uring has no operation for it. `set_permissions`, `set_times` and the locks can take long on a network
   file system.
+- **`File::options()` is the builder**, with all of `std::fs::OpenOptions`: `read`, `write`, `append`, `truncate`, `create`, `create_new`, `mode` and
+  `custom_flags`. It ends with `open`, or with `open_locked` for a [lock](#a-file-to-be-locked).
 - **`lock` tries again** every `lock_retry` while another has the lock, and the thread does other work meanwhile. Limit it with `timeout`.
 - **For a large file** there is [`read_file`](#streams-of-chunks), which takes a `File`.
 
 The documentation of the module lists every difference.
+
+### A file to be locked
+
+`FileLock` is for a file that says who may write, as a program keeps one beside its data. It is locked until you drop it.
+
+```rust
+use std::{io, time::Duration};
+
+use adaptif_gatotkaca_iouring::{
+    ring::Handle,
+    streams::fs::{File, FileLock},
+    timers::timeout,
+};
+
+async fn alone(ring: &Handle) -> io::Result<()> {
+    // Created if it is not there. Waits for whoever has it, here for 5 s at most.
+    let lock = timeout(ring, Duration::from_secs(5), FileLock::lock(ring, "data/lock")).await??;
+    lock.file().write_all("mine").await.0?;
+    drop(lock);
+
+    // With options of your own, and without waiting: `WouldBlock` if another has it.
+    let lock = File::options().write(true).create(true).mode(0o600).try_open_locked(ring, "data/lock").await?;
+    // Delete it, and only then let go.
+    lock.remove().await
+}
+```
+
+- **It excludes** every other `FileLock`, in this process too, and programs that lock with `fcntl(2)`, such as SQLite. `File::lock` is `flock(2)`, as in the
+  standard library, and the two do not see each other: use one kind for a file.
+- **It lasts until nobody can write any more**: clones of `lock.file()` keep it, and so does a write whose future you dropped, until the kernel is done.
+- **It is that of the path.** A file that was removed or replaced in between is not handed out.
+- **`truncate` is refused**: it would empty the file of another. Use `set_len(0)` once you have the lock.
 
 ### The operations on files
 
@@ -601,7 +635,7 @@ The others, whose defaults are mostly right:
 | `full_queue_submits` | 8 | how often a full queue is submitted to make room for an operation, before that ends with `EBUSY` |
 | `submit_all` | on | the kernel goes on with the entries behind one that it refuses |
 | `cancel_retry` | 10 ms | how soon the kernel is asked again to cancel what it did not find |
-| `lock_retry` | 10 ms | how soon `File::lock` tries again while another has the lock |
+| `lock_retry` | 10 ms | how soon `File::lock` and `FileLock::lock` try again while another has the lock |
 | `send_retry` | 1 ms | how soon a datagram is tried again on a peer that is full |
 | `shutdown_poll` | 10 ms | the longest single sleep while the ring shuts down |
 | `open_close_on_exec`, `accept_close_on_exec` | on | files and connections are not inherited by programs that you start |

@@ -103,7 +103,7 @@ pub struct GkRingBuilder {
     /// How many bytes one read of `gatotkaca_iouring_streams::read_file` asks for, and so how large its chunks are at most. One of `read_to_end` of a
     /// `gatotkaca_iouring_streams::fs::File` asks for as many. At least one is used. Default: 128 KiB.
     pub file_chunk: u32,
-    /// How long `lock` and `lock_shared` of a `gatotkaca_iouring_streams::fs::File` wait before they try again, while another has the lock: nothing tells
+    /// How long `lock` and `lock_shared` of a `gatotkaca_iouring_streams::fs::File`, and a `FileLock` there, wait before they try again, while another has the lock: nothing tells
     /// when it is free. Zero: at each [`timer_tick`](Self::timer_tick). Default: 10 ms.
     pub lock_retry: Duration,
     /// How many buffers a `gatotkaca_iouring_streams::Pool` has at most: a power of two up to 32768. They are made when they are needed.

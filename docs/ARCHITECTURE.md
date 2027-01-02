@@ -54,7 +54,7 @@ there is no executor and no global state. Only a `GlobalTimer`, for who makes on
 | `gatotkaca-iouring-scheduler/src/timers/global.rs`, `poller.rs` | `GlobalTimer` and its thread; where that waits |
 | `gatotkaca-iouring-scheduler/src/extension.rs` | `Extension`: code at fixed points of the scheduler; `Round`, what it is told of each |
 | `gatotkaca-iouring-streams/src/file.rs` | `read_file`: a file with an end, one read after another |
-| `gatotkaca-iouring-streams/src/fs/` | the file of the standard library: `file.rs` `File` and its methods, `options.rs` `OpenOptions`, `metadata.rs` `Metadata` and `FileType` |
+| `gatotkaca-iouring-streams/src/fs/` | the file of the standard library: `file.rs` `File` and its methods, `lock.rs` `FileLock`, `options.rs` `OpenOptions`, `metadata.rs` `Metadata` and `FileType` |
 | `gatotkaca-iouring-streams/src/whole.rs` | the loops of `read_exact` and `write_all`, for files and sockets |
 | `gatotkaca-iouring-streams/src/pool.rs` | `Pool`, `Receiver`, `Messages`: one multishot entry for a socket, a pipe or a terminal |
 | `gatotkaca-iouring-streams/src/net/` | the sockets of the standard library: `socket.rs` the shared socket, its modes and methods, `stop.rs` limits of time and waiting for room, `errors.rs` the errors, `message.rs` `MessageSocket` and IP addresses, `macros.rs` the methods every socket has; `make.rs` how they are made, bound and given their options, `tcp.rs`, `udp.rs`, `unix.rs`; `feed.rs` one multishot entry for a socket and the tasks that wait for it, `accept.rs` that for a listener |
@@ -256,6 +256,11 @@ socket of the standard library and what the kernel notes for it but does not loo
 - `read_to_end` reads a `file_chunk` at a time, so that a long file in the cache does not keep the ring from other tasks. Only when a first chunk was not
   enough it asks how much is left, and makes room once: a `statx` is always done by a worker of the kernel.
 - `lock` is `flock` without waiting, and a timer of the ring between two tries (`lock_retry`). So no lock can be left behind by a future that is dropped.
+- `FileLock` (QA.md Q67) is a lock of the open file (`F_OFD_SETLK`), which the kernel drops with the last descriptor of it. Each operation in flight holds the
+  file, so the lock outlives a write whose future was dropped. Dropping the guard unlocks by hand only if nobody else has the file: for a program that is
+  just being started and has a copy of the descriptor until its `exec`.
+- A try opens the file, locks it and compares its inode with that of the path. Another one counts as held. `remove` is an operation that owns the guard: an unlink
+  that came after the lock was gone would delete the file of the next.
 
 `tests/as_std_file.rs` makes the same random calls on a file of the standard library and on one of these, and compares each result, the position and
 the content.

@@ -35,7 +35,7 @@ gatotkaca-iouring-streams = "0.2"
 | Part | Holds |
 |---|---|
 | `net` | `TcpListener`, `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream` and `UnixDatagram`, with the names, results and errors of the standard library; what can wait is `async` and goes through the ring |
-| `fs` | `File`, `OpenOptions` and `Metadata`, in the same way: `std::fs::File` whose reads, writes, syncs and locks are `async` |
+| `fs` | `File`, `OpenOptions` and `Metadata`, in the same way: `std::fs::File` whose reads, writes, syncs and locks are `async`; and `FileLock`, a file that is locked while it is held |
 | `read_file` | a file with an end as a sequence of `BytesMut` chunks; the next read is under way while a chunk is worked on |
 | `Pool` | multishot receives for sockets, pipes and terminals into buffers the kernel picks, with `Receiver` and `Messages` |
 | `ring_bytes` | `IoBuf` and `IoBufMut` for `bytes::Bytes` and `bytes::BytesMut`, and the re-exported `bytes` crate |
